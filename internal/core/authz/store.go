@@ -84,6 +84,21 @@ func (s *Store) AddBinding(ctx context.Context, b Binding) error {
 
 var ErrNoBinding = errors.New("绑定不存在")
 
+// BindingByID 在撤销前先把绑定内容读出来 —— 审计要记「撤了什么」，
+// 而不只是「撤销了一个 id」。事后追查时 id 是没有意义的。
+func (s *Store) BindingByID(ctx context.Context, id int64) (Binding, error) {
+	var b Binding
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, subject_type, subject_id, role, scope_type, scope_id, granted_by,
+		       to_char(granted_at, 'YYYY-MM-DD HH24:MI')
+		FROM core_role_bindings WHERE id = $1`, id).
+		Scan(&b.ID, &b.SubjectType, &b.SubjectID, &b.Role, &b.ScopeType, &b.ScopeID, &b.GrantedBy, &b.GrantedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return b, ErrNoBinding
+	}
+	return b, err
+}
+
 func (s *Store) DeleteBinding(ctx context.Context, id int64) error {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM core_role_bindings WHERE id = $1`, id)
 	if err != nil {

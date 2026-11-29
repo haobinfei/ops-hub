@@ -189,6 +189,17 @@ func (s *Server) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "id 非法")
 			return
 		}
+		// 先读出来，撤销之后这条记录就不存在了，审计要留得住
+		old, err := s.groups.BindingByID(r.Context(), bid)
+		if errors.Is(err, authz.ErrNoBinding) {
+			writeErr(w, http.StatusNotFound, "绑定不存在")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询绑定失败")
+			return
+		}
+
 		if err := s.groups.DeleteBinding(r.Context(), bid); err != nil {
 			if errors.Is(err, authz.ErrNoBinding) {
 				writeErr(w, http.StatusNotFound, "绑定不存在")
@@ -199,7 +210,10 @@ func (s *Server) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "rbac.revoke", "role_binding",
-			r.PathValue("id"), nil)
+			r.PathValue("id"), map[string]any{
+				"subject_type": old.SubjectType, "subject_id": old.SubjectID,
+				"role": old.Role, "scope_type": old.ScopeType, "scope_id": old.ScopeID,
+			})
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})(w, r)
 }
