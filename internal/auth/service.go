@@ -84,6 +84,8 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/clients", s.requireAdmin(s.handleListClients))
 	s.mux.HandleFunc("POST /api/v1/clients", s.requireAdmin(s.handleCreateClient))
+	s.mux.HandleFunc("PATCH /api/v1/clients/{client_id}", s.requireAdmin(s.handleUpdateClient))
+	s.mux.HandleFunc("DELETE /api/v1/clients/{client_id}", s.requireAdmin(s.handleDeleteClient))
 
 	if s.cfg.WebDist != "" {
 		s.mux.Handle("/", spaHandler(s.cfg.WebDist))

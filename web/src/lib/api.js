@@ -59,4 +59,7 @@ export const api = {
 
   listClients: () => request('/api/v1/clients'),
   createClient: (payload) => request('/api/v1/clients', { method: 'POST', body: JSON.stringify(payload) }),
+  updateClient: (id, payload) =>
+    request(`/api/v1/clients/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteClient: (id) => request(`/api/v1/clients/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

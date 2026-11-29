@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import { api } from '../lib/api';
 import { store, can, toast } from '../lib/store';
-import { DOMAINS, CAP_DOMAIN, CLIENTS, CHANGES } from '../data/mock';
+import { DOMAINS, CAP_DOMAIN, CHANGES } from '../data/mock';
 
 const route = useRoute();
 const tabs = [
@@ -168,6 +168,65 @@ async function detachNs(group, ns) {
   }
 }
 
+// ---------- OIDC 客户端（authd） ----------
+const clients = ref([]);
+const newClient = ref(null);
+const issuedSecret = ref('');
+
+async function loadClients() {
+  try {
+    const d = await api.listClients();
+    clients.value = d.clients || [];
+  } catch (e) {
+    toast(e.message || '加载客户端失败', 'bad');
+  }
+}
+
+function openClient() {
+  newClient.value = {
+    client_id: '',
+    name: '',
+    public: false,
+    redirect_uris: '',
+    scopes: 'openid profile email groups',
+  };
+}
+
+async function createClient() {
+  const f = newClient.value;
+  const redirects = f.redirect_uris.split(/\s+/).map((x) => x.trim()).filter(Boolean);
+  const scopes = f.scopes.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+  try {
+    const res = await api.createClient({
+      client_id: f.client_id.trim(),
+      name: f.name.trim() || f.client_id.trim(),
+      public: f.public,
+      redirect_uris: redirects,
+      scopes,
+    });
+    newClient.value = null;
+    await loadClients();
+    if (res.client_secret) {
+      issuedSecret.value = res.client_secret; // 只在这里出现一次
+    } else {
+      toast('已创建（public 客户端无 secret）');
+    }
+  } catch (e) {
+    toast(e.message || '创建失败', 'bad');
+  }
+}
+
+async function removeClient(c) {
+  if (!window.confirm(`删除客户端「${c.client_id}」？\n用它登录的系统会立刻无法登录。`)) return;
+  try {
+    await api.deleteClient(c.client_id);
+    await loadClients();
+    toast('已删除');
+  } catch (e) {
+    toast(e.message || '删除失败', 'bad');
+  }
+}
+
 function openBinding() {
   newBinding.value = {
     subjectType: 'user',
@@ -181,6 +240,7 @@ function openBinding() {
 onMounted(async () => {
   if (tab.value === 'users' || tab.value === 'roles') await loadUsers();
   if (tab.value === 'roles') await loadAccess();
+  if (tab.value === 'clients') await loadClients();
 });
 watch(tab, async (t) => {
   if (t === 'users') await loadUsers();
@@ -188,6 +248,7 @@ watch(tab, async (t) => {
     await loadUsers();
     await loadAccess();
   }
+  if (t === 'clients') await loadClients();
 });
 </script>
 
@@ -392,31 +453,51 @@ watch(tab, async (t) => {
             <span style="font-size:12.5px;font-weight:500">authd 自己是 OIDC Provider</span>
             <span class="dtag">issuer</span>
           </div>
+          <p class="tiny" style="margin-top:4px">接一个新系统要三件事：这里注册 → 对方配 issuer/clientID/clientSecret → 回调地址对得上。</p>
           <div class="mono" style="font-size:11px;line-height:1.95;margin-top:8px;color:var(--text-2)">
             issuer&nbsp;&nbsp;&nbsp;&nbsp;{{ origin }}<br />
             discovery&nbsp;{{ origin }}/.well-known/openid-configuration<br />
             jwks&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{{ origin }}/.well-known/jwks.json
           </div>
         </div>
+
         <div class="card">
           <div class="sec">
             <h2>OIDC 客户端</h2>
-            <span class="tiny">示例数据；接口已就绪：GET/POST /api/v1/clients</span>
+            <button class="btn sm" @click="openClient">注册客户端</button>
           </div>
           <table>
             <thead>
-              <tr><th>应用</th><th>类型</th><th>回调地址</th><th>scopes</th><th>状态</th></tr>
+              <tr><th>应用</th><th>类型</th><th>回调地址</th><th>scopes</th><th></th></tr>
             </thead>
             <tbody>
-              <tr v-for="c in CLIENTS" :key="c.clientId" :class="{ umuted: c.status !== 'active' }">
-                <td><div class="cell-main">{{ c.name }}</div><div class="cell-sub mono">{{ c.clientId }}</div></td>
-                <td class="dim" style="font-size:11.5px">{{ c.type }}</td>
-                <td class="dim mono" style="font-size:11px;word-break:break-all;max-width:220px">{{ c.redirect }}</td>
-                <td><span v-for="s in c.scopes" :key="s" class="capchip" style="margin-right:4px">{{ s }}</span></td>
-                <td><span class="pill" :class="c.status === 'active' ? 'ok' : 'idle'">{{ c.status === 'active' ? '启用' : '已停用' }}</span></td>
+              <tr v-for="c in clients" :key="c.client_id">
+                <td>
+                  <div class="cell-main">{{ c.name || c.client_id }}</div>
+                  <div class="cell-sub mono">{{ c.client_id }}</div>
+                </td>
+                <td>
+                  <span class="pill" :class="c.public ? 'warn' : 'ok'">{{ c.public ? 'public + PKCE' : 'confidential' }}</span>
+                </td>
+                <td class="dim mono" style="font-size:11px;word-break:break-all;max-width:260px">
+                  {{ c.redirect_uris.join('  ') }}
+                </td>
+                <td>
+                  <span v-for="sc in c.scopes" :key="sc" class="capchip" style="margin:0 4px 4px 0">{{ sc }}</span>
+                </td>
+                <td style="text-align:right">
+                  <button class="btn ghost sm" @click="removeClient(c)">删除</button>
+                </td>
+              </tr>
+              <tr v-if="!clients.length">
+                <td colspan="5"><div class="empty">还没有客户端。接第一个系统时在这里注册。</div></td>
               </tr>
             </tbody>
           </table>
+          <div class="capnote" style="padding:10px 16px">
+            confidential 客户端的 secret 只在创建时返回一次，库里存 bcrypt，丢了只能删了重建。
+            public 客户端（SPA/CLI）没有 secret，必须用 PKCE。
+          </div>
         </div>
       </template>
 
@@ -474,6 +555,49 @@ watch(tab, async (t) => {
         <div class="mf">
           <button class="btn ghost sm" @click="newGroup = null">取消</button>
           <button class="btn sm" @click="createGroup">创建</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 注册客户端 -->
+    <div v-if="newClient" class="modal-bg" @click.self="newClient = null">
+      <div class="modal">
+        <h3>注册 OIDC 客户端</h3>
+        <div class="mb">
+          <div class="fld"><label>client_id</label><input v-model="newClient.client_id" placeholder="grafana" /></div>
+          <div class="fld"><label>显示名</label><input v-model="newClient.name" placeholder="Grafana" /></div>
+          <div class="fld">
+            <label>回调地址（一行一个，必须精确匹配）</label>
+            <textarea v-model="newClient.redirect_uris" rows="2"
+                      placeholder="https://grafana.ss-vip.cn/login/generic_oauth"
+                      style="width:100%;padding:7px 10px;font-family:var(--mono);font-size:11.5px;border:1px solid var(--border-2);border-radius:8px"></textarea>
+          </div>
+          <div class="fld">
+            <label>scopes（空格分隔）</label>
+            <input v-model="newClient.scopes" />
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px">
+            <input type="checkbox" v-model="newClient.public" />
+            public 客户端（无 secret，必须 PKCE；SPA / CLI 选这个）
+          </label>
+        </div>
+        <div class="mf">
+          <button class="btn ghost sm" @click="newClient = null">取消</button>
+          <button class="btn sm" @click="createClient">注册</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 一次性 secret -->
+    <div v-if="issuedSecret" class="modal-bg" @click.self="issuedSecret = ''">
+      <div class="modal">
+        <h3>客户端密钥（只显示这一次）</h3>
+        <div class="mb">
+          <p class="tiny" style="margin-bottom:8px">关掉这个框就再也看不到了，库里只有 bcrypt 哈希。现在复制给对接方。</p>
+          <div class="mono" style="padding:10px;background:#FAFAF7;border:1px solid var(--border);border-radius:8px;word-break:break-all;font-size:11.5px">{{ issuedSecret }}</div>
+        </div>
+        <div class="mf">
+          <button class="btn sm" @click="issuedSecret = ''">我已复制</button>
         </div>
       </div>
     </div>

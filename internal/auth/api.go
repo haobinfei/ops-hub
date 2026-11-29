@@ -354,3 +354,56 @@ func (s *Server) handleCreateClient(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, resp)
 }
+
+type updateClientReq struct {
+	Name         string   `json:"name"`
+	RedirectURIs []string `json:"redirect_uris"`
+	Scopes       []string `json:"scopes"`
+}
+
+func (s *Server) handleUpdateClient(w http.ResponseWriter, r *http.Request) {
+	clientID := r.PathValue("client_id")
+	var req updateClientReq
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	cur, err := s.store.ClientByID(r.Context(), clientID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "客户端不存在")
+		return
+	}
+	if req.Name == "" {
+		req.Name = cur.Name
+	}
+	if len(req.RedirectURIs) == 0 {
+		req.RedirectURIs = cur.RedirectURIs
+	}
+	if len(req.Scopes) == 0 {
+		req.Scopes = cur.Scopes
+	}
+	for _, u := range req.RedirectURIs {
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			writeErr(w, http.StatusBadRequest, "redirect_uri 必须是绝对 URL")
+			return
+		}
+	}
+	if err := s.store.UpdateClient(r.Context(), clientID, req.Name, req.RedirectURIs, req.Scopes); err != nil {
+		writeErr(w, http.StatusInternalServerError, "更新失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"client_id": clientID, "ok": true})
+}
+
+func (s *Server) handleDeleteClient(w http.ResponseWriter, r *http.Request) {
+	clientID := r.PathValue("client_id")
+	if err := s.store.DeleteClient(r.Context(), clientID); err != nil {
+		if errors.Is(err, ErrClientMissing) {
+			writeErr(w, http.StatusNotFound, "客户端不存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "删除失败")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}

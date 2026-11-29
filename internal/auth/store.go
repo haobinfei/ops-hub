@@ -226,6 +226,36 @@ func (s *Store) ListClients(ctx context.Context) ([]*Client, error) {
 	return out, rows.Err()
 }
 
+// DeleteClient 删客户端，并清掉它名下的授权码与 refresh token。
+// 不清理的话，那些记录会变成指向不存在客户端的孤儿，刷新时报 invalid_client。
+func (s *Store) DeleteClient(ctx context.Context, clientID string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM oauth_clients WHERE client_id = $1`, clientID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrClientMissing
+	}
+	_, _ = s.pool.Exec(ctx, `DELETE FROM auth_codes WHERE client_id = $1`, clientID)
+	_, _ = s.pool.Exec(ctx, `DELETE FROM refresh_tokens WHERE client_id = $1`, clientID)
+	return nil
+}
+
+// UpdateClient 只允许改名字、回调地址与 scope。
+// client_id 与 secret 不给改：一个是引用键（别的系统配着它），一个改了就断登录。
+func (s *Store) UpdateClient(ctx context.Context, clientID, name string, redirects, scopes []string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE oauth_clients SET name = $2, redirect_uris = $3, scopes = $4
+		WHERE client_id = $1`, clientID, name, redirects, scopes)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrClientMissing
+	}
+	return nil
+}
+
 func (s *Store) CreateClient(ctx context.Context, c *Client) error {
 	var secret *string
 	if c.SecretHash != "" {
