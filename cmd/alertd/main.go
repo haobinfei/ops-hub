@@ -113,6 +113,26 @@ func main() {
 
 	go eng.Run(ctx)
 
+	// 规则热加载：ConfigMap 更新后 kubelet 同步挂载点约 60 秒，
+	// 这里每 60 秒重读一次目录，改规则不需要重启 Pod。
+	go func() {
+		t := time.NewTicker(60 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				rules, err := alertengine.LoadRules(rulesDir)
+				if err != nil {
+					log.Printf("规则重载失败（保留上一份有效配置）: %v", err)
+					continue
+				}
+				eng.Reload(rules)
+			}
+		}
+	}()
+
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", mc.Handler())
 	mux.Handle("/healthz", mc.HealthHandler(interval))
