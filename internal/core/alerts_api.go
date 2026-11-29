@@ -91,7 +91,8 @@ func (s *Server) listActiveAlerts(r *http.Request, allowed []string) ([]AlertVie
 		FROM (
 			SELECT DISTINCT ON (fingerprint)
 			       fingerprint, rule_name, busi_group_id, status, value, coalesce(target,'') AS target,
-			       labels, to_char(at, 'YYYY-MM-DD HH24:MI:SS') AS at
+			       labels, to_char(at, 'YYYY-MM-DD HH24:MI:SS') AS at,
+			       app_id, app_service, app_owner
 			FROM core_alert_events
 			WHERE busi_group_id = ANY($1)
 			ORDER BY fingerprint, at DESC
