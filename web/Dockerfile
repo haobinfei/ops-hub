@@ -10,9 +10,11 @@ RUN npm run build
 
 FROM nginx:1.27-alpine
 # 只替换这两个变量，nginx 自身的 $uri/$host 不能被 envsubst 吃掉
-ENV NGINX_ENVSUBST_FILTER='^(BACKEND_HOST|BACKEND_PORT)$'
+ENV NGINX_ENVSUBST_FILTER='^(BACKEND_HOST|BACKEND_PORT|CORE_HOST|CORE_PORT)$'
 ENV BACKEND_HOST=ops-hub-auth
 ENV BACKEND_PORT=8080
+ENV CORE_HOST=ops-hub-core
+ENV CORE_PORT=8080
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /src/dist /usr/share/nginx/html
 EXPOSE 8080

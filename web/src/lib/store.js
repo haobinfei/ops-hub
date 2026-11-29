@@ -1,6 +1,5 @@
 import { reactive } from 'vue';
 import { api } from './api';
-import { ds } from './datasource';
 
 export const store = reactive({
   me: null,          // { id, email, name, role }
@@ -9,7 +8,7 @@ export const store = reactive({
   toasts: [],
   panels: { bell: false, user: false, search: false },
   drawerId: null,    // 审批抽屉
-  approvals: ds.approvals(), // 待审批（会随操作变化）
+  approvals: [],     // 待审批，来自 /api/v1/approvals
   picked: [],        // 批量勾选
 });
 
@@ -66,6 +65,25 @@ export async function logout() {
   store.me = null;
   store.caps = [];
   location.href = '/login';
+}
+
+const CAP_DOMAIN = [
+  ['job:', 'job', '作业'],
+  ['release:', 'release', '效能'],
+  ['asset:', 'asset', '资产'],
+];
+
+function domainOf(cap) {
+  const hit = CAP_DOMAIN.find(([p]) => String(cap || '').startsWith(p));
+  return hit ? { key: hit[1], label: hit[2] } : { key: 'other', label: '其它' };
+}
+
+export async function loadApprovals() {
+  const data = await api.listApprovals();
+  store.approvals = (data.approvals || []).map((a) => {
+    const d = domainOf(a.cap);
+    return { ...a, domain: d.key, d: d.label };
+  });
 }
 
 export function closePanels() {

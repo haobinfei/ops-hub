@@ -76,7 +76,25 @@ func loadMigrations() ([]migration, error) {
 }
 
 // Migrate 逐个应用未执行的迁移。失败即返回，不吞错误。
+//
+// 用 advisory lock 串行化：authd 和 cored 可能同时启动，两个进程都跑迁移
+// 会撞上 CREATE TABLE 的竞态。锁号是任意固定值，只要全平台一致即可。
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(918273645)`); err != nil {
+		return fmt.Errorf("获取迁移锁: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(918273645)`)
+	}()
+	return migrateLocked(ctx, pool)
+}
+
+func migrateLocked(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version int PRIMARY KEY,
 		name    text NOT NULL,

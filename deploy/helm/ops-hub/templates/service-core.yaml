@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ops-hub-core
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-core
+spec:
+  selector:
+    app.kubernetes.io/name: ops-hub-core
+  ports:
+    - { name: http, port: 80, targetPort: http }

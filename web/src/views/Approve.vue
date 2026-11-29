@@ -3,7 +3,8 @@ import { computed, onMounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import RiskChip from '../components/RiskChip.vue';
-import { store, can, toast } from '../lib/store';
+import { store, can, toast, loadApprovals } from '../lib/store';
+import { api } from '../lib/api';
 
 const route = useRoute();
 const list = computed(() => store.approvals.filter((a) => can(a.cap)));
@@ -14,18 +15,27 @@ watch(
   { immediate: true },
 );
 
-onMounted(() => { if (!list.value.length) store.picked = []; });
+onMounted(() => { store.picked = []; loadApprovals().catch(() => {}); });
 
 function togglePick(id, on) {
   store.picked = on ? [...new Set([...store.picked, id])] : store.picked.filter((x) => x !== id);
 }
 
-function batch() {
-  const ids = store.picked;
-  const n = ids.length;
-  store.approvals = store.approvals.filter((a) => !ids.includes(a.id));
+async function batch() {
+  const ids = [...store.picked];
+  if (!ids.length) return;
+  let ok = 0;
+  for (const id of ids) {
+    try {
+      await api.decideApproval(id, 'approve', '');
+      ok += 1;
+    } catch (e) {
+      toast(`${id} 失败：${e.message}`);
+    }
+  }
   store.picked = [];
-  toast(`已批量通过 ${n} 项`);
+  await loadApprovals().catch(() => {});
+  toast(`已批量通过 ${ok} 项`);
 }
 
 function open(id) {

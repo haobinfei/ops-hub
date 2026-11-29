@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import RiskChip from './RiskChip.vue';
-import { store, toast } from '../lib/store';
+import { store, toast, loadApprovals } from '../lib/store';
+import { api } from '../lib/api';
 
 const router = useRouter();
 const note = ref('');
@@ -16,18 +17,28 @@ function close() {
   if (router.currentRoute.value.params.id) router.replace('/approve');
 }
 
-function decide(ok) {
-  if (!a.value) return;
+const busy = ref(false);
+
+async function decide(ok) {
+  if (!a.value || busy.value) return;
   if (!ok && note.value.trim().length < 4) {
     toast('驳回要写清原因，至少 4 个字');
     return;
   }
   const id = a.value.id;
   const by = a.value.by;
-  store.approvals = store.approvals.filter((x) => x.id !== id);
-  store.picked = store.picked.filter((x) => x !== id);
-  close();
-  toast(ok ? `已通过 ${id}，${by} 会收到通知` : `已驳回 ${id}`);
+  busy.value = true;
+  try {
+    await api.decideApproval(id, ok ? 'approve' : 'reject', note.value.trim());
+    store.picked = store.picked.filter((x) => x !== id);
+    close();
+    await loadApprovals().catch(() => {});
+    toast(ok ? `已通过 ${id}，${by} 会收到通知` : `已驳回 ${id}`);
+  } catch (e) {
+    toast(e.message || '处理失败');
+  } finally {
+    busy.value = false;
+  }
 }
 
 function jump() {
@@ -76,7 +87,7 @@ function jump() {
         <div class="dnote" :class="a.risk === 'high' ? 'warn' : 'ok'">{{ a.impact }}</div>
       </div>
 
-      <div class="dsec">
+      <div v-if="a.hist" class="dsec">
         <h3>同类历史</h3>
         <div class="hstats">
           <div><b>{{ a.hist.ok }}/{{ a.hist.n }}</b>成功</div>
@@ -93,7 +104,7 @@ function jump() {
     </div>
 
     <footer>
-      <button class="btn ghost sm" @click="jump">去{{ a.d }}站看</button>
+      <button v-if="a.go" class="btn ghost sm" @click="jump">去{{ a.d }}站看</button>
       <div class="right">
         <button class="btn ghost sm" @click="decide(false)">驳回</button>
         <button class="btn sm" @click="decide(true)">通过</button>

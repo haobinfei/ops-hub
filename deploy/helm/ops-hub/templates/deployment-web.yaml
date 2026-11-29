@@ -33,6 +33,10 @@ spec:
               value: ops-hub-auth
             - name: BACKEND_PORT
               value: "80"
+            - name: CORE_HOST
+              value: ops-hub-core
+            - name: CORE_PORT
+              value: "80"
           readinessProbe:
             httpGet: { path: /, port: http }
             initialDelaySeconds: 2

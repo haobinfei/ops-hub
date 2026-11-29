@@ -1,0 +1,56 @@
+# 业务服务（core）：审批等业务域。无状态，可水平扩。
+# 认证靠带过来的会话 cookie 去问 authd，自身不签 token。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-hub-core
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-core
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  replicas: {{ .Values.opsHub.core.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ops-hub-core
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ops-hub-core
+        app.kubernetes.io/part-of: ops-hub
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: cored
+          image: {{ .Values.opsHub.coreImage }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - name: ADDR
+              value: ":8080"
+            - name: AUTH_URL
+              value: http://ops-hub-auth.{{ .Release.Namespace }}.svc
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.dbSecret }}
+                  key: DATABASE_DSN
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "3"] }
+          resources: {{- toYaml .Values.opsHub.core.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }

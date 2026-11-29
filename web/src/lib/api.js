@@ -34,6 +34,13 @@ export const api = {
   setPassword: (id, password) =>
     request(`/api/v1/users/${id}/password`, { method: 'POST', body: JSON.stringify({ password }) }),
 
+  listApprovals: () => request('/api/v1/approvals'),
+  decideApproval: (id, decision, comment) =>
+    request(`/api/v1/approvals/${id}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, comment }),
+    }),
+
   listClients: () => request('/api/v1/clients'),
   createClient: (payload) => request('/api/v1/clients', { method: 'POST', body: JSON.stringify(payload) }),
 };

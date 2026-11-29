@@ -8,6 +8,7 @@
 opsHub:
   # 镜像 tag 由 CI 推送后回写（当前手动钉 sha）
   authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-345b428
+  coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-345b428
   webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-345b428
 
   domain: hub.ss-vip.cn
@@ -22,6 +23,12 @@ opsHub:
     dbSecret: opshub-middleware
     resources:
       requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  core:
+    replicas: 1
+    resources:
+      requests: { cpu: 30m, memory: 48Mi }
       limits: { cpu: 500m, memory: 256Mi }
 
   web:

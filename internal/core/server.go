@@ -1,0 +1,325 @@
+// Package core 是运维中枢的业务服务（模块化单体）。
+//
+// 现在只有审批域。后续工单/告警/资产各自一个子包，包之间只通过接口调用，
+// 不跨包读表 —— 这样将来要拆进程时是搬运，不是重写。
+//
+// 认证：core 不自己管登录。它拿浏览器带来的会话 cookie 去问 authd「这是谁」，
+// 结果缓存 30 秒（同一个会话的连续请求不打 authd）。授权在本进程内判定。
+package core
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/haobinfei/ops-hub/internal/core/approval"
+	"github.com/haobinfei/ops-hub/internal/core/audit"
+)
+
+type Config struct {
+	Addr    string
+	AuthURL string // 如 http://ops-hub-auth.ops-hub.svc
+}
+
+type Server struct {
+	cfg       Config
+	approvals *approval.Store
+	audit     *audit.Recorder
+	mux       *http.ServeMux
+	cache     *identityCache
+}
+
+func New(cfg Config, pool *pgxpool.Pool) *Server {
+	s := &Server{
+		cfg:       cfg,
+		approvals: approval.NewStore(pool),
+		audit:     audit.New(pool),
+		mux:       http.NewServeMux(),
+		cache:     newIdentityCache(30 * time.Second),
+	}
+	s.routes()
+	return s
+}
+
+func (s *Server) Handler() http.Handler { return s.mux }
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListApprovals)
+	s.mux.HandleFunc("GET /api/v1/approvals/{id}", s.handleGetApproval)
+	s.mux.HandleFunc("POST /api/v1/approvals/{id}/decide", s.handleDecide)
+	s.mux.HandleFunc("GET /api/v1/audit", s.handleAudit)
+}
+
+// ---------- 身份 ----------
+
+type Identity struct {
+	ID    string   `json:"id"`
+	Email string   `json:"email"`
+	Name  string   `json:"name"`
+	Role  string   `json:"role"`
+	Caps  []string `json:"caps"`
+}
+
+func (i *Identity) Can(cap string) bool {
+	if cap == "" {
+		return true
+	}
+	for _, c := range i.Caps {
+		if c == "*" || c == cap {
+			return true
+		}
+	}
+	return false
+}
+
+type cacheEntry struct {
+	id  *Identity
+	exp time.Time
+}
+
+type identityCache struct {
+	mu  sync.RWMutex
+	ttl time.Duration
+	m   map[string]cacheEntry
+}
+
+func newIdentityCache(ttl time.Duration) *identityCache {
+	return &identityCache{ttl: ttl, m: map[string]cacheEntry{}}
+}
+
+func (c *identityCache) get(key string) (*Identity, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e, ok := c.m[key]
+	if !ok || time.Now().After(e.exp) {
+		return nil, false
+	}
+	return e.id, true
+}
+
+func (c *identityCache) put(key string, id *Identity) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.m) > 4096 { // 简单的容量保护
+		c.m = map[string]cacheEntry{}
+	}
+	c.m[key] = cacheEntry{id: id, exp: time.Now().Add(c.ttl)}
+}
+
+// identity 用请求里的 cookie 去 authd 换身份。没有会话返回 (nil, nil)。
+func (s *Server) identity(r *http.Request) (*Identity, error) {
+	cookie, err := r.Cookie("opshub_sid")
+	if err != nil || cookie.Value == "" {
+		return nil, nil
+	}
+	sum := sha256.Sum256([]byte(cookie.Value))
+	key := string(sum[:])
+
+	if id, ok := s.cache.get(key); ok {
+		return id, nil
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.cfg.AuthURL+"/api/v1/auth/me", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.AddCookie(cookie)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, errors.New("authd 返回 " + resp.Status + ": " + string(b))
+	}
+
+	var payload struct {
+		User struct {
+			ID    string `json:"id"`
+			Email string `json:"email"`
+			Name  string `json:"name"`
+			Role  string `json:"role"`
+		} `json:"user"`
+		Caps []string `json:"caps"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	id := &Identity{
+		ID: payload.User.ID, Email: payload.User.Email,
+		Name: payload.User.Name, Role: payload.User.Role, Caps: payload.Caps,
+	}
+	s.cache.put(key, id)
+	return id, nil
+}
+
+// requireIdentity 包一层：未登录 401，回调拿到身份。
+func (s *Server) requireIdentity(next func(http.ResponseWriter, *http.Request, *Identity)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := s.identity(r)
+		if err != nil {
+			log.Printf("解析身份失败: %v", err)
+			writeErr(w, http.StatusBadGateway, "认证服务不可用")
+			return
+		}
+		if id == nil {
+			writeErr(w, http.StatusUnauthorized, "未登录")
+			return
+		}
+		next(w, r, id)
+	}
+}
+
+// ---------- 审批 ----------
+
+func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		all, err := s.approvals.ListPending(r.Context())
+		if err != nil {
+			log.Printf("查询审批失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		// 按能力过滤：看不到这个域的人，连单子都不该出现在列表里
+		out := make([]*approval.Approval, 0, len(all))
+		for _, a := range all {
+			if id.Can(a.Cap) {
+				out = append(out, a)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+	})(w, r)
+}
+
+func (s *Server) handleGetApproval(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		a, err := s.approvals.Get(r.Context(), r.PathValue("id"))
+		if errors.Is(err, approval.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "审批单不存在")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		if !id.Can(a.Cap) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+a.Cap)
+			return
+		}
+		writeJSON(w, http.StatusOK, a)
+	})(w, r)
+}
+
+type decideReq struct {
+	Decision string `json:"decision"` // approve | reject
+	Comment  string `json:"comment"`
+}
+
+func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		approvalID := r.PathValue("id")
+
+		var req decideReq
+		if err := readJSON(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		if req.Decision != "approve" && req.Decision != "reject" {
+			writeErr(w, http.StatusBadRequest, "decision 只能是 approve 或 reject")
+			return
+		}
+		if req.Decision == "reject" && len([]rune(strings.TrimSpace(req.Comment))) < 4 {
+			writeErr(w, http.StatusBadRequest, "驳回要写清原因，至少 4 个字")
+			return
+		}
+
+		a, err := s.approvals.Get(r.Context(), approvalID)
+		if errors.Is(err, approval.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "审批单不存在")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		if !id.Can(a.Cap) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+a.Cap)
+			return
+		}
+
+		status := "approved"
+		if req.Decision == "reject" {
+			status = "rejected"
+		}
+		updated, err := s.approvals.Decide(r.Context(), approvalID, status, id.Email, req.Comment)
+		if errors.Is(err, approval.ErrConflict) {
+			writeErr(w, http.StatusConflict, "这张单已被处理")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "处理失败")
+			return
+		}
+
+		// 审计写失败不影响主流程，但要留痕到日志 —— 别让"批了但没记录"变成静默事件
+		if err := s.audit.Record(r.Context(), id.Email, id.ID, "approval."+req.Decision,
+			"approval", approvalID, map[string]any{
+				"title": a.Title, "domain": a.Domain, "risk": a.Risk, "comment": req.Comment,
+			}); err != nil {
+			log.Printf("审计写入失败 approval=%s: %v", approvalID, err)
+		}
+
+		writeJSON(w, http.StatusOK, updated)
+	})(w, r)
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can("audit:read") {
+			writeErr(w, http.StatusForbidden, "缺少能力 audit:read")
+			return
+		}
+		events, err := s.audit.List(r.Context(), 50)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"events": events})
+	})(w, r)
+}
+
+// ---------- 杂项 ----------
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func readJSON(r *http.Request, v any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}

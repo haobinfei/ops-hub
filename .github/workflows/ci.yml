@@ -11,6 +11,7 @@ permissions:
 
 env:
   AUTH_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
+  CORE_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core
   WEB_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
 
 jobs:
@@ -89,6 +90,10 @@ jobs:
               echo "${AUTH_IMAGE}:${ver}"
               echo "${AUTH_IMAGE}:latest"
               echo "EOT"
+              echo "core_tags<<EOT"
+              echo "${CORE_IMAGE}:${ver}"
+              echo "${CORE_IMAGE}:latest"
+              echo "EOT"
               echo "web_tags<<EOT"
               echo "${WEB_IMAGE}:${ver}"
               echo "${WEB_IMAGE}:latest"
@@ -96,6 +101,9 @@ jobs:
             else
               echo "auth_tags<<EOT"
               echo "${AUTH_IMAGE}:sha-${short}"
+              echo "EOT"
+              echo "core_tags<<EOT"
+              echo "${CORE_IMAGE}:sha-${short}"
               echo "EOT"
               echo "web_tags<<EOT"
               echo "${WEB_IMAGE}:sha-${short}"
@@ -120,6 +128,19 @@ jobs:
       - if: steps.guard.outputs.ready == 'true'
         uses: docker/build-push-action@v6
         with:
+          context: .
+          file: ./Dockerfile.core
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tags.outputs.core_tags }}
+          cache-from: type=gha,scope=core
+          cache-to: type=gha,mode=max,scope=core
+
+      - if: steps.guard.outputs.ready == 'true'
+        uses: docker/build-push-action@v6
+        with:
           context: ./web
           file: ./web/Dockerfile
           platforms: linux/amd64,linux/arm64
@@ -134,6 +155,7 @@ jobs:
         run: |
           echo "已推送："
           echo "${{ steps.tags.outputs.auth_tags }}"
+          echo "${{ steps.tags.outputs.core_tags }}"
           echo "${{ steps.tags.outputs.web_tags }}"
 
   # 镜像推成功后把 chart 里的 tag 改成刚构建的那个，ArgoCD 会自动同步。
