@@ -9,6 +9,8 @@ const route = useRoute();
 const router = useRouter();
 
 const tickets = ref([]);
+const total = ref(0);
+const PAGE = 50;
 const groups = ref([]);
 const loading = ref(false);
 const statusFilter = ref('');
@@ -27,11 +29,26 @@ const statusOf = (s) => STATUS[s] || { label: s, cls: 'idle' };
 async function load() {
   loading.value = true;
   try {
-    const d = await api.listTickets(statusFilter.value);
+    const d = await api.listTickets({ status: statusFilter.value, limit: PAGE, offset: 0 });
     tickets.value = d.tickets || [];
+    total.value = d.total || 0;
     groups.value = d.groups || [];
   } catch (e) {
     toast(e.message || '加载工单失败', 'bad');
+  } finally {
+    loading.value = false;
+  }
+}
+
+// 加载更多是追加，不是翻页 —— 工单流不需要页码
+async function loadMore() {
+  loading.value = true;
+  try {
+    const d = await api.listTickets({ status: statusFilter.value, limit: PAGE, offset: tickets.value.length });
+    tickets.value = tickets.value.concat(d.tickets || []);
+    total.value = d.total || 0;
+  } catch (e) {
+    toast(e.message || '加载失败', 'bad');
   } finally {
     loading.value = false;
   }
@@ -64,7 +81,7 @@ watch(
 <template>
   <div class="page">
     <PageHead title="工单" sub="从 portal 迁入；按业务组范围过滤，看不到的组连单子都不下发">
-      <span class="tiny">可见业务组 {{ groups.length }} 个</span>
+      <span class="tiny">共 {{ total }} 条 · 可见业务组 {{ groups.length }} 个</span>
     </PageHead>
 
     <div class="tabs" style="margin-bottom:12px">
@@ -94,6 +111,11 @@ watch(
           </tr>
         </tbody>
       </table>
+      <div v-if="tickets.length < total" style="padding:12px;text-align:center;border-top:1px solid var(--border)">
+        <button class="btn ghost sm" :disabled="loading" @click="loadMore">
+          {{ loading ? '加载中…' : `加载更多（还有 ${total - tickets.length} 条）` }}
+        </button>
+      </div>
     </div>
 
     <!-- 详情抽屉 -->

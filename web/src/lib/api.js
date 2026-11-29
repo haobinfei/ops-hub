@@ -42,8 +42,11 @@ export const api = {
       body: JSON.stringify({ decision, comment }),
     }),
 
-  listTickets: (status = '') =>
-    request('/api/v1/tickets' + (status ? `?status=${encodeURIComponent(status)}` : '')),
+  listTickets: ({ status = '', limit = 50, offset = 0 } = {}) => {
+    const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (status) q.set('status', status);
+    return request('/api/v1/tickets?' + q.toString());
+  },
   getTicket: (id) => request(`/api/v1/tickets/${id}`),
 
   // 审计流水：权限变更、审批决策都在这里

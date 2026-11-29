@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
@@ -46,16 +47,28 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "判定失败")
 			return
 		}
-		status := r.URL.Query().Get("status")
-		list, err := s.tickets.List(r.Context(), allowed, status, 50)
+		q := r.URL.Query()
+		status := q.Get("status")
+		limit := atoiDefault(q.Get("limit"), 50)
+		offset := atoiDefault(q.Get("offset"), 0)
+
+		list, err := s.tickets.List(r.Context(), allowed, status, limit, offset)
 		if err != nil {
 			log.Printf("查询工单失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		total, err := s.tickets.CountVisible(r.Context(), allowed, status)
+		if err != nil {
+			log.Printf("统计工单失败: %v", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"tickets": list,
 			"groups":  allowed,
+			"total":   total,
+			"offset":  offset,
 		})
 	})(w, r)
 }
@@ -83,4 +96,15 @@ func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, t)
 	})(w, r)
+}
+
+func atoiDefault(s string, def int) int {
+	if s == "" {
+		return def
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return def
+	}
+	return n
 }

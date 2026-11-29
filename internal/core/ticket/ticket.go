@@ -63,22 +63,27 @@ func scan(row pgx.Row) (*Ticket, error) {
 	return &t, nil
 }
 
-// List 按业务组过滤。allowed 为空表示「什么组都不能看」。
-// 过滤放在 SQL 里而不是查完再筛，是为了分页正确。
-func (s *Store) List(ctx context.Context, allowed []string, status string, limit int) ([]*Ticket, error) {
+// List 按业务组过滤并分页。allowed 为空表示「什么组都不能看」。
+//
+// 排序带 id 做次级键：只按 created_at 排，同一秒的多条记录在翻页时
+// 会重复或漏掉（Postgres 不保证等值行的稳定顺序）。
+func (s *Store) List(ctx context.Context, allowed []string, status string, limit, offset int) ([]*Ticket, error) {
 	if len(allowed) == 0 {
 		return []*Ticket{}, nil
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	if offset < 0 {
+		offset = 0
+	}
 	q := `SELECT ` + cols + ` FROM core_tickets WHERE busi_group_id = ANY($1)`
-	args := []any{allowed, limit}
+	args := []any{allowed, limit, offset}
 	if status != "" {
 		args = append(args, status)
 		q += fmt.Sprintf(` AND status = $%d`, len(args))
 	}
-	q += ` ORDER BY created_at DESC LIMIT $2`
+	q += ` ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -99,6 +104,22 @@ func (s *Store) List(ctx context.Context, allowed []string, status string, limit
 
 func (s *Store) Get(ctx context.Context, id string) (*Ticket, error) {
 	return scan(s.pool.QueryRow(ctx, `SELECT `+cols+` FROM core_tickets WHERE id = $1`, id))
+}
+
+// CountVisible 是分页需要的总数（同一个过滤条件）。
+func (s *Store) CountVisible(ctx context.Context, allowed []string, status string) (int, error) {
+	if len(allowed) == 0 {
+		return 0, nil
+	}
+	q := `SELECT count(*) FROM core_tickets WHERE busi_group_id = ANY($1)`
+	args := []any{allowed}
+	if status != "" {
+		args = append(args, status)
+		q += fmt.Sprintf(` AND status = $%d`, len(args))
+	}
+	var n int
+	err := s.pool.QueryRow(ctx, q, args...).Scan(&n)
+	return n, err
 }
 
 func (s *Store) Count(ctx context.Context) (int, error) {
