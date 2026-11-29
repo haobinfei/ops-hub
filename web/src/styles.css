@@ -7,6 +7,9 @@
   --warn:#8A5209; --warn-soft:#FBF0DC;
   --danger:#A32D2D; --danger-soft:#FBEBEB;
   --mono:ui-monospace,SFMono-Regular,Menlo,"Cascadia Code",monospace;
+  /* 布局宽度：随视口分档放宽，避免高分辨率下内容只占中间一条 */
+  --page-max:1720px;
+  --pad-x:28px;
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;height:100%}
@@ -119,7 +122,7 @@ a{color:inherit}
 .nav-badge.hot{background:var(--danger-soft);color:var(--danger)}
 
 .stage{flex:1;overflow-y:auto;min-width:0;background:var(--bg)}
-.page{padding:22px 28px 40px;max-width:1200px}
+.page{padding:22px var(--pad-x) 40px;width:100%;max-width:var(--page-max);margin:0 auto}
 
 .pagehead{display:flex;align-items:flex-start;gap:14px;margin-bottom:16px}
 .pagehead .t1 h1{font-size:16px;font-weight:500;letter-spacing:-.1px}
@@ -318,6 +321,23 @@ tr.picked td,tr.picked:hover td{background:var(--accent-soft)}
 .tl:last-child .line{display:none}
 .tl .tx{font-size:12.5px}
 .tl .tx span{display:block;font-size:11.5px;color:var(--text-3)}
+
+/* 2K：内容区放宽到 1960，右栏加宽，统计卡放大 */
+@media (min-width:1680px){
+  :root{--page-max:1960px;--pad-x:36px}
+  .stats{gap:14px}
+  .stat{padding:16px 18px}
+  .stat .v{font-size:30px}
+  .grid2{grid-template-columns:minmax(0,1fr) minmax(360px,30%);gap:18px}
+}
+
+/* 4K：基本铺满，留一点边距即可 */
+@media (min-width:2200px){
+  :root{--page-max:2560px;--pad-x:44px}
+  .stats{gap:16px}
+  .stat .v{font-size:34px}
+  .grid2{grid-template-columns:minmax(0,1fr) minmax(420px,32%);gap:20px}
+}
 
 @media (max-width:900px){
   .sidenav{width:56px;flex:0 0 56px;padding:10px 6px}
