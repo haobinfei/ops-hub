@@ -19,9 +19,9 @@ spec:
         app.kubernetes.io/name: ops-hub-web
         app.kubernetes.io/part-of: ops-hub
     spec:
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 101
+      # ⚠️ 不要设 runAsNonRoot/runAsUser=101：官方 nginx 镜像的 entrypoint 需要写
+      #    /etc/nginx/conf.d（envsubst 渲染模板）和 /var/cache/nginx，非 root 会
+      #    CrashLoopBackOff。要非 root 就换 nginx-unprivileged 镜像，别硬改 uid。
       containers:
         - name: nginx
           image: {{ .Values.opsHub.webImage }}
@@ -45,6 +45,3 @@ spec:
             preStop:
               exec: { command: ["sleep", "3"] }
           resources: {{- toYaml .Values.opsHub.web.resources | nindent 12 }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities: { drop: ["ALL"] }
