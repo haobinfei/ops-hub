@@ -1,0 +1,104 @@
+# ops-hub · 运维中枢
+
+统一入口 + 认证服务。当前处于**只实现了 auth 与前端壳**的阶段，其余域（工单 / 告警 / 审批 / 资产 / 作业）还没搬进来。
+
+```
+web/        前端（无框架，原生 ES module；可选 Vite 做开发服务器）
+cmd/authd   认证服务入口
+internal/auth           登录、会话、OIDC、用户与组、OIDC 客户端
+internal/platform/...   config / db（含迁移）
+```
+
+## 边界：只管认证，不管授权
+
+| | 归谁 | 说明 |
+|---|---|---|
+| 认证 | **authd** | 密码、会话、OIDC 签发、用户与组 |
+| 授权 | 中枢 core（未实现） | 角色、能力、审批判定 |
+| 平台角色 | authd | 只有 `admin` / `user`，用来回答「能不能进认证控制台」 |
+
+`/api/v1/auth/me` 返回的 `caps` 是**给前端渲染用的占位**，不是权限边界。接口侧永远自己校验。
+
+## 两种跑法
+
+### 1. 直接跑（最简单，不需要 Node）
+
+authd 可以托管 `web/` 静态目录：
+
+```bash
+docker compose up -d postgres          # 起一个 PG
+export DATABASE_URL='postgres://opshub:opshub@localhost:5432/opshub?sslmode=disable'
+export WEB_DIST=./web
+export ADMIN_EMAIL=admin@example.com
+export ADMIN_PASSWORD='change-me-please-1'
+go run ./cmd/authd
+# 打开 http://localhost:8080/login.html
+```
+
+### 2. Vite 开发模式（有 HMR）
+
+```bash
+cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 :8080
+```
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DATABASE_URL` | 必填 | Postgres 连接串 |
+| `ADDR` | `:8080` | 监听地址 |
+| `ISSUER` | `http://localhost:8080` | OIDC issuer，**换它会让已签发的 token 全部失效** |
+| `JWT_KEY_DIR` | `./.keys` | RSA 私钥目录，首次启动自动生成 |
+| `SESSION_TTL` | `12h` | 浏览器会话有效期 |
+| `ACCESS_TOKEN_TTL` | `15m` | 访问令牌有效期 |
+| `REFRESH_TOKEN_TTL` | `720h` | refresh token 有效期 |
+| `COOKIE_SECURE` | `false` | 上线走 HTTPS 时必须设 `true` |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 空 | 只在**没有任何用户**时创建初始管理员 |
+| `WEB_DIST` | 空 | 设置后托管该目录的静态文件 |
+| `ALLOWED_ORIGINS` | 空 | 额外允许的 CORS 来源（逗号分隔） |
+
+## 接口
+
+**会话**
+
+- `POST /api/v1/auth/login` `{email,password}` → 种 `opshub_sid` cookie
+- `POST /api/v1/auth/logout`
+- `GET  /api/v1/auth/me` → `{user, caps}`
+
+**用户 / 客户端（需要 admin）**
+
+- `GET/POST /api/v1/users`
+- `PATCH /api/v1/users/{id}` `{name,role,status}`
+- `POST /api/v1/users/{id}/password` `{password}`
+- `GET/POST /api/v1/clients`
+
+**OIDC**
+
+- `GET  /oauth/authorize`（授权码 + PKCE）
+- `POST /oauth/token`（`authorization_code` / `refresh_token`）
+- `GET  /oauth/userinfo`
+- `POST /oauth/revoke`
+- `GET  /.well-known/openid-configuration`
+- `GET  /.well-known/jwks.json`
+
+支持的 scope：`openid` `profile` `email` `groups` `offline_access`。
+public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_basic` 与 `client_secret_post`。
+
+## 安全上做了什么
+
+- 密码 bcrypt cost 12，最短 12 位，禁止纯数字、禁止等于邮箱
+- 会话令牌 32 字节随机，**库里只存 sha256**
+- 授权码一次性、5 分钟、存哈希、`SELECT ... FOR UPDATE` 防并发重放
+- refresh token 轮换（取用即吊销旧的）
+- 登录按邮箱限速（5 次/分钟），用户不存在时也跑一次 bcrypt，避免时序枚举
+- 写接口校验 `Origin`，配合 `SameSite=Lax` 挡 CSRF
+- `redirect_uri` 必须与注册值精确匹配，不合法时**不跳转**（防开放重定向）
+- 登录事件落 `login_events`（登录 / 失败 / 停用 / 登出）
+
+## 还没做
+
+- 只做了认证与用户管理；`web` 里的「角色与权限 / 应用接入 / 变更记录」仍是示例数据
+- 没有 MFA、密码重置邮件、会话列表（踢下线）
+- 没有 SCIM / LDAP 联邦
+- 多副本时登录限速是进程内的，要全局一致得接 Redis
+- **没有在有 PG 的环境里跑过端到端 OIDC 流程**：本机只有单元测试（密码策略、PKCE、JWT 签名与过期、JWKS 结构）。接环境后第一件事是跑一遍 `authorization_code`。

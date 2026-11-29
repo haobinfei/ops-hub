@@ -1,0 +1,13 @@
+# Go
+/authd
+/*.test
+/.keys/
+.env
+
+# Web
+node_modules/
+web/node_modules/
+web/dist/
+
+# macOS
+.DS_Store

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>登录 · 运维中枢</title>
+<style>
+:root{
+  --bg:#F6F6F3; --surface:#FFFFFF; --border:#E7E5DF; --border-2:#D6D3CA;
+  --text:#1D1D1B; --text-2:#6B6962; --text-3:#9A978E;
+  --accent:#185FA5; --accent-soft:#E9F2FB; --danger:#A32D2D; --danger-soft:#FBEBEB;
+  --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:var(--bg);color:var(--text);font-size:13px;line-height:1.55;
+  display:grid;place-items:center;-webkit-font-smoothing:antialiased;
+}
+.card{
+  width:372px;background:var(--surface);border:1px solid var(--border);
+  border-radius:14px;padding:28px 28px 24px;
+}
+.brand{display:flex;align-items:center;gap:10px;margin-bottom:22px}
+.mark{width:30px;height:30px;border-radius:8px;background:var(--text);color:#fff;display:grid;place-items:center;font-family:var(--mono);font-size:10px;letter-spacing:.5px}
+.brand b{font-size:14px;font-weight:500}
+.brand span{display:block;font-size:11px;color:var(--text-3)}
+h1{font-size:16px;font-weight:500;margin:0 0 4px}
+p.sub{font-size:12px;color:var(--text-3);margin:0 0 18px}
+label{display:block;font-size:12px;color:var(--text-2);margin-bottom:5px}
+input{
+  width:100%;padding:8px 10px;font-size:13px;font-family:inherit;color:var(--text);
+  border:1px solid var(--border-2);border-radius:8px;outline:none;background:var(--surface);
+}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.field{margin-bottom:14px}
+button{
+  width:100%;padding:9px;border:none;border-radius:8px;background:var(--accent);color:#fff;
+  font-size:13px;font-weight:500;font-family:inherit;cursor:pointer;
+}
+button:disabled{opacity:.55;cursor:default}
+.err{
+  display:none;margin-bottom:14px;padding:8px 10px;border-radius:8px;
+  background:var(--danger-soft);color:var(--danger);font-size:12px;
+}
+.err.on{display:block}
+.foot{margin-top:16px;font-size:11px;color:var(--text-3);text-align:center}
+</style>
+</head>
+<body>
+<form class="card" id="login-form" autocomplete="on">
+  <div class="brand">
+    <div class="mark">ops</div>
+    <div><b>运维中枢</b><span>统一认证</span></div>
+  </div>
+  <h1>登录</h1>
+  <p class="sub">使用内部账号，登录后进入工作台</p>
+
+  <div class="err" id="err"></div>
+
+  <div class="field">
+    <label for="email">邮箱</label>
+    <input id="email" name="email" type="email" autocomplete="username" required />
+  </div>
+  <div class="field">
+    <label for="password">密码</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required />
+  </div>
+
+  <button type="submit" id="submit">登录</button>
+  <div class="foot">连续失败 5 次会被限速一分钟</div>
+</form>
+<script type="module" src="/src/login.js"></script>
+</body>
+</html>

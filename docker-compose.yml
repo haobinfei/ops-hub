@@ -1,0 +1,30 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: opshub
+      POSTGRES_PASSWORD: opshub
+      POSTGRES_DB: opshub
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opshub"]
+      interval: 3s
+      retries: 20
+
+  authd:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://opshub:opshub@postgres:5432/opshub?sslmode=disable
+      ADDR: ":8080"
+      ISSUER: http://localhost:8080
+      WEB_DIST: /app/web
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: change-me-please-1
+    ports: ["8080:8080"]
+
+volumes:
+  pgdata:
