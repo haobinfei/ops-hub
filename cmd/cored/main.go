@@ -94,14 +94,9 @@ func env(k, def string) string {
 func seed(ctx context.Context, pool *pgxpool.Pool) error {
 	store := approval.NewStore(pool)
 	as := authz.NewStore(pool)
-	n, err := store.Count(ctx)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		log.Printf("审批表已有 %d 条，跳过 seed", n)
-		return nil
-	}
+
+	// 业务组与初始绑定是**幂等 upsert**，不受"审批表是否为空"影响。
+	// 这一点很关键：装完如果没人有绑定，谁都进不了权限页，也就无法自救。
 	// 1) 业务组 + namespace 归属（CMDB 落地前，这里是唯一的资源归属来源）
 	groups := []authz.BusiGroup{
 		{ID: "platform", Name: "平台", Owner: "费皓斌", Description: "ArgoCD/监控/日志/中枢自身",
@@ -125,7 +120,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 
 	// 2) 初始管理员绑到全局 sre，否则装好之后谁都批不了
 	var adminID, adminEmail string
-	err = pool.QueryRow(ctx, `SELECT id::text, email FROM users WHERE platform_role = 'admin' ORDER BY created_at LIMIT 1`).
+	err := pool.QueryRow(ctx, `SELECT id::text, email FROM users WHERE platform_role = 'admin' ORDER BY created_at LIMIT 1`).
 		Scan(&adminID, &adminEmail)
 	if err == nil {
 		if err := as.AddBinding(ctx, authz.Binding{
@@ -137,6 +132,15 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 		log.Printf("已把 %s 绑到全局 sre", adminEmail)
 	} else {
 		log.Printf("没找到管理员账号，跳过初始绑定: %v", err)
+	}
+
+	n, err := store.Count(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		log.Printf("审批表已有 %d 条示例单，跳过写入", n)
+		return nil
 	}
 
 	samples := []*approval.Approval{
