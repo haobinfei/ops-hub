@@ -1,8 +1,8 @@
 import { defineConfig } from 'vite';
+import vue from '@vitejs/plugin-vue';
 
-// 开发时用 Vite（HMR + 代理），生产直接把 web/ 当静态目录交给 authd 托管，
-// 所以没有构建产物也能跑——见 README「两种跑法」。
 export default defineConfig({
+  plugins: [vue()],
   server: {
     port: 5173,
     proxy: {
@@ -11,9 +11,5 @@ export default defineConfig({
       '/.well-known': 'http://localhost:8080',
     },
   },
-  build: {
-    rollupOptions: {
-      input: { main: 'index.html', login: 'login.html' },
-    },
-  },
+  build: { outDir: 'dist', emptyOutDir: true },
 });

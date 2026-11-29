@@ -1,75 +1,12 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>运维中枢</title>
-<link rel="stylesheet" href="/src/styles.css" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>运维中枢</title>
 </head>
 <body>
-<div class="shell">
-  <header class="topbar">
-    <div class="brand">
-      <div class="mark">ops</div>
-      <div class="bname">运维中枢</div>
-    </div>
-    <div class="gsearch">
-      <span class="sicon">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-          <circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.4 13.4"/>
-        </svg>
-      </span>
-      <input id="q" placeholder="搜索服务名、告警、作业、发布单…" autocomplete="off" spellcheck="false" />
-      <span class="kbd">/</span>
-      <div class="results" id="results"></div>
-    </div>
-    <div class="tools">
-      <button class="iconbtn" id="btn-bell" title="待办">
-        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 6.9a4 4 0 0 1 8 0c0 2.5.7 3.4 1.1 3.8H2.9C3.3 10.3 4 9.4 4 6.9z"/>
-          <path d="M6.5 12.4a1.6 1.6 0 0 0 3 0"/>
-        </svg>
-        <span class="badge" id="bell-badge">4</span>
-      </button>
-      <button class="iconbtn" id="btn-user" title="账号">
-        <span class="avatar">费</span>
-      </button>
-    </div>
-
-    <div class="panel" id="panel-bell">
-      <div class="ph"><h3>待我处理</h3><span>跨 3 个域 · 4 条</span></div>
-      <div id="bell-list"></div>
-    </div>
-    <div class="panel" id="panel-user">
-      <div class="ph"><h3>当前身份</h3><span>authd 会话</span></div>
-      <div id="who-list"></div>
-      <div class="ph" style="border-top:1px solid var(--border)"><h3>能力清单</h3><span id="cap-count"></span></div>
-      <div class="caps" id="cap-list"></div>
-      <div class="capnote">壳只用这份清单决定「看不看得见」。真正的授权校验在站点接口里——绕过壳直接请求，一样会被拒。</div>
-    </div>
-  </header>
-
-  <div class="body">
-    <nav class="sidenav" id="sidenav"></nav>
-    <main class="stage"><div id="site"></div></main>
-  </div>
-
-  <footer class="statusbar">
-    <span class="whochip" id="sb-who"></span>
-    <span class="url" id="sb-url"></span>
-    <span>·</span>
-    <span id="sb-site"></span>
-    <div class="sb-right">
-      <span id="sb-note"></span>
-      <button class="btnxs" id="btn-reload" title="模拟浏览器刷新：壳和站点都会重建，地址栏里的路径不变">刷新</button>
-      <button class="btnxs" id="btn-copy">复制深链</button>
-    </div>
-  </footer>
-</div>
-<div class="toast-root" id="toast-root"></div>
-<div id="drawer-root"></div>
-<div id="modal-root"></div>
-
-<script type="module" src="/src/app.js"></script>
+  <div id="app"></div>
+  <script type="module" src="/src/main.js"></script>
 </body>
 </html>

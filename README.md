@@ -3,7 +3,11 @@
 统一入口 + 认证服务。当前处于**只实现了 auth 与前端壳**的阶段，其余域（工单 / 告警 / 审批 / 资产 / 作业）还没搬进来。
 
 ```
-web/        前端（无框架，原生 ES module；可选 Vite 做开发服务器）
+web/        前端：Vue 3 + Vite + vue-router（hash 路由）
+  src/views/      概览 / 告警 / 作业 / 效能 / 资产 / 审批 / 用户与权限 / 登录
+  src/components/ 顶栏、侧栏、状态栏、审批抽屉、通用小件
+  src/lib/        api.js（fetch 封装）、store.js（会话与能力清单）
+  src/data/       尚未接后端的示例数据
 cmd/authd   认证服务入口
 internal/auth           登录、会话、OIDC、用户与组、OIDC 客户端
 internal/platform/...   config / db（含迁移）
@@ -21,19 +25,21 @@ internal/platform/...   config / db（含迁移）
 
 ## 两种跑法
 
-### 1. 直接跑（最简单，不需要 Node）
-
-authd 可以托管 `web/` 静态目录：
+### 1. 构建后由 authd 托管（生产形态）
 
 ```bash
-docker compose up -d postgres          # 起一个 PG
+cd web && npm install && npm run build   # 产物在 web/dist
+cd ..
+docker compose up -d postgres            # 起一个 PG
 export DATABASE_URL='postgres://opshub:opshub@localhost:5432/opshub?sslmode=disable'
-export WEB_DIST=./web
+export WEB_DIST=./web/dist
 export ADMIN_EMAIL=admin@example.com
 export ADMIN_PASSWORD='change-me-please-1'
 go run ./cmd/authd
-# 打开 http://localhost:8080/login.html
+# 打开 http://localhost:8080/  （未登录会跳到 /#/login）
 ```
+
+authd 对未知路径回退到 `index.html`，所以 `/#/job/runs/1024` 这类深链可以直接刷新。
 
 ### 2. Vite 开发模式（有 HMR）
 
@@ -94,6 +100,13 @@ public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_
 - 写接口校验 `Origin`，配合 `SameSite=Lax` 挡 CSRF
 - `redirect_uri` 必须与注册值精确匹配，不合法时**不跳转**（防开放重定向）
 - 登录事件落 `login_events`（登录 / 失败 / 停用 / 登出）
+
+## 前端说明
+
+- Vue 3 + `<script setup>`，路由用 hash 模式（`/#/job/runs/1024`），不需要服务端重写规则
+- 会话校验在路由守卫里：刷新任何深链先打一次 `/api/v1/auth/me`，401 就跳登录并带上 `next`
+- 能力清单只用于渲染导航与按钮；`can()` 是体验优化，不是权限边界
+- 「用户」tab 已接真实接口（列表 / 新建 / 改角色 / 启停 / 重置密码）；其余 tab 仍是示例数据，页面右上角有标注
 
 ## 还没做
 

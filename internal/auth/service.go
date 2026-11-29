@@ -15,6 +15,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -84,8 +86,31 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/clients", s.requireAdmin(s.handleCreateClient))
 
 	if s.cfg.WebDist != "" {
-		s.mux.Handle("/", http.FileServer(http.Dir(s.cfg.WebDist)))
+		s.mux.Handle("/", spaHandler(s.cfg.WebDist))
 	}
+}
+
+// spaHandler 托管前端：静态文件直出，找不到的路径回退到 index.html。
+// 前端用的是 hash 路由，理论上不会产生深链请求；但 /login 这类路径仍需要回退，
+// 否则刷新会 404。
+func spaHandler(dir string) http.Handler {
+	files := http.FileServer(http.Dir(dir))
+	index := filepath.Join(dir, "index.html")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clean := filepath.Clean("/" + strings.TrimPrefix(r.URL.Path, "/"))
+		full := filepath.Join(dir, clean)
+		if st, err := os.Stat(full); err == nil && !st.IsDir() {
+			files.ServeHTTP(w, r)
+			return
+		}
+		if st, err := os.Stat(full); err == nil && st.IsDir() {
+			if _, err := os.Stat(filepath.Join(full, "index.html")); err == nil {
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.ServeFile(w, r, index)
+	})
 }
 
 // ---------- 会话 ----------

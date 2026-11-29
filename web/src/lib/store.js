@@ -1,0 +1,75 @@
+import { reactive } from 'vue';
+import { api } from './api';
+import { APPROVALS } from '../data/mock';
+
+export const store = reactive({
+  me: null,          // { id, email, name, role }
+  caps: [],          // 服务端下发的占位能力清单，用于渲染，不是权限边界
+  booted: false,
+  toasts: [],
+  panels: { bell: false, user: false, search: false },
+  drawerId: null,    // 审批抽屉
+  approvals: APPROVALS, // 待审批（会随操作变化）
+  picked: [],        // 批量勾选
+});
+
+let toastSeq = 0;
+
+export function toast(message, kind = '') {
+  const id = ++toastSeq;
+  store.toasts.push({ id, message, kind });
+  setTimeout(() => {
+    store.toasts = store.toasts.filter((t) => t.id !== id);
+  }, 2400);
+}
+
+export function can(cap) {
+  if (!cap) return true;
+  if (store.caps.includes('*')) return true;
+  return store.caps.includes(cap);
+}
+
+export function roleLabel() {
+  return store.me?.role === 'admin' ? '管理员' : '成员';
+}
+
+export async function loadMe() {
+  try {
+    const data = await api.me();
+    hydrateMe(data);
+    store.booted = true;
+    return true;
+  } catch (err) {
+    store.booted = true;
+    return false;
+  }
+}
+
+export function hydrateMe(data) {
+  const u = data.user || {};
+  store.me = {
+    id: u.id,
+    email: u.email,
+    name: u.name || u.email || '未知用户',
+    role: u.role || 'user',
+  };
+  store.caps = data.caps || [];
+}
+
+export function initials() {
+  const name = store.me?.name || '?';
+  return name.charAt(0).toUpperCase();
+}
+
+export async function logout() {
+  try { await api.logout(); } catch { /* 忽略：本地照样跳登录页 */ }
+  store.me = null;
+  store.caps = [];
+  location.href = '/login';
+}
+
+export function closePanels() {
+  store.panels.bell = false;
+  store.panels.user = false;
+  store.panels.search = false;
+}

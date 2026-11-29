@@ -1,0 +1,39 @@
+// 所有 HTTP 都走这里：统一 credentials 与错误归一。
+// 前端只认 401（需要登录）/ 403（无权限），其余错误原样抛出，由调用方决定怎么提示。
+
+async function request(path, options = {}) {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+    ...options,
+  });
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = { raw: text }; }
+  }
+  if (!res.ok) {
+    const err = new Error((data && (data.error || data.error_description)) || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+export const api = {
+  me: () => request('/api/v1/auth/me'),
+  login: (email, password) =>
+    request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
+
+  listUsers: () => request('/api/v1/users'),
+  createUser: (payload) => request('/api/v1/users', { method: 'POST', body: JSON.stringify(payload) }),
+  updateUser: (id, payload) =>
+    request(`/api/v1/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  setPassword: (id, password) =>
+    request(`/api/v1/users/${id}/password`, { method: 'POST', body: JSON.stringify({ password }) }),
+
+  listClients: () => request('/api/v1/clients'),
+  createClient: (payload) => request('/api/v1/clients', { method: 'POST', body: JSON.stringify(payload) }),
+};
