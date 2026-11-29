@@ -126,7 +126,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 	err := pool.QueryRow(ctx, `SELECT id::text, email FROM users WHERE platform_role = 'admin' ORDER BY created_at LIMIT 1`).
 		Scan(&adminID, &adminEmail)
 	if err == nil {
-		if err := as.AddBinding(ctx, authz.Binding{
+		if _, err := as.AddBinding(ctx, authz.Binding{
 			SubjectType: "user", SubjectID: adminID, Role: "sre",
 			ScopeType: "global", ScopeID: "", GrantedBy: "seed",
 		}); err != nil {

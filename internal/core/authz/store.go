@@ -73,13 +73,21 @@ func (s *Store) ListBindings(ctx context.Context) ([]Binding, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) AddBinding(ctx context.Context, b Binding) error {
-	_, err := s.pool.Exec(ctx, `
+// AddBinding 返回绑定 id。
+//
+// 冲突时用 DO UPDATE 做一次「无变化的更新」，是为了拿到已存在那条的 id ——
+// ON CONFLICT DO NOTHING 不返回任何行，审计就记不到 id。
+// 赋值用的是表自身字段，等于什么都没改。
+func (s *Store) AddBinding(ctx context.Context, b Binding) (int64, error) {
+	var id int64
+	err := s.pool.QueryRow(ctx, `
 		INSERT INTO core_role_bindings (subject_type, subject_id, role, scope_type, scope_id, granted_by)
 		VALUES ($1,$2,$3,$4,$5,$6)
-		ON CONFLICT (subject_type, subject_id, role, scope_type, scope_id) DO NOTHING`,
-		b.SubjectType, b.SubjectID, b.Role, b.ScopeType, b.ScopeID, b.GrantedBy)
-	return err
+		ON CONFLICT (subject_type, subject_id, role, scope_type, scope_id)
+		DO UPDATE SET granted_at = core_role_bindings.granted_at
+		RETURNING id`,
+		b.SubjectType, b.SubjectID, b.Role, b.ScopeType, b.ScopeID, b.GrantedBy).Scan(&id)
+	return id, err
 }
 
 var ErrNoBinding = errors.New("绑定不存在")

@@ -165,16 +165,21 @@ func (s *Server) handleAddBinding(w http.ResponseWriter, r *http.Request) {
 		if req.ScopeType == "global" {
 			req.ScopeID = ""
 		}
-		if err := s.groups.AddBinding(r.Context(), authz.Binding{
+		bindingID, err := s.groups.AddBinding(r.Context(), authz.Binding{
 			SubjectType: req.SubjectType, SubjectID: req.SubjectID, Role: req.Role,
 			ScopeType: req.ScopeType, ScopeID: req.ScopeID, GrantedBy: id.Email,
-		}); err != nil {
+		})
+		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "授权失败")
 			return
 		}
-		_ = s.audit.Record(r.Context(), id.Email, id.ID, "rbac.grant", "role_binding", req.SubjectID,
-			map[string]any{"role": req.Role, "scope_type": req.ScopeType, "scope_id": req.ScopeID})
-		writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
+		// object_id 与撤销保持同一口径：都用绑定 id，两条记录才能对上
+		_ = s.audit.Record(r.Context(), id.Email, id.ID, "rbac.grant", "role_binding",
+			strconv.FormatInt(bindingID, 10), map[string]any{
+				"subject_type": req.SubjectType, "subject_id": req.SubjectID,
+				"role": req.Role, "scope_type": req.ScopeType, "scope_id": req.ScopeID,
+			})
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": bindingID})
 	})(w, r)
 }
 
