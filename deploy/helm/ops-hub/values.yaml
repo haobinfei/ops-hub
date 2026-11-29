@@ -1,4 +1,7 @@
 # ops-hub chart values。
+#
+# 命名空间 ops-hub 由 gitops 侧创建（templates/62-ops-hub.yaml），不在本 chart 里声明——
+# 管理员初始化 Secret 必须比 workload 先落到该命名空间，重复声明会让两个 App 抢同一对象。
 # ⚠️ 本仓库是公开的：这里**不放任何凭据**。密码、密钥一律由 gitops 侧创建的
 #    Secret 提供（opshub-middleware 的 DATABASE_DSN + ops-hub-secret 的管理员口令）。
 
