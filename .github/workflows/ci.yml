@@ -77,48 +77,14 @@ jobs:
 
       # 只在打 tag 时才推 latest；main 上的构建用 sha 短号，避免误部署。
       - if: steps.guard.outputs.ready == 'true'
-        id: tags
+        id: ver
         run: |
           set -eu
-          short="${GITHUB_SHA::7}"
-          {
-            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-              ver="${GITHUB_REF_NAME}"
-              echo "alertd_tags<<EOT"
-              echo "${ALERTD_IMAGE}:${ver}"
-              echo "${ALERTD_IMAGE}:latest"
-              echo "EOT"
-              echo "auth_tags<<EOT"
-              echo "${AUTH_IMAGE}:${ver}"
-              echo "${AUTH_IMAGE}:latest"
-              echo "EOT"
-              echo "core_tags<<EOT"
-              echo "${CORE_IMAGE}:${ver}"
-              echo "${CORE_IMAGE}:latest"
-              echo "EOT"
-              echo "web_tags<<EOT"
-              echo "${WEB_IMAGE}:${ver}"
-              echo "${WEB_IMAGE}:latest"
-              echo "EOT"
-            else
-              echo "alertd_tags<<EOT"
-              echo "${ALERTD_IMAGE}:${ver}"
-              echo "${ALERTD_IMAGE}:latest"
-              echo "EOT"
-              echo "alertd_tags<<EOT"
-              echo "${ALERTD_IMAGE}:sha-${short}"
-              echo "EOT"
-              echo "auth_tags<<EOT"
-              echo "${AUTH_IMAGE}:sha-${short}"
-              echo "EOT"
-              echo "core_tags<<EOT"
-              echo "${CORE_IMAGE}:sha-${short}"
-              echo "EOT"
-              echo "web_tags<<EOT"
-              echo "${WEB_IMAGE}:sha-${short}"
-              echo "EOT"
-            fi
-          } >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "ver=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ver=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
 
       # --provenance=false --sbom=false 是硬要求：ACR 拒 OCI 空层 manifest
       - if: steps.guard.outputs.ready == 'true'
@@ -130,7 +96,7 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ${{ steps.tags.outputs.auth_tags }}
+          tags: ${{ env.AUTH_IMAGE }}:${{ steps.ver.outputs.ver }}
           cache-from: type=gha,scope=auth
           cache-to: type=gha,mode=max,scope=auth
 
@@ -143,7 +109,7 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ${{ steps.tags.outputs.alertd_tags }}
+          tags: ${{ env.ALERTD_IMAGE }}:${{ steps.ver.outputs.ver }}
           cache-from: type=gha,scope=alertd
           cache-to: type=gha,mode=max,scope=alertd
 
@@ -156,7 +122,7 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ${{ steps.tags.outputs.core_tags }}
+          tags: ${{ env.CORE_IMAGE }}:${{ steps.ver.outputs.ver }}
           cache-from: type=gha,scope=core
           cache-to: type=gha,mode=max,scope=core
 
@@ -169,16 +135,17 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ${{ steps.tags.outputs.web_tags }}
+          tags: ${{ env.WEB_IMAGE }}:${{ steps.ver.outputs.ver }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
 
       - if: steps.guard.outputs.ready == 'true'
         run: |
-          echo "已推送："
-          echo "${{ steps.tags.outputs.auth_tags }}"
-          echo "${{ steps.tags.outputs.core_tags }}"
-          echo "${{ steps.tags.outputs.web_tags }}"
+          echo "已推送 tag: ${{ steps.ver.outputs.ver }}"
+          echo "  ${{ env.ALERTD_IMAGE }}"
+          echo "  ${{ env.AUTH_IMAGE }}"
+          echo "  ${{ env.CORE_IMAGE }}"
+          echo "  ${{ env.WEB_IMAGE }}"
 
   # 镜像推成功后把 chart 里的 tag 改成刚构建的那个，ArgoCD 会自动同步。
   # 提交带 [skip ci]，否则这次提交又会触发一轮构建（自激）。
