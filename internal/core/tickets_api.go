@@ -10,15 +10,14 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 )
 
-// visibleGroups 是这个人能看的业务组列表。
-// 有全局 ticket:read 就是全部组；否则只算绑了 ticket:read 的那几个组。
-func (s *Server) visibleGroups(r *http.Request, id *Identity) ([]string, error) {
+// visibleGroups 是这个人能看的业务组列表（按指定能力过滤）。
+// 有全局能力就是全部组；否则只算在这个组上被授予该能力的那几个。
+func (s *Server) visibleGroups(r *http.Request, id *Identity, cap string) ([]string, error) {
 	groups, err := s.groups.ListGroups(r.Context())
 	if err != nil {
 		return nil, err
 	}
-	// 全局通配或全局带 ticket:read → 全都可见
-	if id.Can(authz.TicketRead) {
+	if id.Can(cap) {
 		out := make([]string, 0, len(groups))
 		for _, g := range groups {
 			out = append(out, g.ID)
@@ -28,7 +27,7 @@ func (s *Server) visibleGroups(r *http.Request, id *Identity) ([]string, error) 
 	// 否则逐个组判定：范围绑定只对所属组生效
 	var out []string
 	for _, g := range groups {
-		ok, err := s.authz.CanGroup(r.Context(), id.subject(), authz.TicketRead, g.ID)
+		ok, err := s.authz.CanGroup(r.Context(), id.subject(), cap, g.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -41,7 +40,7 @@ func (s *Server) visibleGroups(r *http.Request, id *Identity) ([]string, error) 
 
 func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		allowed, err := s.visibleGroups(r, id)
+		allowed, err := s.visibleGroups(r, id, authz.TicketRead)
 		if err != nil {
 			log.Printf("计算可见业务组失败: %v", err)
 			writeErr(w, http.StatusInternalServerError, "判定失败")

@@ -39,6 +39,7 @@ type Server struct {
 	authz     *authz.Engine
 	groups    *authz.Store
 	mux       *http.ServeMux
+	db        *pgxpool.Pool
 	cache     *identityCache
 }
 
@@ -56,6 +57,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		authz:     engine,
 		groups:    as,
 		mux:       http.NewServeMux(),
+		db:        pool,
 		cache:     newIdentityCache(30 * time.Second),
 	}
 	s.routes()
@@ -80,6 +82,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/close", s.handleCloseTicket)
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/comments", s.handleCommentTicket)
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/events", s.handleTicketEvents)
+	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/v1/access", s.handleAccess)
 	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateGroup)
@@ -380,3 +383,6 @@ func readJSON(r *http.Request, v any) error {
 	dec.DisallowUnknownFields()
 	return dec.Decode(v)
 }
+
+// pool 给同包内需要直接查询的 handler 用（告警这类还没有独立领域包的）。
+func (s *Server) pool() *pgxpool.Pool { return s.db }

@@ -58,6 +58,8 @@ export const api = {
   commentTicket: (id, body) =>
     request(`/api/v1/tickets/${id}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
 
+  listAlerts: () => request('/api/v1/alerts'),
+
   // 审计流水：权限变更、审批决策都在这里
   listAudit: (limit = 50) => request(`/api/v1/audit?limit=${limit}`),
 
