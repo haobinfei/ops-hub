@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import { api } from '../lib/api';
 import { store, can, toast } from '../lib/store';
-import { DOMAINS, CAP_DOMAIN, CHANGES } from '../data/mock';
+import { DOMAINS, CAP_DOMAIN } from '../data/mock';
 
 const route = useRoute();
 const tabs = [
@@ -168,6 +168,48 @@ async function detachNs(group, ns) {
   }
 }
 
+// ---------- 变更记录（core_audit） ----------
+const audit = ref([]);
+const auditLoading = ref(false);
+
+const ACTION_META = {
+  'rbac.grant': { label: '授权', cls: 'ok' },
+  'rbac.revoke': { label: '撤销', cls: 'bad' },
+  'approval.approve': { label: '审批通过', cls: 'ok' },
+  'approval.reject': { label: '审批驳回', cls: 'bad' },
+  'busigroup.create': { label: '新建业务组', cls: 'run' },
+  'busigroup.attach_ns': { label: '挂载命名空间', cls: 'run' },
+  'busigroup.detach_ns': { label: '解除命名空间', cls: 'idle' },
+};
+
+function actionLabel(a) {
+  return ACTION_META[a]?.label || a;
+}
+function actionCls(a) {
+  return ACTION_META[a]?.cls || 'idle';
+}
+
+// detail 是个 map，压成一行 key=value，空的跳过
+function detailText(d) {
+  if (!d) return '';
+  return Object.entries(d)
+    .filter(([, v]) => v !== '' && v !== null && v !== undefined)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('  ');
+}
+
+async function loadAudit() {
+  auditLoading.value = true;
+  try {
+    const d = await api.listAudit(50);
+    audit.value = d.events || [];
+  } catch (e) {
+    toast(e.message || '加载变更记录失败', 'bad');
+  } finally {
+    auditLoading.value = false;
+  }
+}
+
 // ---------- OIDC 客户端（authd） ----------
 const clients = ref([]);
 const newClient = ref(null);
@@ -241,6 +283,7 @@ onMounted(async () => {
   if (tab.value === 'users' || tab.value === 'roles') await loadUsers();
   if (tab.value === 'roles') await loadAccess();
   if (tab.value === 'clients') await loadClients();
+  if (tab.value === 'log') await loadAudit();
 });
 watch(tab, async (t) => {
   if (t === 'users') await loadUsers();
@@ -249,6 +292,7 @@ watch(tab, async (t) => {
     await loadAccess();
   }
   if (t === 'clients') await loadClients();
+  if (t === 'log') await loadAudit();
 });
 </script>
 
@@ -504,16 +548,34 @@ watch(tab, async (t) => {
       <!-- 变更记录 -->
       <template v-else>
         <div class="card">
-          <div v-for="(c, i) in CHANGES" :key="i" style="display:flex;gap:14px;padding:11px 16px;border-bottom:1px solid #F1EFEA">
-            <span class="mono tiny" style="flex:0 0 86px;color:var(--text-3)">{{ c.t }}</span>
-            <span style="flex:0 0 62px">{{ c.who }}</span>
-            <span style="font-size:12.5px">{{ c.text }}</span>
+          <div class="sec">
+            <h2>变更记录</h2>
+            <span class="tiny">来自 core_audit，只追加不修改</span>
+          </div>
+          <table>
+            <thead>
+              <tr><th style="width:130px">时间</th><th style="width:110px">动作</th><th style="width:170px">操作人</th><th>对象</th><th>详情</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(e, i) in audit" :key="i">
+                <td class="mono dim" style="font-size:11.5px">{{ e.at }}</td>
+                <td><span class="pill" :class="actionCls(e.action)">{{ actionLabel(e.action) }}</span></td>
+                <td class="dim">{{ e.actor }}</td>
+                <td>
+                  <div class="cell-main" style="font-size:12.5px">{{ e.object }}</div>
+                  <div class="cell-sub mono">{{ e.object_id ? e.object_id.slice(0, 8) : '—' }}</div>
+                </td>
+                <td class="dim mono" style="font-size:11px">{{ detailText(e.detail) }}</td>
+              </tr>
+              <tr v-if="!audit.length && !auditLoading">
+                <td colspan="5"><div class="empty">还没有记录。授权、撤销、审批都会写进这里。</div></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="capnote" style="padding:10px 16px">
+            权限变更和审批决策共用这一张表。登录事件不在这里 —— 它们归 authd 的 login_events。
           </div>
         </div>
-        <p class="tiny" style="margin-top:10px">
-          这里是示例数据。真实的权限变更已经写进 <span class="mono">core_audit</span>（每次授权/撤销都会落一条），
-          接口是 <span class="mono">GET /api/v1/audit</span>，只是这个页面还没接。
-        </p>
       </template>
     </template>
 
