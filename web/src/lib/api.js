@@ -42,6 +42,21 @@ export const api = {
       body: JSON.stringify({ decision, comment }),
     }),
 
+  // 权限：角色定义（只读，来自 roles.yaml）+ 业务组 + 绑定
+  access: () => request('/api/v1/access'),
+  createGroup: (payload) => request('/api/v1/busi-groups', { method: 'POST', body: JSON.stringify(payload) }),
+  attachNamespace: (groupId, namespace) =>
+    request(`/api/v1/busi-groups/${groupId}/namespaces`, {
+      method: 'POST',
+      body: JSON.stringify({ namespace }),
+    }),
+  detachNamespace: (groupId, namespace) =>
+    request(`/api/v1/busi-groups/${groupId}/namespaces/${encodeURIComponent(namespace)}`, {
+      method: 'DELETE',
+    }),
+  addBinding: (payload) => request('/api/v1/role-bindings', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteBinding: (id) => request(`/api/v1/role-bindings/${id}`, { method: 'DELETE' }),
+
   listClients: () => request('/api/v1/clients'),
   createClient: (payload) => request('/api/v1/clients', { method: 'POST', body: JSON.stringify(payload) }),
 };

@@ -1,13 +1,12 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import { api } from '../lib/api';
 import { store, can, toast } from '../lib/store';
-import { ROLES, DOMAINS, CAP_DOMAIN, CLIENTS, CHANGES } from '../data/mock';
+import { DOMAINS, CAP_DOMAIN, CLIENTS, CHANGES } from '../data/mock';
 
 const route = useRoute();
-const router = useRouter();
 const tabs = [
   ['users', '用户'],
   ['roles', '角色与权限'],
@@ -17,7 +16,7 @@ const tabs = [
 const tab = computed(() => route.params.tab || 'users');
 const origin = window.location.origin;
 
-// ---------- 用户（真实接口） ----------
+// ---------- 用户（authd） ----------
 const users = ref([]);
 const loading = ref(false);
 const creating = ref(false);
@@ -72,62 +71,130 @@ async function resetPassword(u) {
   }
 }
 
-// ---------- 角色（示例数据，能力矩阵可编辑） ----------
-const roleId = ref('sre');
-const role = computed(() => ROLES.find((r) => r.id === roleId.value) || ROLES[0]);
-const draft = ref([...role.value.caps]);
-watch(role, (r) => { draft.value = [...r.caps]; });
+// ---------- 权限（core） ----------
+const access = ref({ roles: {}, groups: [], bindings: [] });
+const accessLoading = ref(false);
+const roleId = ref('');
+const newGroup = ref(null); // null=关闭
+const newBinding = ref(null);
+const nsDraft = reactive({});
 
-const diff = computed(() => ({
-  add: draft.value.filter((c) => !role.value.caps.includes(c)),
-  del: role.value.caps.filter((c) => !draft.value.includes(c)),
-}));
-const dirty = computed(() => diff.value.add.length > 0 || diff.value.del.length > 0);
-
-function toggleCap(cap, on) {
-  const dom = DOMAINS.find((d) => d.key === CAP_DOMAIN[cap]);
-  const readCap = dom.caps[0].c;
-  if (on) {
-    if (!draft.value.includes(cap)) draft.value = [...draft.value, cap];
-    if (cap !== readCap && !draft.value.includes(readCap)) {
-      draft.value = [...draft.value, readCap];
-      toast(`已自动勾选 ${readCap}，否则这项权限没有意义`);
-    }
-  } else {
-    draft.value = draft.value.filter((c) => c !== cap);
-    if (cap === readCap) {
-      const others = dom.caps.map((x) => x.c).filter((c) => c !== readCap && draft.value.includes(c));
-      if (others.length) {
-        draft.value = draft.value.filter((c) => !others.includes(c));
-        toast('已同时关闭该域下的其它动作');
-      }
-    }
+async function loadAccess() {
+  accessLoading.value = true;
+  try {
+    access.value = await api.access();
+    const names = Object.keys(access.value.roles || {});
+    if (!roleId.value && names.length) roleId.value = names[0];
+  } catch (e) {
+    toast(e.message || '加载权限失败', 'bad');
+  } finally {
+    accessLoading.value = false;
   }
 }
 
-function saveRole() {
-  role.value.caps = [...draft.value];
-  const parts = [];
-  if (diff.value.add.length) parts.push('新增 ' + diff.value.add.join('、'));
-  if (diff.value.del.length) parts.push('移除 ' + diff.value.del.join('、'));
-  CHANGES.unshift({ t: '刚刚', who: store.me?.name || '我', text: `给角色「${role.value.name}」${parts.join('，')}` });
-  toast('已保存（示例数据，暂未落库）');
+const roleNames = computed(() => Object.keys(access.value.roles || {}));
+const currentRole = computed(() => access.value.roles[roleId.value] || null);
+const roleCaps = computed(() => currentRole.value?.caps || []);
+const hasCap = (c) => roleCaps.value.includes('*') || roleCaps.value.includes(c);
+
+const groupOptions = computed(() => access.value.groups || []);
+
+function subjectLabel(b) {
+  if (b.subject_type === 'group') return b.subject_id;
+  const u = users.value.find((x) => x.id === b.subject_id);
+  return u ? `${u.name || u.email}` : b.subject_id.slice(0, 8);
 }
 
-function resetRole() {
-  draft.value = [...role.value.caps];
+async function addBinding() {
+  const f = newBinding.value;
+  try {
+    await api.addBinding({
+      subject_type: f.subjectType,
+      subject_id: f.subjectId,
+      role: f.role,
+      scope_type: f.scopeType,
+      scope_id: f.scopeType === 'busi_group' ? f.scopeId : '',
+    });
+    newBinding.value = null;
+    await loadAccess();
+    toast('已授权');
+  } catch (e) {
+    toast(e.message || '授权失败', 'bad');
+  }
 }
 
-const chipCount = (r) => (r.caps.length ? `${r.caps.length} 项` : '0 项');
+async function removeBinding(b) {
+  if (!window.confirm(`撤销「${subjectLabel(b)}」的 ${b.role}？`)) return;
+  try {
+    await api.deleteBinding(b.id);
+    await loadAccess();
+    toast('已撤销');
+  } catch (e) {
+    toast(e.message || '撤销失败', 'bad');
+  }
+}
 
-onMounted(() => { if (tab.value === 'users') loadUsers(); });
-watch(tab, (t) => { if (t === 'users') loadUsers(); });
+async function createGroup() {
+  const g = newGroup.value;
+  try {
+    await api.createGroup({ id: g.id, name: g.name, owner: g.owner, description: g.description });
+    newGroup.value = null;
+    await loadAccess();
+    toast('业务组已创建');
+  } catch (e) {
+    toast(e.message || '创建失败', 'bad');
+  }
+}
+
+async function attachNs(group) {
+  const ns = (nsDraft[group.id] || '').trim();
+  if (!ns) return;
+  try {
+    await api.attachNamespace(group.id, ns);
+    nsDraft[group.id] = '';
+    await loadAccess();
+    toast(`已把 ${ns} 挂到 ${group.id}`);
+  } catch (e) {
+    toast(e.message || '挂载失败', 'bad');
+  }
+}
+
+async function detachNs(group, ns) {
+  try {
+    await api.detachNamespace(group.id, ns);
+    await loadAccess();
+  } catch (e) {
+    toast(e.message || '解除失败', 'bad');
+  }
+}
+
+function openBinding() {
+  newBinding.value = {
+    subjectType: 'user',
+    subjectId: users.value[0]?.id || '',
+    role: roleNames.value[0] || 'sre',
+    scopeType: 'global',
+    scopeId: groupOptions.value[0]?.id || '',
+  };
+}
+
+onMounted(async () => {
+  if (tab.value === 'users' || tab.value === 'roles') await loadUsers();
+  if (tab.value === 'roles') await loadAccess();
+});
+watch(tab, async (t) => {
+  if (t === 'users') await loadUsers();
+  if (t === 'roles') {
+    await loadUsers();
+    await loadAccess();
+  }
+});
 </script>
 
 <template>
   <div class="page">
-    <PageHead title="用户与权限" sub="运维系统的身份组件：对内管人与角色，对外用 OIDC 提供同一份身份">
-      <span class="dtag">角色 / 客户端仍为示例</span>
+    <PageHead title="用户与权限" sub="身份来自 authd，能力由 core 按「角色 + 业务组」判定">
+      <span class="dtag">角色定义在 roles.yaml</span>
     </PageHead>
 
     <div v-if="!can('iam:manage')" class="card tpanel">
@@ -155,7 +222,7 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
           </div>
           <table>
             <thead>
-              <tr><th>成员</th><th>角色</th><th>状态</th><th>最近登录</th><th></th></tr>
+              <tr><th>成员</th><th>平台角色</th><th>状态</th><th>最近登录</th><th></th></tr>
             </thead>
             <tbody>
               <tr v-for="u in users" :key="u.id" :class="{ umuted: u.status !== 'active' }">
@@ -194,47 +261,47 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
           </table>
         </div>
         <p class="tiny" style="margin-top:10px">
-          这张表来自 authd 的 <span class="mono">/api/v1/users</span>，改角色与启停会立刻写库。
-          停用只禁止登录，历史操作记录保留。
+          这张表来自 authd 的 <span class="mono">/api/v1/users</span>。这里的「平台角色」只管能不能进认证控制台，
+          真正的业务权限在下面的「角色与权限」里。
         </p>
       </template>
 
-      <!-- 角色 -->
+      <!-- 角色与权限 -->
       <template v-else-if="tab === 'roles'">
-        <div class="pmwrap">
-          <div class="rolelist">
-            <div
-              v-for="r in ROLES"
-              :key="r.id"
-              class="roleitem"
-              :class="{ on: r.id === roleId }"
-              @click="roleId = r.id"
-            >
-              <div class="rn">{{ r.name }}</div>
-              <div class="rm">{{ chipCount(r) }}</div>
-            </div>
+        <!-- 角色 -->
+        <div class="card" style="margin-bottom:12px">
+          <div class="sec">
+            <h2>角色</h2>
+            <span class="tiny">只读 —— 定义在 internal/core/authz/roles.yaml，改它走 PR</span>
           </div>
-
-          <div>
-            <div class="card">
+          <div class="pmwrap">
+            <div class="rolelist">
+              <div
+                v-for="name in roleNames"
+                :key="name"
+                class="roleitem"
+                :class="{ on: name === roleId }"
+                @click="roleId = name"
+              >
+                <div class="rn">{{ access.roles[name].name }}</div>
+                <div class="rm">{{ (access.roles[name].caps || []).length === 1 && access.roles[name].caps[0] === '*' ? '全部能力' : (access.roles[name].caps || []).length + ' 项' }}</div>
+              </div>
+            </div>
+            <div>
               <div class="rolehead">
-                <div><h2>{{ role.name }}</h2><p>{{ role.desc }}</p></div>
-                <div class="acts">
-                  <span class="dtag">{{ role.builtin ? '内置' : '自定义' }}</span>
+                <div>
+                  <h2>{{ currentRole?.name }}</h2>
+                  <p>{{ currentRole?.description }}</p>
                 </div>
               </div>
               <div class="matrix">
                 <div v-for="d in DOMAINS" :key="d.key" class="dom">
                   <div class="dh">
                     {{ d.name }}
-                    <span>{{ d.caps.filter((x) => draft.includes(x.c)).length }}/{{ d.caps.length }}</span>
+                    <span>{{ d.caps.filter((x) => hasCap(x.c)).length }}/{{ d.caps.length }}</span>
                   </div>
-                  <label v-for="x in d.caps" :key="x.c" class="caprow">
-                    <input
-                      type="checkbox"
-                      :checked="draft.includes(x.c)"
-                      @change="toggleCap(x.c, $event.target.checked)"
-                    />
+                  <label v-for="x in d.caps" :key="x.c" class="caprow" style="cursor:default">
+                    <input type="checkbox" :checked="hasCap(x.c)" disabled />
                     <div>
                       <div class="cn">{{ x.c }}</div>
                       <div class="cd">{{ x.d }}</div>
@@ -243,23 +310,79 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
                 </div>
               </div>
             </div>
-
-            <div class="savebar" :class="{ off: !dirty }">
-              <div class="si">
-                未保存：
-                <b v-if="diff.add.length" class="plus">+{{ diff.add.length }}</b>
-                <b v-if="diff.del.length" class="minus">−{{ diff.del.length }}</b>
-              </div>
-              <div class="sa">
-                <button class="btn ghost sm" @click="resetRole">放弃</button>
-                <button class="btn sm" @click="saveRole">保存</button>
-              </div>
-            </div>
           </div>
         </div>
-        <p class="tiny" style="margin-top:10px">
-          角色与能力矩阵是示例数据，保存只改内存。接入后应落到 <span class="mono">iam/roles.yaml</span>，由 UI 提交 commit。
-        </p>
+
+        <!-- 业务组 -->
+        <div class="card" style="margin-bottom:12px">
+          <div class="sec">
+            <h2>业务组</h2>
+            <button class="btn sm" @click="newGroup = { id: '', name: '', owner: '', description: '' }">
+              新建业务组
+            </button>
+          </div>
+          <table>
+            <thead><tr><th>业务组</th><th>负责人</th><th>命名空间</th><th>挂载</th></tr></thead>
+            <tbody>
+              <tr v-for="g in access.groups" :key="g.id">
+                <td>
+                  <div class="cell-main">{{ g.name }}</div>
+                  <div class="cell-sub mono">{{ g.id }}</div>
+                </td>
+                <td class="dim">{{ g.owner || '—' }}</td>
+                <td>
+                  <span v-for="ns in g.namespaces" :key="ns" class="capchip" style="margin:0 4px 4px 0;cursor:pointer"
+                        :title="'点击解除'" @click="detachNs(g, ns)">{{ ns }} ×</span>
+                  <span v-if="!g.namespaces.length" class="tiny">尚未挂载</span>
+                </td>
+                <td>
+                  <div style="display:flex;gap:6px">
+                    <input v-model="nsDraft[g.id]" class="sel" style="width:130px" placeholder="namespace"
+                           @keyup.enter="attachNs(g)" />
+                    <button class="btn ghost sm" @click="attachNs(g)">挂上</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="capnote" style="padding:10px 16px">
+            一个 namespace 只能属于一个业务组。这张映射在 CMDB 落地前是资源归属的唯一来源，刻意做成一张能整体替换的表。
+          </div>
+        </div>
+
+        <!-- 授权 -->
+        <div class="card">
+          <div class="sec">
+            <h2>授权（谁 · 什么角色 · 什么范围）</h2>
+            <button class="btn sm" @click="openBinding">新增授权</button>
+          </div>
+          <table>
+            <thead>
+              <tr><th>主体</th><th>角色</th><th>范围</th><th>授予人</th><th>时间</th><th></th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="b in access.bindings" :key="b.id">
+                <td>
+                  <div class="cell-main">{{ subjectLabel(b) }}</div>
+                  <div class="cell-sub">{{ b.subject_type === 'group' ? '用户组' : '个人' }}</div>
+                </td>
+                <td><span class="capchip">{{ access.roles[b.role]?.name || b.role }}</span></td>
+                <td class="dim">
+                  <span v-if="b.scope_type === 'global'">全局</span>
+                  <span v-else class="mono">{{ b.scope_id }}</span>
+                </td>
+                <td class="dim">{{ b.granted_by }}</td>
+                <td class="dim">{{ b.granted_at }}</td>
+                <td style="text-align:right">
+                  <button class="btn ghost sm" @click="removeBinding(b)">撤销</button>
+                </td>
+              </tr>
+              <tr v-if="!access.bindings.length && !accessLoading">
+                <td colspan="6"><div class="empty">还没有任何授权。没有绑定的人登录后什么都看不见。</div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </template>
 
       <!-- 应用接入 -->
@@ -269,7 +392,6 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
             <span style="font-size:12.5px;font-weight:500">authd 自己是 OIDC Provider</span>
             <span class="dtag">issuer</span>
           </div>
-          <p class="tiny" style="margin-top:4px">四个站、外部系统、CLI 全部走这一套。</p>
           <div class="mono" style="font-size:11px;line-height:1.95;margin-top:8px;color:var(--text-2)">
             issuer&nbsp;&nbsp;&nbsp;&nbsp;{{ origin }}<br />
             discovery&nbsp;{{ origin }}/.well-known/openid-configuration<br />
@@ -279,11 +401,11 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
         <div class="card">
           <div class="sec">
             <h2>OIDC 客户端</h2>
-            <span class="tiny">示例数据，接口已就绪：GET/POST /api/v1/clients</span>
+            <span class="tiny">示例数据；接口已就绪：GET/POST /api/v1/clients</span>
           </div>
           <table>
             <thead>
-              <tr><th>应用</th><th>类型</th><th>回调地址</th><th>scopes</th><th>状态</th><th>最近使用</th></tr>
+              <tr><th>应用</th><th>类型</th><th>回调地址</th><th>scopes</th><th>状态</th></tr>
             </thead>
             <tbody>
               <tr v-for="c in CLIENTS" :key="c.clientId" :class="{ umuted: c.status !== 'active' }">
@@ -291,12 +413,7 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
                 <td class="dim" style="font-size:11.5px">{{ c.type }}</td>
                 <td class="dim mono" style="font-size:11px;word-break:break-all;max-width:220px">{{ c.redirect }}</td>
                 <td><span v-for="s in c.scopes" :key="s" class="capchip" style="margin-right:4px">{{ s }}</span></td>
-                <td>
-                  <span class="pill" :class="c.status === 'active' ? 'ok' : 'idle'">
-                    {{ c.status === 'active' ? '启用' : '已停用' }}
-                  </span>
-                </td>
-                <td class="dim">{{ c.last }}</td>
+                <td><span class="pill" :class="c.status === 'active' ? 'ok' : 'idle'">{{ c.status === 'active' ? '启用' : '已停用' }}</span></td>
               </tr>
             </tbody>
           </table>
@@ -312,7 +429,10 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
             <span style="font-size:12.5px">{{ c.text }}</span>
           </div>
         </div>
-        <p class="tiny" style="margin-top:10px">权限变更只追加不修改，和作业审计走同一套存储。</p>
+        <p class="tiny" style="margin-top:10px">
+          这里是示例数据。真实的权限变更已经写进 <span class="mono">core_audit</span>（每次授权/撤销都会落一条），
+          接口是 <span class="mono">GET /api/v1/audit</span>，只是这个页面还没接。
+        </p>
       </template>
     </template>
 
@@ -325,17 +445,82 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
           <div class="fld"><label>姓名</label><input v-model="form.name" placeholder="张三" /></div>
           <div class="fld"><label>初始密码</label><input v-model="form.password" type="password" placeholder="至少 12 位，非纯数字" /></div>
           <div class="fld">
-            <label>角色</label>
+            <label>平台角色</label>
             <select v-model="form.role">
               <option value="user">成员</option>
               <option value="admin">管理员</option>
             </select>
           </div>
-          <p class="tiny">密码只在这里输入一次，库里存 bcrypt。用户首次登录后应自行修改。</p>
+          <p class="tiny">密码只输入一次，库里存 bcrypt。业务权限在「角色与权限」里另外授予。</p>
         </div>
         <div class="mf">
           <button class="btn ghost sm" @click="creating = false">取消</button>
           <button class="btn sm" @click="createUser">创建</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 新建业务组 -->
+    <div v-if="newGroup" class="modal-bg" @click.self="newGroup = null">
+      <div class="modal">
+        <h3>新建业务组</h3>
+        <div class="mb">
+          <div class="fld"><label>id</label><input v-model="newGroup.id" placeholder="pg-ha（小写字母、数字、- 和 _）" /></div>
+          <div class="fld"><label>显示名</label><input v-model="newGroup.name" placeholder="PG 高可用集群" /></div>
+          <div class="fld"><label>负责人</label><input v-model="newGroup.owner" placeholder="李维" /></div>
+          <div class="fld"><label>说明</label><input v-model="newGroup.description" placeholder="可选" /></div>
+          <p class="tiny">id 会出现在 scope 里（日志、绑定、Token），建完不建议改。</p>
+        </div>
+        <div class="mf">
+          <button class="btn ghost sm" @click="newGroup = null">取消</button>
+          <button class="btn sm" @click="createGroup">创建</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 新增授权 -->
+    <div v-if="newBinding" class="modal-bg" @click.self="newBinding = null">
+      <div class="modal">
+        <h3>新增授权</h3>
+        <div class="mb">
+          <div class="fld">
+            <label>主体类型</label>
+            <select v-model="newBinding.subjectType">
+              <option value="user">个人</option>
+              <option value="group">用户组</option>
+            </select>
+          </div>
+          <div class="fld">
+            <label>主体</label>
+            <select v-if="newBinding.subjectType === 'user'" v-model="newBinding.subjectId">
+              <option v-for="u in users" :key="u.id" :value="u.id">{{ u.name || u.email }}（{{ u.email }}）</option>
+            </select>
+            <input v-else v-model="newBinding.subjectId" placeholder="用户组名（飞书接入后才有数据）" />
+          </div>
+          <div class="fld">
+            <label>角色</label>
+            <select v-model="newBinding.role">
+              <option v-for="name in roleNames" :key="name" :value="name">{{ access.roles[name].name }}</option>
+            </select>
+          </div>
+          <div class="fld">
+            <label>范围</label>
+            <select v-model="newBinding.scopeType">
+              <option value="global">全局</option>
+              <option value="busi_group">业务组</option>
+            </select>
+          </div>
+          <div v-if="newBinding.scopeType === 'busi_group'" class="fld">
+            <label>业务组</label>
+            <select v-model="newBinding.scopeId">
+              <option v-for="g in groupOptions" :key="g.id" :value="g.id">{{ g.name }}（{{ g.id }}）</option>
+            </select>
+          </div>
+          <p class="tiny">全局 = 所有资源；业务组 = 只在这个组覆盖的 namespace 上生效。</p>
+        </div>
+        <div class="mf">
+          <button class="btn ghost sm" @click="newBinding = null">取消</button>
+          <button class="btn sm" @click="addBinding">授权</button>
         </div>
       </div>
     </div>
