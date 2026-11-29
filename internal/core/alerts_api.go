@@ -86,7 +86,8 @@ func (s *Server) listActiveAlerts(r *http.Request, allowed []string) ([]AlertVie
 		return []AlertView{}, nil
 	}
 	rows, err := s.pool().Query(r.Context(), `
-		SELECT fingerprint, rule_name, busi_group_id, value, target, labels, at
+		SELECT fingerprint, rule_name, busi_group_id, value, target, labels, at,
+		       app_id, app_service, app_owner
 		FROM (
 			SELECT DISTINCT ON (fingerprint)
 			       fingerprint, rule_name, busi_group_id, status, value, coalesce(target,'') AS target,
