@@ -1,0 +1,50 @@
+# 前端：nginx 托管静态资源，并把 /api、/oauth、/.well-known 反代到 auth。
+# 反代是为了**同源**——会话 cookie 靠 SameSite=Lax 工作，跨域就得改成 None+Secure。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-hub-web
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-web
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  replicas: {{ .Values.opsHub.web.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ops-hub-web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ops-hub-web
+        app.kubernetes.io/part-of: ops-hub
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+      containers:
+        - name: nginx
+          image: {{ .Values.opsHub.webImage }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - name: BACKEND_HOST
+              value: ops-hub-auth
+            - name: BACKEND_PORT
+              value: "80"
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "3"] }
+          resources: {{- toYaml .Values.opsHub.web.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }

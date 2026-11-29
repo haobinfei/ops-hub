@@ -1,0 +1,7 @@
+# Namespace 由本 chart 声明，但对 ArgoCD prune 免疫——避免误删整个命名空间
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false

@@ -1,0 +1,93 @@
+# 认证服务。
+#
+# 两点约束：
+# 1) 单副本 + RWO 的 PVC（JWT 私钥落在 /app/.keys）→ 必须 Recreate，
+#    否则滚动时新旧 pod 抢同一块盘，新的起不来。
+# 2) preStop 等 5 秒再退出：端点摘除有延迟，立刻退出会掉 5xx（踩过）。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-hub-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-auth
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  replicas: {{ .Values.opsHub.auth.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ops-hub-auth
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ops-hub-auth
+        app.kubernetes.io/part-of: ops-hub
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: authd
+          image: {{ .Values.opsHub.authImage }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - name: ADDR
+              value: ":8080"
+            - name: ISSUER
+              value: {{ .Values.opsHub.issuer | quote }}
+            - name: JWT_KEY_DIR
+              value: /app/.keys
+            - name: COOKIE_SECURE
+              value: "true"
+            - name: WEB_DIST
+              value: ""            # 静态资源由 web 镜像的 nginx 提供
+            # gitops 的 postgresql-init 产出的 key 叫 DATABASE_DSN，authd 读 DATABASE_URL
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.dbSecret }}
+                  key: DATABASE_DSN
+          envFrom:
+            # 管理员初始化口令；Secret 不存在时跳过初始化，不阻塞启动
+            - secretRef: { name: {{ .Values.opsHub.auth.adminSecret }}, optional: true }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "5"] }
+          resources: {{- toYaml .Values.opsHub.auth.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: keys, mountPath: /app/.keys }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: keys
+          persistentVolumeClaim:
+            claimName: ops-hub-auth-keys
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ops-hub-auth-keys
+  namespace: {{ .Release.Namespace }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 64Mi

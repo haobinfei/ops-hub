@@ -1,0 +1,28 @@
+# ops-hub chart values。
+# ⚠️ 本仓库是公开的：这里**不放任何凭据**。密码、密钥一律由 gitops 侧创建的
+#    Secret 提供（opshub-middleware 的 DATABASE_DSN + ops-hub-secret 的管理员口令）。
+
+opsHub:
+  # 镜像 tag 由 CI 推送后回写（当前手动钉 sha）
+  authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-0e0da39
+  webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-0e0da39
+
+  domain: hub.ss-vip.cn
+  # OIDC issuer 必须是浏览器能访问的地址，token 里的 iss 用它
+  issuer: https://hub.ss-vip.cn
+
+  auth:
+    replicas: 1
+    # 管理员初始化口令（只在库里一个用户都没有时生效）
+    adminSecret: ops-hub-secret
+    # PG：由 gitops 的 postgresql-init 建库并生成，key = DATABASE_DSN
+    dbSecret: opshub-middleware
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  web:
+    replicas: 1
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 128Mi }

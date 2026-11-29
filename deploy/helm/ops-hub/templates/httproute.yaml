@@ -1,0 +1,19 @@
+# 边缘路由。证书与 Gateway listener 不在这里声明——
+# 统一在 gitops 的 templates/73-istio.yaml 里签发，本 chart 再声明一次会互相抢对象。
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ops-hub
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  parentRefs:
+    - name: istio-ingress
+      namespace: istio-ingress
+  hostnames:
+    - {{ .Values.opsHub.domain }}
+  rules:
+    - backendRefs:
+        - name: ops-hub-web
+          port: 80

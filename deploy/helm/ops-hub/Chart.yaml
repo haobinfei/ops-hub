@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ops-hub
+description: 运维中枢——认证服务（authd）+ 前端（nginx）
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
