@@ -48,7 +48,8 @@ func main() {
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "seed" {
-		if err := seed(ctx, pool); err != nil {
+		reset := len(os.Args) > 2 && os.Args[2] == "--reset"
+		if err := seed(ctx, pool, reset); err != nil {
 			log.Fatalf("写入示例数据失败: %v", err)
 		}
 		return
@@ -91,7 +92,9 @@ func env(k, def string) string {
 }
 
 // seed 只在空表时写入，避免重复执行把示例数据堆成几十条。
-func seed(ctx context.Context, pool *pgxpool.Pool) error {
+// reset 为 true 时先清空审批表再写入示例（仅用于演示环境重建数据）。
+// 业务组与绑定不受影响 —— 它们是幂等 upsert。
+func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 	store := approval.NewStore(pool)
 	as := authz.NewStore(pool)
 
@@ -132,6 +135,13 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 		log.Printf("已把 %s 绑到全局 sre", adminEmail)
 	} else {
 		log.Printf("没找到管理员账号，跳过初始绑定: %v", err)
+	}
+
+	if reset {
+		if _, err := pool.Exec(ctx, `TRUNCATE core_approvals`); err != nil {
+			return err
+		}
+		log.Print("--reset：已清空审批表")
 	}
 
 	n, err := store.Count(ctx)
