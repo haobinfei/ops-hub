@@ -48,6 +48,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [go, web]
     if: github.event_name == 'push'
+    outputs:
+      pushed: ${{ steps.guard.outputs.ready }}
     steps:
       - uses: actions/checkout@v7
 
@@ -133,3 +135,46 @@ jobs:
           echo "已推送："
           echo "${{ steps.tags.outputs.auth_tags }}"
           echo "${{ steps.tags.outputs.web_tags }}"
+
+  # 镜像推成功后把 chart 里的 tag 改成刚构建的那个，ArgoCD 会自动同步。
+  # 提交带 [skip ci]，否则这次提交又会触发一轮构建（自激）。
+  bump-chart:
+    name: chart · 回写镜像 tag
+    runs-on: ubuntu-latest
+    needs: [image]
+    if: needs.image.outputs.pushed == 'true'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: tag
+        run: |
+          set -eu
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 更新 values.yaml 的镜像 tag
+        run: |
+          set -eu
+          f=deploy/helm/ops-hub/values.yaml
+          tag="${{ steps.tag.outputs.tag }}"
+          sed -i "s|ops-hub-auth:.*|ops-hub-auth:${tag}|" "$f"
+          sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
+
+          if git diff --quiet -- "$f"; then
+            echo "values.yaml 已指向 ${tag}，无需提交"
+            exit 0
+          fi
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$f"
+          git commit -m "chore(deploy): 镜像 tag → ${tag} [skip ci]"
+          git push
+          echo "已回写 ${tag}"

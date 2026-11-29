@@ -29,6 +29,9 @@ internal/platform/...   config / db（含迁移）
 
 前后端分开构建：
 
+镜像 tag 由 CI 自动回写：`main` 上推 `sha-<7>`，打 `v*` tag 时推版本号。回写提交带
+`[skip ci]`，避免自激；ArgoCD 跟随 `main` 自动同步。
+
 | 镜像 | 内容 | 端口 |
 |---|---|---|
 | `ss-vip/ops-hub-auth` | authd 二进制（只做认证） | 8080（只对内） |
