@@ -9,10 +9,13 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -45,6 +48,22 @@ func main() {
 
 	if err := db.Migrate(ctx, pool); err != nil {
 		log.Fatalf("迁移失败: %v", err)
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "import-tickets" {
+		fs := flag.NewFlagSet("import-tickets", flag.ExitOnError)
+		from := fs.String("from", os.Getenv("PORTAL_DSN"), "portal 库的 DSN")
+		dry := fs.Bool("dry-run", false, "只读不写")
+		var maps mapFlag
+		fs.Var(&maps, "map", "portal 组名=core 组 id，可重复")
+		_ = fs.Parse(os.Args[2:])
+		if *from == "" {
+			log.Fatal("--from 或 PORTAL_DSN 必须给一个")
+		}
+		if err := importTickets(ctx, pool, importOptions{Source: *from, DryRun: *dry, GroupMap: maps.m}); err != nil {
+			log.Fatalf("迁移失败: %v", err)
+		}
+		return
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "seed" {
@@ -82,6 +101,22 @@ func main() {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("优雅关闭超时: %v", err)
 	}
+}
+
+// mapFlag 支持重复的 --map a=b
+type mapFlag struct{ m map[string]string }
+
+func (f *mapFlag) String() string { return "" }
+func (f *mapFlag) Set(v string) error {
+	if f.m == nil {
+		f.m = map[string]string{}
+	}
+	parts := strings.SplitN(v, "=", 2)
+	if len(parts) != 2 {
+		return fmt.Errorf("格式应为 from=to: %s", v)
+	}
+	f.m[parts[0]] = parts[1]
+	return nil
 }
 
 func env(k, def string) string {

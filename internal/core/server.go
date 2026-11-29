@@ -23,6 +23,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/approval"
 	"github.com/haobinfei/ops-hub/internal/core/audit"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/core/ticket"
 )
 
 type Config struct {
@@ -33,6 +34,7 @@ type Config struct {
 type Server struct {
 	cfg       Config
 	approvals *approval.Store
+	tickets   *ticket.Store
 	audit     *audit.Recorder
 	authz     *authz.Engine
 	groups    *authz.Store
@@ -49,6 +51,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	s := &Server{
 		cfg:       cfg,
 		approvals: approval.NewStore(pool),
+		tickets:   ticket.NewStore(pool),
 		audit:     audit.New(pool),
 		authz:     engine,
 		groups:    as,
@@ -69,6 +72,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/approvals/{id}", s.handleGetApproval)
 	s.mux.HandleFunc("POST /api/v1/approvals/{id}/decide", s.handleDecide)
 	s.mux.HandleFunc("GET /api/v1/audit", s.handleAudit)
+	s.mux.HandleFunc("GET /api/v1/tickets", s.handleListTickets)
+	s.mux.HandleFunc("GET /api/v1/tickets/{id}", s.handleGetTicket)
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/v1/access", s.handleAccess)
 	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateGroup)

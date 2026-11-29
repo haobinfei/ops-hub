@@ -22,6 +22,7 @@ roles:
       - job:execute
       - release:read
       - asset:read
+      - ticket:read
 
   release:
     name: 发布工程师
@@ -33,6 +34,7 @@ roles:
       - release:create
       - release:approve
       - asset:read
+      - ticket:read
 
   audit:
     name: 只读审计
@@ -42,3 +44,4 @@ roles:
       - release:read
       - asset:read
       - audit:read
+      - ticket:read

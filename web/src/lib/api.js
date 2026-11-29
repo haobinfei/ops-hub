@@ -42,6 +42,10 @@ export const api = {
       body: JSON.stringify({ decision, comment }),
     }),
 
+  listTickets: (status = '') =>
+    request('/api/v1/tickets' + (status ? `?status=${encodeURIComponent(status)}` : '')),
+  getTicket: (id) => request(`/api/v1/tickets/${id}`),
+
   // 审计流水：权限变更、审批决策都在这里
   listAudit: (limit = 50) => request(`/api/v1/audit?limit=${limit}`),
 

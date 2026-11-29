@@ -12,6 +12,10 @@ export const DOMAINS = [
     cap: null, pages: [], badge: 'approvals', view: () => import('./views/Approve.vue'),
   },
   {
+    key: 'ticket', name: '工单', path: '/ticket', pattern: '/ticket/:id?', icon: 'ticket', group: 'domain', kind: 'service',
+    cap: 'ticket:read', pages: [], view: () => import('./views/Tickets.vue'),
+  },
+  {
     key: 'alert', name: '告警', path: '/alert', pattern: '/alert/:page?', icon: 'bell', group: 'domain', kind: 'service',
     cap: 'alert:read', pages: PAGES.alert, view: () => import('./views/Alert.vue'),
   },

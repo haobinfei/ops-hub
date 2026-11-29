@@ -20,6 +20,9 @@ const (
 	AssetExport = "asset:export"
 	AssetWrite  = "asset:write"
 
+	TicketRead  = "ticket:read"
+	TicketWrite = "ticket:write"
+
 	IAMManage = "iam:manage"
 	AuditRead = "audit:read"
 )
@@ -30,6 +33,7 @@ var All = map[string]struct{}{
 	JobRead: {}, JobExecute: {}, JobApprove: {},
 	ReleaseRead: {}, ReleaseCreate: {}, ReleaseApprove: {},
 	AssetRead: {}, AssetExport: {}, AssetWrite: {},
+	TicketRead: {}, TicketWrite: {},
 	IAMManage: {}, AuditRead: {},
 }
 

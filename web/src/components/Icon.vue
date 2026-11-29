@@ -9,6 +9,7 @@ const PATHS = {
   shield: '<path d="M8 2.4 13 4.1v4.2c0 2.6-1.9 4.4-5 5.3-3.1-.9-5-2.7-5-5.3V4.1z"/><path d="M5.9 8.1 7.4 9.6l2.9-2.9"/>',
   inbox: '<path d="M2.8 9.4 4.5 3.6h7l1.7 5.8v2.5a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1z"/><path d="M2.8 9.4h3l.8 1.5h2.8l.8-1.5h3"/>',
   search: '<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.4 13.4"/>',
+  ticket: '<path d="M2.8 4.6h10.4v2.2a1.4 1.4 0 0 0 0 2.8v2.2H2.8V8.9a1.4 1.4 0 0 0 0-2.8z"/><path d="M8 6v4"/>',
 };
 defineProps({ name: { type: String, required: true }, size: { type: Number, default: 15 } });
 </script>
