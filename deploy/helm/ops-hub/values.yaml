@@ -33,6 +33,7 @@ opsHub:
     rulesConfigMap: alertd-rules
     vmURL: http://vmselect.victoriametrics.svc:8481/select/0/prometheus
     redisAddr: redis-master.redis.svc:6379
+    lokiURL: http://loki.logging.svc:3100
     interval: 30s
     resources:
       requests: { cpu: 50m, memory: 96Mi }

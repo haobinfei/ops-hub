@@ -49,6 +49,8 @@ spec:
                   name: {{ .Values.opsHub.auth.adminSecret }}
                   key: REDIS_PASSWORD
                   optional: true
+            - name: LOKI_URL
+              value: {{ .Values.opsHub.alertd.lokiURL | quote }}
             - name: ALERT_RULES_DIR
               value: /etc/alerts
             - name: ALERT_INTERVAL
