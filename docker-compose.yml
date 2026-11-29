@@ -12,8 +12,11 @@ services:
       interval: 3s
       retries: 20
 
-  authd:
-    build: .
+  # 后端：只有 authd，不含前端产物
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
@@ -21,9 +24,20 @@ services:
       DATABASE_URL: postgres://opshub:opshub@postgres:5432/opshub?sslmode=disable
       ADDR: ":8080"
       ISSUER: http://localhost:8080
-      WEB_DIST: /app/web
-      ADMIN_EMAIL: admin@example.com
-      ADMIN_PASSWORD: change-me-please-1
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      # 不给默认值：公开仓里的已知口令等于没有口令
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?先设置 ADMIN_PASSWORD（至少 12 位、非纯数字）}
+    expose: ["8080"]
+
+  # 前端：nginx 托管 dist，并把 /api、/oauth、/.well-known 反代到 server，保持同源
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    depends_on: [server]
+    environment:
+      BACKEND_HOST: server
+      BACKEND_PORT: "8080"
     ports: ["8080:8080"]
 
 volumes:

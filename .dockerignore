@@ -1,5 +1,5 @@
-web/node_modules
-web/dist
+# 后端构建用不到前端源码（前端有自己的 context: ./web）
+web
 .git
 .github
 authd

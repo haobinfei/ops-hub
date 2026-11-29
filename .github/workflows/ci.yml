@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 env:
-  IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub
+  SERVER_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-server
+  WEB_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
 
 jobs:
   go:
@@ -78,24 +79,57 @@ jobs:
         id: tags
         run: |
           set -eu
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "tags=${IMAGE}:${GITHUB_REF_NAME},${IMAGE}:latest" >> "$GITHUB_OUTPUT"
-          else
-            echo "tags=${IMAGE}:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          fi
+          short="${GITHUB_SHA::7}"
+          {
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              ver="${GITHUB_REF_NAME}"
+              echo "server_tags<<EOT"
+              echo "${SERVER_IMAGE}:${ver}"
+              echo "${SERVER_IMAGE}:latest"
+              echo "EOT"
+              echo "web_tags<<EOT"
+              echo "${WEB_IMAGE}:${ver}"
+              echo "${WEB_IMAGE}:latest"
+              echo "EOT"
+            else
+              echo "server_tags<<EOT"
+              echo "${SERVER_IMAGE}:sha-${short}"
+              echo "EOT"
+              echo "web_tags<<EOT"
+              echo "${WEB_IMAGE}:sha-${short}"
+              echo "EOT"
+            fi
+          } >> "$GITHUB_OUTPUT"
 
       # --provenance=false --sbom=false 是硬要求：ACR 拒 OCI 空层 manifest
       - if: steps.guard.outputs.ready == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
           sbom: false
-          tags: ${{ steps.tags.outputs.tags }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.tags.outputs.server_tags }}
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,mode=max,scope=server
 
       - if: steps.guard.outputs.ready == 'true'
-        run: echo "已推送 ${{ steps.tags.outputs.tags }}"
+        uses: docker/build-push-action@v6
+        with:
+          context: ./web
+          file: ./web/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tags.outputs.web_tags }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - if: steps.guard.outputs.ready == 'true'
+        run: |
+          echo "已推送："
+          echo "${{ steps.tags.outputs.server_tags }}"
+          echo "${{ steps.tags.outputs.web_tags }}"

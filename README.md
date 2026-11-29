@@ -25,21 +25,29 @@ internal/platform/...   config / db（含迁移）
 
 ## 两种跑法
 
-### 1. 构建后由 authd 托管（生产形态）
+### 1. 两个镜像（生产形态）
+
+前后端分开构建：
+
+| 镜像 | 内容 | 端口 |
+|---|---|---|
+| `ss-vip/ops-hub-server` | authd 二进制 | 8080（只对内） |
+| `ss-vip/ops-hub-web` | nginx + Vite 产物 | 8080（对外） |
+
+web 的 nginx 把 `/api`、`/oauth`、`/.well-known` 反代到 server——**必须同源**，否则会话 cookie 要改成 `SameSite=None` 并配 CORS。
 
 ```bash
-cd web && npm install && npm run build   # 产物在 web/dist
-cd ..
-docker compose up -d postgres            # 起一个 PG
-export DATABASE_URL='postgres://opshub:opshub@localhost:5432/opshub?sslmode=disable'
-export WEB_DIST=./web/dist
-export ADMIN_EMAIL=admin@example.com
-export ADMIN_PASSWORD='change-me-please-1'
-go run ./cmd/authd
-# 打开 http://localhost:8080/  （未登录会跳到 /#/login）
+export ADMIN_PASSWORD='<至少 12 位、非纯数字>'
+docker compose up -d --build
+# 打开 http://localhost:8080/
 ```
 
-authd 对未知路径回退到 `index.html`，所以 `/#/job/runs/1024` 这类深链可以直接刷新。
+本地不想起 nginx 时，也可以让 authd 直接托管 dist（仅开发用）：
+
+```bash
+cd web && npm ci && npm run build && cd ..
+WEB_DIST=./web/dist DATABASE_URL=... go run ./cmd/authd
+```
 
 ### 2. Vite 开发模式（有 HMR）
 
@@ -104,6 +112,8 @@ public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_
 ## 前端说明
 
 - Vue 3 + `<script setup>`，路由用 hash 模式（`/#/job/runs/1024`），不需要服务端重写规则
+- 前端独立镜像：`web/Dockerfile` 多阶段构建 → nginx；反代配置在 `web/nginx/default.conf.template`
+- 后端镜像不含前端产物；`WEB_DIST` 只用于本地开发时让 authd 直接托管 dist
 - 会话校验在路由守卫里：刷新任何深链先打一次 `/api/v1/auth/me`，401 就跳登录并带上 `next`
 - 能力清单只用于渲染导航与按钮；`can()` 是体验优化，不是权限边界
 - 「用户」tab 已接真实接口（列表 / 新建 / 改角色 / 启停 / 重置密码）；其余 tab 仍是示例数据，页面右上角有标注
