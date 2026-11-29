@@ -23,6 +23,7 @@ roles:
       - release:read
       - asset:read
       - ticket:read
+      - ticket:write
 
   release:
     name: 发布工程师

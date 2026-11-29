@@ -15,6 +15,12 @@ const groups = ref([]);
 const loading = ref(false);
 const statusFilter = ref('');
 const detail = ref(null);
+const events = ref([]);
+const creating = ref(null);
+const action = ref('');      // '' | 'resolve' | 'close'
+const actionText = ref('');
+const commentText = ref('');
+const busy = ref(false);
 
 const STATUS = {
   open: { label: '待处理', cls: 'bad' },
@@ -57,10 +63,96 @@ async function loadMore() {
 async function open(id) {
   try {
     detail.value = await api.getTicket(id);
+    events.value = (await api.ticketEvents(id)).events || [];
+    action.value = '';
+    actionText.value = '';
+    commentText.value = '';
   } catch (e) {
     toast(e.message || '加载详情失败', 'bad');
   }
 }
+
+async function refresh() {
+  if (!detail.value) return;
+  await open(detail.value.id);
+  await load();
+}
+
+async function doCreate() {
+  const f = creating.value;
+  busy.value = true;
+  try {
+    const t = await api.createTicket({
+      title: f.title.trim(),
+      description: f.description,
+      busi_group_id: f.busi_group_id,
+      severity: f.severity,
+    });
+    creating.value = null;
+    await load();
+    toast('已建单 ' + t.code);
+  } catch (e) {
+    toast(e.message || '建单失败', 'bad');
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function claim() {
+  busy.value = true;
+  try {
+    await api.claimTicket(detail.value.id);
+    await refresh();
+    toast('已认领');
+  } catch (e) {
+    toast(e.message || '认领失败', 'bad');
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function submitAction() {
+  busy.value = true;
+  try {
+    if (action.value === 'resolve') {
+      await api.resolveTicket(detail.value.id, actionText.value.trim());
+    } else {
+      await api.closeTicket(detail.value.id, actionText.value.trim());
+    }
+    action.value = '';
+    actionText.value = '';
+    await refresh();
+    toast('已提交');
+  } catch (e) {
+    toast(e.message || '提交失败', 'bad');
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function submitComment() {
+  if (!commentText.value.trim()) return;
+  busy.value = true;
+  try {
+    await api.commentTicket(detail.value.id, commentText.value.trim());
+    commentText.value = '';
+    await refresh();
+  } catch (e) {
+    toast(e.message || '评论失败', 'bad');
+  } finally {
+    busy.value = false;
+  }
+}
+
+const KIND_META = {
+  create: { label: '建单', cls: 'run' },
+  claim: { label: '认领', cls: 'run' },
+  resolve: { label: '解决', cls: 'ok' },
+  close: { label: '关闭', cls: 'idle' },
+  comment: { label: '评论', cls: 'idle' },
+  reopen: { label: '重开', cls: 'warn' },
+};
+const kindOf = (k) => KIND_META[k] || { label: k, cls: 'idle' };
 
 function close() {
   detail.value = null;
@@ -81,7 +173,9 @@ watch(
 <template>
   <div class="page">
     <PageHead title="工单" sub="从 portal 迁入；按业务组范围过滤，看不到的组连单子都不下发">
-      <span class="tiny">共 {{ total }} 条 · 可见业务组 {{ groups.length }} 个</span>
+      <button class="btn" @click="creating = { title: '', description: '', busi_group_id: groups[0] || '', severity: 'S3' }">
+        新建工单
+      </button>
     </PageHead>
 
     <div class="tabs" style="margin-bottom:12px">
@@ -141,12 +235,26 @@ watch(
             <div style="font-size:12.5px">{{ detail.assignee_name || detail.assignee_email || '未指派' }}</div>
           </div>
           <div class="dsec">
-            <h3>时间线</h3>
-            <div class="hstats" style="flex-wrap:wrap;gap:14px">
-              <div><b style="font-size:12px">{{ fmt(detail.created_at) }}</b>创建</div>
-              <div><b style="font-size:12px">{{ fmt(detail.acknowledged_at) }}</b>认领</div>
-              <div><b style="font-size:12px">{{ fmt(detail.resolved_at) }}</b>解决</div>
-              <div><b style="font-size:12px">{{ fmt(detail.closed_at) }}</b>关闭</div>
+            <h3>活动流<span class="tiny">{{ events.length }} 条</span></h3>
+            <div v-for="(e, i) in events" :key="i" style="display:flex;gap:9px;padding:7px 0;border-bottom:1px dashed #F1EFEA">
+              <span class="pill" :class="kindOf(e.kind).cls" style="flex:0 0 auto;height:18px;line-height:18px">{{ kindOf(e.kind).label }}</span>
+              <div style="min-width:0">
+                <div class="tiny" style="color:var(--text-3)">
+                  {{ e.actor_name || e.actor_email }} · {{ fmt(e.at) }}
+                  <span v-if="e.from_status && e.from_status !== e.to_status">（{{ e.from_status }} → {{ e.to_status }}）</span>
+                </div>
+                <div v-if="e.body" style="font-size:12.5px;line-height:1.7;white-space:pre-wrap;margin-top:2px">{{ e.body }}</div>
+              </div>
+            </div>
+            <div v-if="!events.length" class="tiny">暂无记录</div>
+          </div>
+
+          <div class="dsec">
+            <h3>加一条评论</h3>
+            <textarea v-model="commentText" rows="2" placeholder="补充信息、排查过程…"
+                      style="width:100%;padding:7px 10px;font-family:inherit;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px;resize:vertical"></textarea>
+            <div style="margin-top:6px;text-align:right">
+              <button class="btn sm" :disabled="busy || !commentText.trim()" @click="submitComment">发表</button>
             </div>
           </div>
           <div v-if="detail.root_cause" class="dsec">
@@ -162,11 +270,58 @@ watch(
             <div style="font-size:12.5px;line-height:1.75;white-space:pre-wrap">{{ detail.review }}</div>
           </div>
         </div>
-        <footer>
-          <button class="btn ghost sm" @click="close">关闭</button>
-          <div class="right"><span class="tiny">只读 —— 编辑与流转在迁库完成后才开放</span></div>
+        <footer style="flex-wrap:wrap;gap:8px">
+          <button class="btn ghost sm" @click="close">关闭面板</button>
+          <div class="right">
+            <button v-if="detail.status === 'open'" class="btn sm" :disabled="busy" @click="claim">认领</button>
+            <button v-if="detail.status === 'open' || detail.status === 'in_progress'"
+                    class="btn ghost sm" :disabled="busy" @click="action = 'resolve'; actionText = ''">解决</button>
+            <button v-if="detail.status !== 'closed'"
+                    class="btn ghost sm" :disabled="busy" @click="action = 'close'; actionText = ''">关闭</button>
+          </div>
+          <div v-if="action" style="flex:1 0 100%;display:flex;gap:8px;align-items:flex-start;margin-top:4px">
+            <textarea v-model="actionText" rows="2"
+                      :placeholder="action === 'resolve' ? '处理过程（至少 4 个字）' : '关闭原因（可选）'"
+                      style="flex:1;padding:7px 10px;font-family:inherit;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px;resize:vertical"></textarea>
+            <button class="btn sm" :disabled="busy" @click="submitAction">确认</button>
+            <button class="btn ghost sm" @click="action = ''">取消</button>
+          </div>
         </footer>
       </aside>
     </template>
+
+    <!-- 新建工单 -->
+    <div v-if="creating" class="modal-bg" @click.self="creating = null">
+      <div class="modal">
+        <h3>新建工单</h3>
+        <div class="mb">
+          <div class="fld"><label>标题</label><input v-model="creating.title" placeholder="一句话说清现象（至少 4 个字）" /></div>
+          <div class="fld">
+            <label>业务组</label>
+            <select v-model="creating.busi_group_id">
+              <option v-for="g in groups" :key="g" :value="g">{{ g }}</option>
+            </select>
+          </div>
+          <div class="fld">
+            <label>级别</label>
+            <select v-model="creating.severity">
+              <option value="S1">S1（最高）</option>
+              <option value="S2">S2</option>
+              <option value="S3">S3</option>
+            </select>
+          </div>
+          <div class="fld">
+            <label>描述</label>
+            <textarea v-model="creating.description" rows="3" placeholder="现象、影响面、已经试过什么"
+                      style="width:100%;padding:7px 10px;font-family:inherit;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px;resize:vertical"></textarea>
+          </div>
+          <p class="tiny">只有在你具备该业务组 ticket:write 权限时才能建单。</p>
+        </div>
+        <div class="mf">
+          <button class="btn ghost sm" @click="creating = null">取消</button>
+          <button class="btn sm" :disabled="busy" @click="doCreate">建立</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

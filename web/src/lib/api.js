@@ -48,6 +48,15 @@ export const api = {
     return request('/api/v1/tickets?' + q.toString());
   },
   getTicket: (id) => request(`/api/v1/tickets/${id}`),
+  ticketEvents: (id) => request(`/api/v1/tickets/${id}/events`),
+  createTicket: (payload) => request('/api/v1/tickets', { method: 'POST', body: JSON.stringify(payload) }),
+  claimTicket: (id) => request(`/api/v1/tickets/${id}/claim`, { method: 'POST' }),
+  resolveTicket: (id, resolution) =>
+    request(`/api/v1/tickets/${id}/resolve`, { method: 'POST', body: JSON.stringify({ resolution }) }),
+  closeTicket: (id, note = '') =>
+    request(`/api/v1/tickets/${id}/close`, { method: 'POST', body: JSON.stringify({ note }) }),
+  commentTicket: (id, body) =>
+    request(`/api/v1/tickets/${id}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
 
   // 审计流水：权限变更、审批决策都在这里
   listAudit: (limit = 50) => request(`/api/v1/audit?limit=${limit}`),
