@@ -9,7 +9,9 @@ RUN npm config set registry https://registry.npmmirror.com && npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM registry.cn-hangzhou.aliyuncs.com/ss-vip/golang:1.25-alpine AS build
+# ⚠️ golang 版本与 go.mod 的 go 指令绑定：x/crypto v0.59 要求 go 1.26，
+#    这里必须同步。ss-vip 私仓目前只有 1.25 快照，等镜像补上再换回来。
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 RUN go env -w GOPROXY=https://goproxy.cn,direct GOTOOLCHAIN=local
 COPY go.mod go.sum ./
