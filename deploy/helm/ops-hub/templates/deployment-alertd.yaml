@@ -1,0 +1,72 @@
+# 告警评估：PromQL 规则周期求值，命中后直接落成 core 的工单。
+#
+# 规则从 ConfigMap 挂进来（alertd-rules），改规则不需要重建镜像；
+# kubelet 同步挂载点约 60 秒，alertd 每 60 秒重读一次目录。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-hub-alertd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-alertd
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  replicas: {{ .Values.opsHub.alertd.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ops-hub-alertd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ops-hub-alertd
+        app.kubernetes.io/part-of: ops-hub
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: alertd
+          image: {{ .Values.opsHub.alertdImage }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 9090 }
+          env:
+            - name: ADDR
+              value: ":9090"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.dbSecret }}
+                  key: DATABASE_DSN
+            - name: VICTORIAMETRICS_URL
+              value: {{ .Values.opsHub.alertd.vmURL | quote }}
+            - name: REDIS_ADDR
+              value: {{ .Values.opsHub.alertd.redisAddr | quote }}
+            - name: ALERT_RULES_DIR
+              value: /etc/alerts
+            - name: ALERT_INTERVAL
+              value: {{ .Values.opsHub.alertd.interval | quote }}
+            - name: SHARD_TOTAL
+              value: {{ .Values.opsHub.alertd.replicas | quote }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "3"] }
+          resources: {{- toYaml .Values.opsHub.alertd.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: rules, mountPath: /etc/alerts, readOnly: true }
+      volumes:
+        - name: rules
+          configMap:
+            name: {{ .Values.opsHub.alertd.rulesConfigMap }}

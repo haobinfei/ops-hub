@@ -1,0 +1,22 @@
+# 告警评估服务镜像：只有 alertd 二进制。
+# 规则不打进镜像（从 ConfigMap 挂进来），改规则不需要重新构建。
+# 前端在 web/Dockerfile 里单独构建（nginx 托管 dist，并把 /api 反代回来）。
+#
+# 本地开发仍可以让这个二进制直接托管 dist：WEB_DIST=./web/dist go run ./cmd/alertd
+
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+RUN go env -w GOPROXY=https://goproxy.cn,direct GOTOOLCHAIN=local
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/alertd ./cmd/alertd
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates && adduser -D -u 10001 opshub
+WORKDIR /app
+COPY --from=build /out/alertd /app/alertd
+RUN mkdir -p /app/.keys && chown -R opshub /app
+USER opshub
+EXPOSE 8080
+ENTRYPOINT ["/app/alertd"]

@@ -1,0 +1,173 @@
+// alertd 是告警评估引擎：PromQL/LogQL 规则周期求值，命中后落成 core 的工单。
+//
+// 从 portal 迁入。与原版的差别只有一个：Sink 写 core 的工单表，不再写 portal。
+// 引擎本体（internal/alertengine）原样搬过来，没改判定逻辑。
+//
+// 多副本：StatefulSet，按 hostname 末尾序号 hash 分片；
+// for 状态在 Redis（key 只由 rule+fingerprint 决定），扩缩容不会重置计时。
+//
+// 环境变量：
+//
+//	DATABASE_URL         core 库
+//	VICTORIAMETRICS_URL   含 /select/N/prometheus 前缀
+//	LOKI_URL              可选，没有 loki 规则时不必给
+//	REDIS_ADDR            默认 redis-master.redis.svc:6379
+//	ALERT_RULES_DIR       默认 /etc/alerts
+//	ALERT_INTERVAL        默认 30s
+//	SHARD_TOTAL           副本数，默认 1（不分片）
+//	DRY_RUN=1             只打日志不建单
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/haobinfei/ops-hub/internal/alertengine"
+	"github.com/haobinfei/ops-hub/internal/core/ticket"
+	"github.com/haobinfei/ops-hub/internal/platform/db"
+)
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
+	log.SetPrefix("alertd ")
+
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		log.Fatal("DATABASE_URL 未设置")
+	}
+	rulesDir := env("ALERT_RULES_DIR", "/etc/alerts")
+	vmURL := os.Getenv("VICTORIAMETRICS_URL")
+	if vmURL == "" {
+		log.Fatal("VICTORIAMETRICS_URL 未设置")
+	}
+	interval := envDur("ALERT_INTERVAL", 30*time.Second)
+	total := envInt("SHARD_TOTAL", 1)
+	dryRun := os.Getenv("DRY_RUN") == "1"
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		log.Fatalf("数据库不可用: %v", err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool); err != nil {
+		log.Fatalf("迁移失败: %v", err)
+	}
+
+	rules, err := alertengine.LoadRules(rulesDir)
+	if err != nil {
+		log.Fatalf("加载规则失败（%s）: %v", rulesDir, err)
+	}
+	log.Printf("已加载 %d 条规则", len(rules))
+	// 指纹不稳定的规则每次重建都会新建工单，必须在启动时就拦住
+	for _, w := range alertengine.CheckFingerprintStability(rules) {
+		log.Printf("⚠️  %s", w)
+	}
+
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     env("REDIS_ADDR", "redis-master.redis.svc:6379"),
+		Password: os.Getenv("REDIS_PASSWORD"),
+		DB:       envInt("REDIS_DB", 1),
+	})
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Fatalf("连接 Redis 失败（for 状态存这里）: %v", err)
+	}
+	defer func() { _ = rdb.Close() }()
+
+	var sink alertengine.Sink
+	if dryRun {
+		sink = &alertengine.LogSink{DryRun: true}
+		log.Print("DRY_RUN=1：只打日志，不建单")
+	} else {
+		sink = alertengine.NewCoreSink(ticket.NewStore(pool))
+	}
+
+	var lokiCli *alertengine.LokiClient
+	if lu := os.Getenv("LOKI_URL"); lu != "" {
+		lokiCli = alertengine.NewLokiClient(lu)
+	}
+
+	mc := alertengine.NewMetrics()
+	eng := &alertengine.Engine{
+		VM:       alertengine.NewVMClient(vmURL),
+		Loki:     lokiCli,
+		State:    alertengine.NewStateStore(rdb),
+		Sink:     sink,
+		Shard:    alertengine.Shard{Index: shardIndex(os.Getenv("HOSTNAME"), total), Total: total},
+		Interval: interval,
+		Metrics:  mc,
+	}
+	eng.Reload(rules)
+	log.Printf("分片 %d/%d，评估间隔 %s", eng.Shard.Index, total, interval)
+
+	go eng.Run(ctx)
+
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", mc.Handler())
+	mux.Handle("/healthz", mc.HealthHandler(interval))
+	srv := &http.Server{Addr: env("ADDR", ":9090"), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("健康检查端口退出: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Print("开始优雅退出")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+}
+
+// shardIndex 用 hostname 末尾的序号做分片键：
+// StatefulSet 的 pod 名是固定的（alertd-0/1/2），重启不会换片。
+func shardIndex(host string, total int) int {
+	if total <= 1 {
+		return 0
+	}
+	i := strings.LastIndex(host, "-")
+	if i < 0 || i == len(host)-1 {
+		return 0
+	}
+	n, err := strconv.Atoi(host[i+1:])
+	if err != nil {
+		return 0
+	}
+	return n % total
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(k string, def int) int {
+	if v := os.Getenv(k); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func envDur(k string, def time.Duration) time.Duration {
+	if v := os.Getenv(k); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+	}
+	return def
+}

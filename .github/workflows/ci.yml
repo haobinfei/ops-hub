@@ -10,6 +10,7 @@ permissions:
   contents: read
 
 env:
+  ALERTD_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd
   AUTH_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
   CORE_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core
   WEB_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
@@ -45,7 +46,7 @@ jobs:
       - run: npm run build
 
   image:
-    name: image · buildx → ACR（auth / core / web）
+    name: image · buildx → ACR（alertd / auth / core / web）
     runs-on: ubuntu-latest
     needs: [go, web]
     if: github.event_name == 'push'
@@ -83,6 +84,10 @@ jobs:
           {
             if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
               ver="${GITHUB_REF_NAME}"
+              echo "alertd_tags<<EOT"
+              echo "${ALERTD_IMAGE}:${ver}"
+              echo "${ALERTD_IMAGE}:latest"
+              echo "EOT"
               echo "auth_tags<<EOT"
               echo "${AUTH_IMAGE}:${ver}"
               echo "${AUTH_IMAGE}:latest"
@@ -96,6 +101,13 @@ jobs:
               echo "${WEB_IMAGE}:latest"
               echo "EOT"
             else
+              echo "alertd_tags<<EOT"
+              echo "${ALERTD_IMAGE}:${ver}"
+              echo "${ALERTD_IMAGE}:latest"
+              echo "EOT"
+              echo "alertd_tags<<EOT"
+              echo "${ALERTD_IMAGE}:sha-${short}"
+              echo "EOT"
               echo "auth_tags<<EOT"
               echo "${AUTH_IMAGE}:sha-${short}"
               echo "EOT"
@@ -121,6 +133,19 @@ jobs:
           tags: ${{ steps.tags.outputs.auth_tags }}
           cache-from: type=gha,scope=auth
           cache-to: type=gha,mode=max,scope=auth
+
+      - if: steps.guard.outputs.ready == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.alertd
+          platforms: linux/amd64   # 集群现在只有 amd64；出现 arm 节点时改回 amd64,arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tags.outputs.alertd_tags }}
+          cache-from: type=gha,scope=alertd
+          cache-to: type=gha,mode=max,scope=alertd
 
       - if: steps.guard.outputs.ready == 'true'
         uses: docker/build-push-action@v6
@@ -183,6 +208,7 @@ jobs:
           set -eu
           f=deploy/helm/ops-hub/values.yaml
           tag="${{ steps.tag.outputs.tag }}"
+          sed -i "s|ops-hub-alertd:.*|ops-hub-alertd:${tag}|" "$f"
           sed -i "s|ops-hub-auth:.*|ops-hub-auth:${tag}|" "$f"
           sed -i "s|ops-hub-core:.*|ops-hub-core:${tag}|" "$f"
           sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"

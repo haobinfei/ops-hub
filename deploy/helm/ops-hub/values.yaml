@@ -7,6 +7,7 @@
 
 opsHub:
   # 镜像 tag 由 CI 推送后回写（当前手动钉 sha）
+  alertdImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd:sha-cc074c1
   authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-0f01d66
   coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-0f01d66
   webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-0f01d66
@@ -23,6 +24,18 @@ opsHub:
     dbSecret: opshub-middleware
     resources:
       requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  # 告警评估。规则来自 gitops 的 ConfigMap（alertd-rules），不打进镜像。
+  alertd:
+    replicas: 1
+    # ConfigMap 不能跨命名空间挂载，所以 ops-hub 命名空间里也有一份（gitops 的 92 模板渲染两份）
+    rulesConfigMap: alertd-rules
+    vmURL: http://vmselect.victoriametrics.svc:8481/select/0/prometheus
+    redisAddr: redis-master.redis.svc:6379
+    interval: 30s
+    resources:
+      requests: { cpu: 50m, memory: 96Mi }
       limits: { cpu: 500m, memory: 256Mi }
 
   core:
