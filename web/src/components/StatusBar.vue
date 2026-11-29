@@ -2,20 +2,19 @@
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { store, roleLabel, toast } from '../lib/store';
-import { SITES } from '../data/mock';
+import { domainOfPath } from '../domains';
 
 const route = useRoute();
-const site = computed(() => route.path.split('/')[1] || 'home');
+const domain = computed(() => domainOfPath(route.path));
 const url = computed(() => 'https://ops.local' + (route.path === '/' ? '/' : route.path));
 const siteLabel = computed(() => {
-  if (site.value === 'home') return '壳内聚合页';
-  if (site.value === 'iam' || site.value === 'approve') return '壳内模块 · 随壳发版';
-  return (SITES[site.value]?.name || site.value) + '站 · 独立产物';
+  // 归属由注册表声明：shell = 壳内页面，service = 独立产物
+  return domain.value.kind === 'shell'
+    ? '壳内模块 · 随壳发版'
+    : `${domain.value.name}站 · 独立产物`;
 });
 
-function reload() {
-  location.reload();
-}
+const reload = () => location.reload();
 
 async function copy() {
   try {

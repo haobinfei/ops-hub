@@ -1,6 +1,6 @@
 import { reactive } from 'vue';
 import { api } from './api';
-import { APPROVALS } from '../data/mock';
+import { ds } from './datasource';
 
 export const store = reactive({
   me: null,          // { id, email, name, role }
@@ -9,7 +9,7 @@ export const store = reactive({
   toasts: [],
   panels: { bell: false, user: false, search: false },
   drawerId: null,    // 审批抽屉
-  approvals: APPROVALS, // 待审批（会随操作变化）
+  approvals: ds.approvals(), // 待审批（会随操作变化）
   picked: [],        // 批量勾选
 });
 

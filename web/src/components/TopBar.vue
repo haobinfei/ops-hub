@@ -3,7 +3,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import Icon from './Icon.vue';
 import { store, can, roleLabel, initials, logout, closePanels } from '../lib/store';
-import { INDEX, ALL_CAPS } from '../data/mock';
+import { ALL_CAPS } from '../data/mock';
+import { ds } from '../lib/datasource';
 
 const router = useRouter();
 const q = ref('');
@@ -12,7 +13,7 @@ const inputEl = ref(null);
 const groups = computed(() => {
   const kw = q.value.trim().toLowerCase();
   if (!kw) return [];
-  const hits = INDEX.filter(
+  const hits = ds.searchIndex().filter(
     (i) => can(i.cap) && `${i.t} ${i.s} ${i.d}`.toLowerCase().includes(kw),
   );
   return ['告警', '作业', '效能', '资产']

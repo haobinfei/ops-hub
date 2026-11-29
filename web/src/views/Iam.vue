@@ -15,6 +15,7 @@ const tabs = [
   ['log', '变更记录'],
 ];
 const tab = computed(() => route.params.tab || 'users');
+const origin = window.location.origin;
 
 // ---------- 用户（真实接口） ----------
 const users = ref([]);
@@ -270,9 +271,9 @@ watch(tab, (t) => { if (t === 'users') loadUsers(); });
           </div>
           <p class="tiny" style="margin-top:4px">四个站、外部系统、CLI 全部走这一套。</p>
           <div class="mono" style="font-size:11px;line-height:1.95;margin-top:8px;color:var(--text-2)">
-            issuer&nbsp;&nbsp;&nbsp;&nbsp;{{ location.origin }}<br />
-            discovery&nbsp;{{ location.origin }}/.well-known/openid-configuration<br />
-            jwks&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{{ location.origin }}/.well-known/jwks.json
+            issuer&nbsp;&nbsp;&nbsp;&nbsp;{{ origin }}<br />
+            discovery&nbsp;{{ origin }}/.well-known/openid-configuration<br />
+            jwks&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{{ origin }}/.well-known/jwks.json
           </div>
         </div>
         <div class="card">

@@ -3,49 +3,39 @@ import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import Icon from './Icon.vue';
 import { store, can } from '../lib/store';
-import { SITES } from '../data/mock';
+import { DOMAINS, GROUPS, domainOfPath } from '../domains';
 
 const route = useRoute();
-const active = computed(() => route.path.split('/')[1] || 'home');
+const current = computed(() => domainOfPath(route.path).key);
 
-function badge(id) {
-  if (id === 'approve') return store.approvals.filter((a) => can(a.cap)).length;
-  if (id === 'alert') return can('alert:read') ? 2 : 0;
-  return store.approvals.filter((a) => can(a.cap) && a.domain === id).length;
-}
-
-const domains = computed(() =>
-  ['alert', 'job', 'release', 'asset'].filter((id) => can(SITES[id].cap)),
+// 分组与可见性全部由注册表推导：加一个域只改 domains.js
+const groups = computed(() =>
+  GROUPS.map((g) => ({
+    ...g,
+    items: DOMAINS.filter((d) => d.group === g.key && can(d.cap)),
+  })).filter((g) => g.items.length),
 );
+
+function badge(d) {
+  if (d.badge === 'approvals') return store.approvals.filter((a) => can(a.cap)).length;
+  if (d.key === 'alert') return can('alert:read') ? 2 : 0;
+  return store.approvals.filter((a) => can(a.cap) && a.domain === d.key).length;
+}
 </script>
 
 <template>
   <nav class="sidenav">
-    <div class="navgrp">工作台</div>
-    <RouterLink to="/" class="nav-item" :class="{ active: active === 'home' }">
-      <Icon name="home" /><span>概览</span>
-    </RouterLink>
-    <RouterLink to="/approve" class="nav-item" :class="{ active: active === 'approve' }">
-      <Icon name="inbox" /><span>审批</span>
-      <span v-if="badge('approve')" class="nav-badge">{{ badge('approve') }}</span>
-    </RouterLink>
-
-    <div class="navgrp">运维域</div>
-    <RouterLink
-      v-for="id in domains"
-      :key="id"
-      :to="SITES[id].path"
-      class="nav-item"
-      :class="{ active: active === id }"
-    >
-      <Icon :name="id" /><span>{{ SITES[id].name }}</span>
-      <span v-if="badge(id)" class="nav-badge" :class="{ hot: id === 'alert' }">{{ badge(id) }}</span>
-    </RouterLink>
-
-    <template v-if="can('iam:manage')">
-      <div class="navgrp">管理</div>
-      <RouterLink to="/iam" class="nav-item" :class="{ active: active === 'iam' }">
-        <Icon name="shield" /><span>用户与权限</span>
+    <template v-for="g in groups" :key="g.key">
+      <div class="navgrp">{{ g.name }}</div>
+      <RouterLink
+        v-for="d in g.items"
+        :key="d.key"
+        :to="d.path"
+        class="nav-item"
+        :class="{ active: current === d.key }"
+      >
+        <Icon :name="d.icon" /><span>{{ d.name }}</span>
+        <span v-if="badge(d)" class="nav-badge" :class="{ hot: d.key === 'alert' }">{{ badge(d) }}</span>
       </RouterLink>
     </template>
   </nav>

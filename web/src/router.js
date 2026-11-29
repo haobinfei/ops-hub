@@ -1,15 +1,20 @@
 import { createRouter, createWebHashHistory } from 'vue-router';
 import { store, loadMe } from './lib/store';
+import { DOMAINS } from './domains';
 
+// 路由由域注册表生成：新增域不需要动这个文件。
 const routes = [
-  { path: '/', name: 'home', component: () => import('./views/Home.vue') },
-  { path: '/login', name: 'login', component: () => import('./views/Login.vue'), meta: { public: true } },
-  { path: '/alert/:page?', component: () => import('./views/Alert.vue') },
-  { path: '/job/:page?/:id?', component: () => import('./views/Job.vue') },
-  { path: '/release/:page?', component: () => import('./views/Release.vue') },
-  { path: '/asset/:page?', component: () => import('./views/Asset.vue') },
-  { path: '/approve/:id?', component: () => import('./views/Approve.vue') },
-  { path: '/iam/:tab?', component: () => import('./views/Iam.vue') },
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('./views/Login.vue'),
+    meta: { public: true },
+  },
+  ...DOMAINS.map((d) => ({
+    path: d.pattern,
+    component: d.view,
+    meta: { domain: d.key },
+  })),
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ];
 
