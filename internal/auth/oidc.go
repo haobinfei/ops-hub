@@ -66,6 +66,11 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, sc := range strings.Fields(scope) {
+		// offline_access 只是「请给我 refresh token」，不涉及任何数据访问，
+		// 不按客户端白名单限制——否则每个新客户端都要先补一次 scope。
+		if sc == "offline_access" {
+			continue
+		}
 		if !c.AllowsScope(sc) {
 			redirectErr(w, r, redirectURI, state, "invalid_scope", "客户端未获授权使用 "+sc)
 			return
