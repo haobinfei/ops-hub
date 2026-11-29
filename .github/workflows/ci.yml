@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  SERVER_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-server
+  AUTH_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
   WEB_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
 
 jobs:
@@ -44,7 +44,7 @@ jobs:
       - run: npm run build
 
   image:
-    name: image · buildx → ACR
+    name: image · buildx → ACR（auth / web）
     runs-on: ubuntu-latest
     needs: [go, web]
     if: github.event_name == 'push'
@@ -83,17 +83,17 @@ jobs:
           {
             if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
               ver="${GITHUB_REF_NAME}"
-              echo "server_tags<<EOT"
-              echo "${SERVER_IMAGE}:${ver}"
-              echo "${SERVER_IMAGE}:latest"
+              echo "auth_tags<<EOT"
+              echo "${AUTH_IMAGE}:${ver}"
+              echo "${AUTH_IMAGE}:latest"
               echo "EOT"
               echo "web_tags<<EOT"
               echo "${WEB_IMAGE}:${ver}"
               echo "${WEB_IMAGE}:latest"
               echo "EOT"
             else
-              echo "server_tags<<EOT"
-              echo "${SERVER_IMAGE}:sha-${short}"
+              echo "auth_tags<<EOT"
+              echo "${AUTH_IMAGE}:sha-${short}"
               echo "EOT"
               echo "web_tags<<EOT"
               echo "${WEB_IMAGE}:sha-${short}"
@@ -106,14 +106,14 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./Dockerfile
+          file: ./Dockerfile.auth
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
           sbom: false
-          tags: ${{ steps.tags.outputs.server_tags }}
-          cache-from: type=gha,scope=server
-          cache-to: type=gha,mode=max,scope=server
+          tags: ${{ steps.tags.outputs.auth_tags }}
+          cache-from: type=gha,scope=auth
+          cache-to: type=gha,mode=max,scope=auth
 
       - if: steps.guard.outputs.ready == 'true'
         uses: docker/build-push-action@v6
@@ -131,5 +131,5 @@ jobs:
       - if: steps.guard.outputs.ready == 'true'
         run: |
           echo "已推送："
-          echo "${{ steps.tags.outputs.server_tags }}"
+          echo "${{ steps.tags.outputs.auth_tags }}"
           echo "${{ steps.tags.outputs.web_tags }}"

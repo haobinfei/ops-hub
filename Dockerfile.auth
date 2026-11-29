@@ -1,4 +1,4 @@
-# 后端镜像：只有 authd 二进制，不含前端产物。
+# 认证服务镜像：只有 authd 二进制，不含前端产物。
 # 前端在 web/Dockerfile 里单独构建（nginx 托管 dist，并把 /api 反代回来）。
 #
 # 本地开发仍可以让这个二进制直接托管 dist：WEB_DIST=./web/dist go run ./cmd/authd

@@ -31,10 +31,14 @@ internal/platform/...   config / db（含迁移）
 
 | 镜像 | 内容 | 端口 |
 |---|---|---|
-| `ss-vip/ops-hub-server` | authd 二进制 | 8080（只对内） |
+| `ss-vip/ops-hub-auth` | authd 二进制（只做认证） | 8080（只对内） |
 | `ss-vip/ops-hub-web` | nginx + Vite 产物 | 8080（对外） |
 
-web 的 nginx 把 `/api`、`/oauth`、`/.well-known` 反代到 server——**必须同源**，否则会话 cookie 要改成 `SameSite=None` 并配 CORS。
+web 的 nginx 把 `/api`、`/oauth`、`/.well-known` 反代到 auth——**必须同源**，否则会话 cookie 要改成 `SameSite=None` 并配 CORS。
+
+命名约定：仓库是平台（`ops-hub`），里面每个服务一个镜像和一个 Dockerfile——
+`Dockerfile.auth` → `ops-hub-auth`；将来 core/runner 同理（`Dockerfile.core` → `ops-hub-core`）。
+不要用 `server` 这种名字，它会让「哪个才是后端」在第二个服务出现时变成歧义。
 
 ```bash
 export ADMIN_PASSWORD='<至少 12 位、非纯数字>'
@@ -113,7 +117,7 @@ public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_
 
 - Vue 3 + `<script setup>`，路由用 hash 模式（`/#/job/runs/1024`），不需要服务端重写规则
 - 前端独立镜像：`web/Dockerfile` 多阶段构建 → nginx；反代配置在 `web/nginx/default.conf.template`
-- 后端镜像不含前端产物；`WEB_DIST` 只用于本地开发时让 authd 直接托管 dist
+- auth 镜像不含前端产物；`WEB_DIST` 只用于本地开发时让 authd 直接托管 dist
 - 会话校验在路由守卫里：刷新任何深链先打一次 `/api/v1/auth/me`，401 就跳登录并带上 `next`
 - 能力清单只用于渲染导航与按钮；`can()` 是体验优化，不是权限边界
 - 「用户」tab 已接真实接口（列表 / 新建 / 改角色 / 启停 / 重置密码）；其余 tab 仍是示例数据，页面右上角有标注
