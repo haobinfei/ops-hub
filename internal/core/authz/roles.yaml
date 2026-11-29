@@ -1,0 +1,44 @@
+# 角色定义：一组能力的命名集合。
+#
+# 改这里 = 改谁能做什么，走 PR。不要给界面加"编辑角色"的入口 ——
+# 角色是配置，权限变更要看得出 diff。
+#
+# 能力名由代码定义（caps.go），这里写了不存在的名字会在启动时报错，
+# 避免"拼错一个 cap，静默失效"。
+
+roles:
+  sre:
+    name: SRE
+    description: 平台与中间件的全部能力，可审批高风险作业
+    caps: ["*"]
+
+  oncall:
+    name: 值班 oncall
+    description: 能处置告警、执行常规作业，不参与审批
+    caps:
+      - alert:read
+      - alert:silence
+      - job:read
+      - job:execute
+      - release:read
+      - asset:read
+
+  release:
+    name: 发布工程师
+    description: 负责发布单与灰度，作业域只读
+    caps:
+      - alert:read
+      - job:read
+      - release:read
+      - release:create
+      - release:approve
+      - asset:read
+
+  audit:
+    name: 只读审计
+    description: 只读作业、效能、资产，不含告警域
+    caps:
+      - job:read
+      - release:read
+      - asset:read
+      - audit:read

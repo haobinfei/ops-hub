@@ -18,6 +18,7 @@ import (
 
 	"github.com/haobinfei/ops-hub/internal/core"
 	"github.com/haobinfei/ops-hub/internal/core/approval"
+	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -53,7 +54,10 @@ func main() {
 		return
 	}
 
-	srv := core.New(core.Config{Addr: addr, AuthURL: authURL}, pool)
+	srv, err := core.New(core.Config{Addr: addr, AuthURL: authURL}, pool)
+	if err != nil {
+		log.Fatalf("初始化 core 失败: %v", err)
+	}
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
@@ -89,6 +93,7 @@ func env(k, def string) string {
 // seed 只在空表时写入，避免重复执行把示例数据堆成几十条。
 func seed(ctx context.Context, pool *pgxpool.Pool) error {
 	store := approval.NewStore(pool)
+	as := authz.NewStore(pool)
 	n, err := store.Count(ctx)
 	if err != nil {
 		return err
@@ -97,19 +102,56 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 		log.Printf("审批表已有 %d 条，跳过 seed", n)
 		return nil
 	}
+	// 1) 业务组 + namespace 归属（CMDB 落地前，这里是唯一的资源归属来源）
+	groups := []authz.BusiGroup{
+		{ID: "platform", Name: "平台", Owner: "费皓斌", Description: "ArgoCD/监控/日志/中枢自身",
+			Namespaces: []string{"argocd", "ops-hub", "monitoring", "logging", "tracing", "istio-ingress", "cert-manager"}},
+		{ID: "serving", Name: "在线服务", Owner: "王锐", Description: "serving 主/绿两侧",
+			Namespaces: []string{"serving", "serving-next"}},
+		{ID: "data", Name: "数据与中间件", Owner: "李维", Description: "PG / Redis",
+			Namespaces: []string{"postgres", "redis"}},
+	}
+	for _, g := range groups {
+		if err := as.CreateGroup(ctx, g); err != nil {
+			return err
+		}
+		for _, ns := range g.Namespaces {
+			if err := as.AttachNamespace(ctx, g.ID, ns); err != nil {
+				return err
+			}
+		}
+	}
+	log.Printf("已写入 %d 个业务组", len(groups))
+
+	// 2) 初始管理员绑到全局 sre，否则装好之后谁都批不了
+	var adminID, adminEmail string
+	err = pool.QueryRow(ctx, `SELECT id::text, email FROM users WHERE platform_role = 'admin' ORDER BY created_at LIMIT 1`).
+		Scan(&adminID, &adminEmail)
+	if err == nil {
+		if err := as.AddBinding(ctx, authz.Binding{
+			SubjectType: "user", SubjectID: adminID, Role: "sre",
+			ScopeType: "global", ScopeID: "", GrantedBy: "seed",
+		}); err != nil {
+			return err
+		}
+		log.Printf("已把 %s 绑到全局 sre", adminEmail)
+	} else {
+		log.Printf("没找到管理员账号，跳过初始绑定: %v", err)
+	}
+
 	samples := []*approval.Approval{
 		{Domain: "作业", Title: "调整副本数 · serving-next", Requester: "李维", Risk: "high",
-			Cap: "job:approve", SLAMinutes: 30,
+			Cap: "job:approve", Namespace: "serving-next", SLAMinutes: 30,
 			Reason: "压测要跑 500 并发，绿侧先加一个副本。",
 			Impact: "绿侧 2 → 3 副本，连接池 3 × 101 = 303，超过 PG 的 max_connections(200)",
 			Params: []approval.Param{{K: "目标", V: "serving-next", Def: "serving"}, {K: "副本数", V: "3", Def: "2"}}},
 		{Domain: "效能", Title: "v1.9.0 home-edge · 升主侧", Requester: "王锐", Risk: "mid",
-			Cap: "release:approve", SLAMinutes: 60,
+			Cap: "release:approve", Namespace: "serving", SLAMinutes: 60,
 			Reason: "绿侧观察 40 分钟，5xx 0.02%，p99 210ms，判据全过。",
 			Impact: "主侧 100% 流量切到 v1.9.0，旧版本保留 30 分钟可回滚",
 			Params: []approval.Param{{K: "版本", V: "v1.9.0", Def: "v1.8.7"}, {K: "目标", V: "serving", Def: "serving-next"}}},
 		{Domain: "作业", Title: "清理已完成 Job · fault-demo", Requester: "定时任务", Risk: "low",
-			Cap: "job:approve", SLAMinutes: 60,
+			Cap: "job:approve", Namespace: "fault-demo", SLAMinutes: 60,
 			Reason: "每日清理，保留最近 3 个。",
 			Impact: "删除 fault-demo 下 12 个 Completed 状态的 Job，不影响运行中的",
 			Params: []approval.Param{{K: "命名空间", V: "fault-demo", Def: "（空）"}, {K: "保留", V: "3", Def: "3"}}},

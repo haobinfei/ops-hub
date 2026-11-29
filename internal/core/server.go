@@ -22,6 +22,7 @@ import (
 
 	"github.com/haobinfei/ops-hub/internal/core/approval"
 	"github.com/haobinfei/ops-hub/internal/core/audit"
+	"github.com/haobinfei/ops-hub/internal/core/authz"
 )
 
 type Config struct {
@@ -33,20 +34,29 @@ type Server struct {
 	cfg       Config
 	approvals *approval.Store
 	audit     *audit.Recorder
+	authz     *authz.Engine
+	groups    *authz.Store
 	mux       *http.ServeMux
 	cache     *identityCache
 }
 
-func New(cfg Config, pool *pgxpool.Pool) *Server {
+func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
+	as := authz.NewStore(pool)
+	engine, err := authz.NewEngine(as)
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
 		cfg:       cfg,
 		approvals: approval.NewStore(pool),
 		audit:     audit.New(pool),
+		authz:     engine,
+		groups:    as,
 		mux:       http.NewServeMux(),
 		cache:     newIdentityCache(30 * time.Second),
 	}
 	s.routes()
-	return s
+	return s, nil
 }
 
 func (s *Server) Handler() http.Handler { return s.mux }
@@ -59,16 +69,26 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/approvals/{id}", s.handleGetApproval)
 	s.mux.HandleFunc("POST /api/v1/approvals/{id}/decide", s.handleDecide)
 	s.mux.HandleFunc("GET /api/v1/audit", s.handleAudit)
+	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)
+	s.mux.HandleFunc("GET /api/v1/access", s.handleAccess)
+	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateGroup)
+	s.mux.HandleFunc("POST /api/v1/busi-groups/{id}/namespaces", s.handleAttachNamespace)
+	s.mux.HandleFunc("DELETE /api/v1/busi-groups/{id}/namespaces/{ns}", s.handleDetachNamespace)
+	s.mux.HandleFunc("POST /api/v1/role-bindings", s.handleAddBinding)
+	s.mux.HandleFunc("DELETE /api/v1/role-bindings/{id}", s.handleDeleteBinding)
 }
 
 // ---------- 身份 ----------
 
+// Identity 只回答「你是谁」。能不能做什么由 authz.Engine 按绑定算，
+// 不采信 authd 下发的占位 caps —— 一份真相源，避免两边各说各话。
 type Identity struct {
-	ID    string   `json:"id"`
-	Email string   `json:"email"`
-	Name  string   `json:"name"`
-	Role  string   `json:"role"`
-	Caps  []string `json:"caps"`
+	ID    string `json:"id"`
+	Email string `json:"email"`
+	Name  string `json:"name"`
+	Role  string `json:"role"`
+	Caps  []string `json:"caps"`   // 全局能力（Resolve 的结果）
+	Scopes []authz.Scope `json:"scopes"` // 按业务组细分的能力
 }
 
 func (i *Identity) Can(cap string) bool {
@@ -76,11 +96,16 @@ func (i *Identity) Can(cap string) bool {
 		return true
 	}
 	for _, c := range i.Caps {
-		if c == "*" || c == cap {
+		if c == authz.Wildcard || c == cap {
 			return true
 		}
 	}
 	return false
+}
+
+// subject 是给 authz 用的主体标识
+func (i *Identity) subject() authz.Subject {
+	return authz.Subject{Type: "user", ID: i.ID}
 }
 
 type cacheEntry struct {
@@ -156,15 +181,20 @@ func (s *Server) identity(r *http.Request) (*Identity, error) {
 			Name  string `json:"name"`
 			Role  string `json:"role"`
 		} `json:"user"`
-		Caps []string `json:"caps"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, err
 	}
 	id := &Identity{
 		ID: payload.User.ID, Email: payload.User.Email,
-		Name: payload.User.Name, Role: payload.User.Role, Caps: payload.Caps,
+		Name: payload.User.Name, Role: payload.User.Role,
 	}
+	// 能力从绑定算，不取 authd 的值
+	caps, scopes, err := s.authz.Resolve(r.Context(), id.subject())
+	if err != nil {
+		return nil, err
+	}
+	id.Caps, id.Scopes = caps, scopes
 	s.cache.put(key, id)
 	return id, nil
 }
@@ -196,10 +226,16 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		// 按能力过滤：看不到这个域的人，连单子都不该出现在列表里
+		// 按「能力 + 资源归属」过滤：有 job:read 但只限某个业务组的人，
+		// 不该看到别的组的单子。
 		out := make([]*approval.Approval, 0, len(all))
 		for _, a := range all {
-			if id.Can(a.Cap) {
+			ok, err := s.authz.Can(r.Context(), id.subject(), a.Cap, a.Namespace)
+			if err != nil {
+				log.Printf("判定失败 approval=%s: %v", a.ID, err)
+				continue
+			}
+			if ok {
 				out = append(out, a)
 			}
 		}
@@ -218,7 +254,12 @@ func (s *Server) handleGetApproval(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		if !id.Can(a.Cap) {
+		ok, err := s.authz.Can(r.Context(), id.subject(), a.Cap, a.Namespace)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "判定失败")
+			return
+		}
+		if !ok {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+a.Cap)
 			return
 		}
@@ -258,7 +299,12 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		if !id.Can(a.Cap) {
+		ok, err := s.authz.Can(r.Context(), id.subject(), a.Cap, a.Namespace)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "判定失败")
+			return
+		}
+		if !ok {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+a.Cap)
 			return
 		}

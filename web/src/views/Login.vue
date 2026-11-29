@@ -2,7 +2,7 @@
 import { ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api } from '../lib/api';
-import { hydrateMe } from '../lib/store';
+import { hydrateMe, loadMe } from '../lib/store';
 
 const router = useRouter();
 const route = useRoute();
@@ -23,6 +23,9 @@ async function submit() {
   try {
     const data = await api.login(email.value.trim(), password.value);
     hydrateMe(data);
+    // authd 只回答「你是谁」；能力要问 core（按角色绑定算）。
+    // 失败不阻塞登录，页面会退化成"什么都看不见"而不是报错。
+    await loadMe().catch(() => {});
     router.replace(safeNext());
   } catch (e) {
     err.value = e.status === 429 ? '尝试过于频繁，请稍后再试' : e.message || '登录失败';

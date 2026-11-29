@@ -31,6 +31,7 @@ type Approval struct {
 	Impact      string    `json:"impact"`
 	Params      []Param   `json:"params"`
 	Cap         string    `json:"cap"`
+	Namespace   string    `json:"namespace"`
 	SLAMinutes  int       `json:"sla"`
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"-"`
@@ -44,13 +45,13 @@ type Store struct{ pool *pgxpool.Pool }
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 const cols = `id, domain, title, requester, coalesce(requester_id::text, ''), reason,
-              risk, impact, params, cap, sla_minutes, status, created_at`
+              risk, impact, params, cap, namespace, sla_minutes, status, created_at`
 
 func scan(row pgx.Row) (*Approval, error) {
 	var a Approval
 	var raw []byte
 	err := row.Scan(&a.ID, &a.Domain, &a.Title, &a.Requester, &a.RequesterID, &a.Reason,
-		&a.Risk, &a.Impact, &raw, &a.Cap, &a.SLAMinutes, &a.Status, &a.CreatedAt)
+		&a.Risk, &a.Impact, &raw, &a.Cap, &a.Namespace, &a.SLAMinutes, &a.Status, &a.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -115,9 +116,9 @@ func (s *Store) Create(ctx context.Context, a *Approval) (*Approval, error) {
 		return nil, err
 	}
 	return scan(s.pool.QueryRow(ctx, `
-		INSERT INTO core_approvals (domain, title, requester, reason, risk, impact, params, cap, sla_minutes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+cols,
-		a.Domain, a.Title, a.Requester, a.Reason, a.Risk, a.Impact, params, a.Cap, a.SLAMinutes))
+		INSERT INTO core_approvals (domain, title, requester, reason, risk, impact, params, cap, namespace, sla_minutes)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING `+cols,
+		a.Domain, a.Title, a.Requester, a.Reason, a.Risk, a.Impact, params, a.Cap, a.Namespace, a.SLAMinutes))
 }
 
 func (s *Store) Count(ctx context.Context) (int, error) {

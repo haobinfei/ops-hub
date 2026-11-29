@@ -22,7 +22,8 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  me: () => request('/api/v1/auth/me'),
+  me: () => request('/api/v1/me'), // 能力由 core 按绑定算，不取 authd 的占位
+  session: () => request('/api/v1/auth/me'),
   login: (email, password) =>
     request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
