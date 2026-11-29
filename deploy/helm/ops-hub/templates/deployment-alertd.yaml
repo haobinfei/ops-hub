@@ -42,6 +42,13 @@ spec:
               value: {{ .Values.opsHub.alertd.vmURL | quote }}
             - name: REDIS_ADDR
               value: {{ .Values.opsHub.alertd.redisAddr | quote }}
+            # 密码来自 gitops 建的 Secret（本仓库公开，不能写进 values）
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: REDIS_PASSWORD
+                  optional: true
             - name: ALERT_RULES_DIR
               value: /etc/alerts
             - name: ALERT_INTERVAL
