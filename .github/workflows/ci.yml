@@ -45,7 +45,7 @@ jobs:
       - run: npm run build
 
   image:
-    name: image · buildx → ACR（auth / web）
+    name: image · buildx → ACR（auth / core / web）
     runs-on: ubuntu-latest
     needs: [go, web]
     if: github.event_name == 'push'
@@ -187,6 +187,7 @@ jobs:
           f=deploy/helm/ops-hub/values.yaml
           tag="${{ steps.tag.outputs.tag }}"
           sed -i "s|ops-hub-auth:.*|ops-hub-auth:${tag}|" "$f"
+          sed -i "s|ops-hub-core:.*|ops-hub-core:${tag}|" "$f"
           sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
 
           if git diff --quiet -- "$f"; then
