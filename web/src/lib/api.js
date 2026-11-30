@@ -60,6 +60,7 @@ export const api = {
 
   listAlerts: () => request('/api/v1/alerts'),
   effiApps: () => request('/api/v1/effi/apps'),
+  effiDelivery: (days = 7) => request(`/api/v1/effi/delivery?days=${days}`),
 
   // 审计流水：权限变更、审批决策都在这里
   listAudit: (limit = 50) => request(`/api/v1/audit?limit=${limit}`),

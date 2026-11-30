@@ -4,6 +4,8 @@ import PageHead from '../components/PageHead.vue';
 import { api } from '../lib/api';
 import { toast } from '../lib/store';
 
+const delivery = ref(null);
+const dErr = ref('');
 const apps = ref([]);
 const loading = ref(false);
 const err = ref('');
@@ -14,16 +16,29 @@ const TIER_CLS = { P0: 'bad', P1: 'warn', P2: 'idle' };
 async function load() {
   loading.value = true;
   err.value = '';
+  dErr.value = '';
   try {
     const d = await api.effiApps();
     apps.value = d.apps || [];
   } catch (e) {
     err.value = e.message || '加载失败';
-    toast(err.value, 'bad');
   } finally {
     loading.value = false;
   }
+  try {
+    delivery.value = await api.effiDelivery(7);
+  } catch (e) {
+    dErr.value = e.message || '交付指标不可用';
+  }
 }
+
+// 秒 → 「3m12s」
+function dur(sec) {
+  if (!sec) return '—';
+  const m = Math.floor(sec / 60), s2 = sec % 60;
+  return m ? `${m}m${String(s2).padStart(2, '0')}s` : `${s2}s`;
+}
+const maxBar = computed(() => Math.max(1, ...((delivery.value?.trend) || []).map((d) => d.success + d.failed)));
 
 const rows = computed(() => {
   const list = [...apps.value];
@@ -48,6 +63,75 @@ onMounted(load);
         {{ apps.length }} 个应用 · {{ totalPods }} 个 Pod · {{ gb(totalMem) }} 内存 · {{ totalCPU.toFixed(2) }} 核
       </span>
     </PageHead>
+
+    <!-- 交付：来自 GitLab CI -->
+    <div v-if="dErr" class="card" style="padding:14px;margin-bottom:12px">
+      <div style="font-size:13px;font-weight:500">交付指标不可用</div>
+      <p class="tiny" style="margin-top:4px">{{ dErr }}</p>
+    </div>
+
+    <template v-if="delivery">
+      <div class="kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px">
+        <div class="card" style="padding:14px 16px">
+          <div class="tiny">发版频率</div>
+          <div style="font-size:22px;font-weight:600;margin-top:4px">{{ delivery.release_freq_per_week.toFixed(1) }}<span class="tiny" style="font-weight:400"> 次/周</span></div>
+          <div class="tiny" style="margin-top:2px">近 {{ delivery.window_days }} 天成功 {{ delivery.releases }} 次</div>
+        </div>
+        <div class="card" style="padding:14px 16px">
+          <div class="tiny">交付时长（中位）</div>
+          <div style="font-size:22px;font-weight:600;margin-top:4px">{{ dur(delivery.lead_median_sec) }}</div>
+          <div class="tiny" style="margin-top:2px">提交 → 流水线成功（不含 ArgoCD 同步）</div>
+        </div>
+        <div class="card" style="padding:14px 16px">
+          <div class="tiny">构建时长（中位）</div>
+          <div style="font-size:22px;font-weight:600;margin-top:4px">{{ dur(delivery.build_median_sec) }}</div>
+          <div class="tiny" style="margin-top:2px">成功流水线的 duration</div>
+        </div>
+        <div class="card" style="padding:14px 16px">
+          <div class="tiny">变更失败率</div>
+          <div style="font-size:22px;font-weight:600;margin-top:4px"
+               :style="{ color: delivery.change_failure_rate > 0.15 ? 'var(--bad, #B4443C)' : 'inherit' }">
+            {{ (delivery.change_failure_rate * 100).toFixed(0) }}%
+          </div>
+          <div class="tiny" style="margin-top:2px">失败 {{ delivery.failed }} / 完成 {{ delivery.success + delivery.failed }}</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:12px">
+        <div class="sec"><h2>近 {{ delivery.window_days }} 天流水线</h2>
+          <span class="tiny">{{ delivery.success }} 成功 · {{ delivery.failed }} 失败 · {{ delivery.other }} 跳过/取消</span></div>
+        <div style="display:flex;align-items:flex-end;gap:10px;padding:12px 16px;height:110px">
+          <div v-for="d in delivery.trend" :key="d.day" style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px">
+            <div style="display:flex;flex-direction:column;justify-content:flex-end;height:70px;width:100%;gap:2px">
+              <div :style="{ height: (d.failed / maxBar * 100) + '%', background: 'var(--bad, #B4443C)', borderRadius: '2px 2px 0 0' }" />
+              <div :style="{ height: (d.success / maxBar * 100) + '%', background: 'var(--ok, #3F8F5B)', borderRadius: '2px 2px 0 0' }" />
+            </div>
+            <span class="tiny" style="font-size:10px">{{ d.day.slice(5) }}</span>
+          </div>
+          <div v-if="!delivery.trend.length" class="tiny" style="margin:auto">窗口内没有流水线</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <div class="sec"><h2>最近流水线</h2><span class="tiny">{{ delivery.project }} · {{ delivery.generated_at }}</span></div>
+        <table>
+          <thead><tr><th style="width:80px">#</th><th style="width:150px">ref</th><th style="width:90px">状态</th><th style="width:90px">构建</th><th style="width:90px">交付</th><th>时间</th></tr></thead>
+          <tbody>
+            <tr v-for="p in delivery.recent" :key="p.id">
+              <td class="mono dim" style="font-size:11.5px">{{ p.id }}</td>
+              <td class="mono" style="font-size:11.5px">{{ p.ref }}</td>
+              <td><span class="pill" :class="p.status === 'success' ? 'ok' : p.status === 'failed' ? 'bad' : 'idle'">{{ p.status }}</span></td>
+              <td class="mono">{{ dur(p.duration_sec) }}</td>
+              <td class="mono">{{ dur(p.lead_sec) }}</td>
+              <td class="mono dim" style="font-size:11px">{{ (p.at || '').replace('T', ' ').slice(0, 19) }}</td>
+            </tr>
+            <tr v-if="!delivery.recent.length"><td colspan="6"><div class="empty">窗口内没有流水线</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+
+    <div class="sec" style="margin:18px 0 8px"><h2>运行时资源</h2><span class="tiny">按应用聚合，来自 catalog 维度的物化指标</span></div>
 
     <div v-if="err" class="card" style="padding:16px">
       <div style="font-size:13px;font-weight:500">指标后端不可用</div>
