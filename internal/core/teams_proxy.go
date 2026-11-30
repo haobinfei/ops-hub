@@ -12,12 +12,15 @@ import (
 	"net/http"
 )
 
-// proxyToAuth 把请求原样转发到 authd 的同名路径。
-func (s *Server) proxyToAuth(w http.ResponseWriter, r *http.Request) {
+// proxyToAuth 把请求转发到 authd。corePath/authPath 用于路径映射：
+// core 对外路径 → authd 内部路径。传相同值即「透传」。
+func (s *Server) proxyToAuth(w http.ResponseWriter, r *http.Request, corePath, authPath string) {
 	cookie, _ := r.Cookie("opshub_sid")
 
-	// core 对外叫 /teams，authd 内部叫 /groups —— 映射过去
-	target := s.cfg.AuthURL + "/api/v1/groups" + r.URL.Path[len("/api/v1/teams"):]
+	target := s.cfg.AuthURL + authPath + r.URL.Path[len(corePath):]
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "转发失败")
@@ -50,7 +53,19 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "缺少能力 iam:manage")
 			return
 		}
-		s.proxyToAuth(w, r)
+		s.proxyToAuth(w, r, "/api/v1/teams", "/api/v1/groups")
+	})(w, r)
+}
+
+// handleProxyUsers 把 /api/v1/users 开头的请求透传到 authd（同名路径）。
+// 覆盖列表、创建、更新、重置密码 —— 用户管理是 authd 的职责，core 只透传。
+func (s *Server) handleProxyUsers(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can("iam:manage") {
+			writeErr(w, http.StatusForbidden, "缺少能力 iam:manage")
+			return
+		}
+		s.proxyToAuth(w, r, "/api/v1/users", "/api/v1/users")
 	})(w, r)
 }
 
@@ -94,7 +109,7 @@ func (s *Server) handleAddTeamMember(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "缺少能力 iam:manage")
 			return
 		}
-		s.proxyToAuth(w, r)
+		s.proxyToAuth(w, r, "/api/v1/teams", "/api/v1/groups")
 	})(w, r)
 }
 
@@ -105,6 +120,6 @@ func (s *Server) handleRemoveTeamMember(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusForbidden, "缺少能力 iam:manage")
 			return
 		}
-		s.proxyToAuth(w, r)
+		s.proxyToAuth(w, r, "/api/v1/teams", "/api/v1/groups")
 	})(w, r)
 }
