@@ -59,6 +59,14 @@ const totalPods = computed(() => apps.value.reduce((s, a) => s + a.pods, 0));
 const gb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(0) + ' MB');
 const pct = (x) => (x * 100).toFixed(1) + '%';
 
+// 利用率配色：<30% 红（申请浪费），30-60% 黄，>60% 绿
+function utilColor(u) {
+  if (!u) return 'var(--text-3, #999)';
+  if (u < 0.3) return 'var(--bad, #B4443C)';
+  if (u < 0.6) return '#B07A1E';
+  return 'var(--ok, #3F8F5B)';
+}
+
 onMounted(load);
 </script>
 
@@ -159,9 +167,10 @@ onMounted(load);
             <th style="width:70px">级别</th>
             <th style="width:130px">负责人</th>
             <th style="width:70px">Pod</th>
-            <th style="width:190px">内存</th>
-            <th style="width:170px">CPU</th>
-            <th style="width:100px">重启(5m)</th>
+            <th style="width:170px">内存</th>
+            <th style="width:150px">CPU</th>
+            <th style="width:150px">申请 / 实际</th>
+            <th style="width:80px">重启</th>
           </tr>
         </thead>
         <tbody>
@@ -188,19 +197,37 @@ onMounted(load);
             </td>
             <td>
               <div style="display:flex;align-items:center;gap:8px">
-                <span class="mono" style="font-size:12px;min-width:48px">{{ a.cpu_cores.toFixed(2) }}</span>
+                <span class="mono" style="font-size:12px;min-width:44px">{{ a.cpu_cores.toFixed(2) }}</span>
                 <div style="flex:1;height:5px;background:var(--border);border-radius:3px;overflow:hidden">
                   <div :style="{ width: Math.max(1, Math.min(100, a.cpu_share * 100)) + '%', height: '100%', background: 'var(--ok, #3F8F5B)' }" />
                 </div>
-                <span class="tiny" style="min-width:38px;text-align:right">{{ pct(a.cpu_share) }}</span>
+                <span class="tiny" style="min-width:34px;text-align:right">{{ pct(a.cpu_share) }}</span>
               </div>
+              <div class="tiny" style="margin-top:2px" v-if="a.req_cpu">
+                申请 {{ a.req_cpu.toFixed(2) }} · 利用
+                <span :style="{ color: utilColor(a.cpu_util) }">{{ (a.cpu_util * 100).toFixed(0) }}%</span>
+              </div>
+            </td>
+            <td>
+              <div class="tiny" style="line-height:1.5">
+                <span class="mono">{{ gb(a.req_mem_bytes) }}</span> / <span class="mono">{{ gb(a.mem_bytes) }}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;margin-top:3px">
+                <div style="flex:1;height:4px;background:var(--border);border-radius:2px;overflow:hidden">
+                  <div :style="{ width: Math.min(100, (a.mem_util || 0) * 100) + '%', height: '100%',
+                                 background: utilColor(a.mem_util) }" />
+                </div>
+                <span class="tiny" style="min-width:34px;text-align:right"
+                      :style="{ color: utilColor(a.mem_util) }">{{ a.req_mem_bytes ? (a.mem_util * 100).toFixed(0) + '%' : '—' }}</span>
+              </div>
+              <div class="tiny" style="margin-top:2px">上限 {{ gb(a.lim_mem_bytes) }}</div>
             </td>
             <td>
               <span class="mono" :class="{ 'c-bad': a.restarts_5m > 0 }">{{ a.restarts_5m.toFixed(0) }}</span>
             </td>
           </tr>
           <tr v-if="!rows.length && !loading && !err">
-            <td colspan="7">
+            <td colspan="8">
               <div class="empty">
                 没有数据。要么 recording rules 还没产出（等一两分钟），
                 要么集群里的 Pod 没有打 <span class="mono">platform.io/app-id</span> 标签。
@@ -229,7 +256,8 @@ onMounted(load);
 
     <p class="tiny" style="margin-top:10px">
       内存与 CPU 是「该应用所有容器之和」；百分比是**占集群总量**（含未纳管），不是占纳管应用之和。
-      重启数取近 5 分钟增量。
+      重启数取近 5 分钟增量。「申请 / 实际」是内存口径：申请来自 Pod 声明的 requests，
+      实际是 working set —— 低于 30% 标红，说明配额申请得虚高。
     </p>
   </div>
 </template>

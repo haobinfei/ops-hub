@@ -12,9 +12,11 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 )
@@ -37,6 +39,15 @@ type AppEffi struct {
 	// Namespaces 是这个应用在各命名空间的分布 —— 蓝绿时一个应用会同时在
 	// serving 与 serving-next 里跑，只给总数会让人以为「怎么多了十个 Pod」。
 	Namespaces []NsUsage `json:"namespaces"`
+	// 资源申请与上限。效能域最直接的产出就是「申请了却不用」——
+	// 实测 serving 申请 3.76GB、实际 0.42GB，虚高 9 倍。
+	ReqMemBytes float64 `json:"req_mem_bytes"`
+	LimMemBytes float64 `json:"lim_mem_bytes"`
+	ReqCPU      float64 `json:"req_cpu"`
+	LimCPU      float64 `json:"lim_cpu"`
+	// 利用率 = 实际 / 申请；申请为 0 时留 0，前端显示 —
+	MemUtil float64 `json:"mem_util"`
+	CPUUtil float64 `json:"cpu_util"`
 }
 
 // NsUsage 是一个命名空间的用量。AppID 为空表示这个命名空间里没有纳管的应用。
@@ -162,6 +173,11 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 
 	// 未纳管：集群里跑了、但没打 platform.io/app-id 的工作负载。
 	// 不显示出来会让人以为「整个集群只用了 0.4G」，实际 datastore 一个命名空间就十几 G。
+	// 申请与上限：需要 join pod 标签（这两个指标本身不带 app 维度）
+	if err := s.collectRequests(ctx, byID); err != nil {
+		log.Printf("查询资源申请失败（不影响用量数据）: %v", err)
+	}
+
 	unmanaged, clusterMem, clusterCPU, uerr := s.collectUnmanaged(ctx, byID)
 	if uerr != nil {
 		log.Printf("统计未纳管命名空间失败（不影响应用数据）: %v", uerr)
@@ -180,6 +196,12 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 
 	out := make([]AppEffi, 0, len(byID))
 	for _, a := range byID {
+		if a.ReqMemBytes > 0 {
+			a.MemUtil = a.MemBytes / a.ReqMemBytes
+		}
+		if a.ReqCPU > 0 {
+			a.CPUUtil = a.CPUCores / a.ReqCPU
+		}
 		// 分母是集群总量（含未纳管），这样「纳管应用占集群多少」才说得通
 		if clusterMem > 0 {
 			a.MemShare = a.MemBytes / clusterMem
@@ -292,4 +314,58 @@ func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi)
 	}
 	sort.Slice(res, func(i, j int) bool { return res[i].MemBytes > res[j].MemBytes })
 	return res, clusterMem, clusterCPU, nil
+}
+
+// collectRequests 把内存/CPU 的 request、limit 按应用汇总。
+//
+// 这两个指标（kube_pod_container_resource_requests/limits）不带 platform.io 标签，
+// 必须 join kube_pod_labels 才有应用维度。
+func (s *Server) collectRequests(ctx context.Context, byID map[string]*AppEffi) error {
+	type target struct {
+		metric string
+		field  string
+	}
+	targets := []target{
+		{"kube_pod_container_resource_requests", "req_mem"},
+		{"kube_pod_container_resource_limits", "lim_mem"},
+		{"kube_pod_container_resource_requests", "req_cpu"},
+		{"kube_pod_container_resource_limits", "lim_cpu"},
+	}
+	for _, t := range targets {
+		res := "memory"
+		if strings.HasSuffix(t.field, "cpu") {
+			res = "cpu"
+		}
+		expr := fmt.Sprintf(`sum by (label_platform_io_app_id) (
+			%s{resource=%q, container!=""}
+			* on(namespace, pod) group_left(label_platform_io_app_id)
+			max by (namespace, pod, label_platform_io_app_id) (kube_pod_labels{label_platform_io_app_id!=""})
+		)`, t.metric, res)
+
+		samples, err := s.vm.query(ctx, expr)
+		if err != nil {
+			return err
+		}
+		for _, x := range samples {
+			app := x.Metric["label_platform_io_app_id"]
+			if app == "" {
+				continue
+			}
+			a, ok := byID[app]
+			if !ok {
+				continue
+			}
+			switch t.field {
+			case "req_mem":
+				a.ReqMemBytes = x.Value
+			case "lim_mem":
+				a.LimMemBytes = x.Value
+			case "req_cpu":
+				a.ReqCPU = x.Value
+			case "lim_cpu":
+				a.LimCPU = x.Value
+			}
+		}
+	}
+	return nil
 }
