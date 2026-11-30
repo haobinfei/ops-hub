@@ -9,12 +9,63 @@ import { DOMAINS, CAP_DOMAIN } from '../data/mock';
 const route = useRoute();
 const tabs = [
   ['users', '用户'],
+  ['teams', '团队'],
   ['roles', '角色与权限'],
   ['clients', '应用接入'],
   ['log', '变更记录'],
 ];
 const tab = computed(() => route.params.tab || 'users');
 const origin = window.location.origin;
+
+// ---------- 团队（authd groups，成员多对多） ----------
+const teams = ref([]);
+const teamLoading = ref(false);
+const addMember = reactive({ teamId: '', userId: '', role: 'member' });
+
+async function loadTeams() {
+  teamLoading.value = true;
+  try {
+    const d = await api.listTeams();
+    teams.value = d.teams || [];
+  } catch (e) {
+    toast(e.message || '加载团队失败', 'bad');
+  } finally {
+    teamLoading.value = false;
+  }
+}
+
+async function submitAddMember() {
+  if (!addMember.teamId || !addMember.userId.trim()) return;
+  try {
+    await api.addTeamMember(addMember.teamId, addMember.userId.trim(), addMember.role);
+    addMember.userId = '';
+    await loadTeams();
+    toast('已添加成员');
+  } catch (e) {
+    toast(e.message || '添加失败', 'bad');
+  }
+}
+
+async function setRole(team, member, role) {
+  try {
+    await api.addTeamMember(team.id, member.user_id, role);
+    await loadTeams();
+    toast(role === 'owner' ? '已设为负责人' : '已改为成员');
+  } catch (e) {
+    toast(e.message || '操作失败', 'bad');
+  }
+}
+
+async function removeMember(team, member) {
+  if (!confirm(`把 ${member.name || member.email} 移出「${team.name}」？`)) return;
+  try {
+    await api.removeTeamMember(team.id, member.user_id);
+    await loadTeams();
+    toast('已移除');
+  } catch (e) {
+    toast(e.message || '移除失败', 'bad');
+  }
+}
 
 // ---------- 用户（authd） ----------
 const users = ref([]);
@@ -281,6 +332,7 @@ function openBinding() {
 
 onMounted(async () => {
   if (tab.value === 'users' || tab.value === 'roles') await loadUsers();
+  if (tab.value === 'teams') await loadTeams();
   if (tab.value === 'roles') await loadAccess();
   if (tab.value === 'clients') await loadClients();
   if (tab.value === 'log') await loadAudit();
@@ -368,6 +420,52 @@ watch(tab, async (t) => {
         <p class="tiny" style="margin-top:10px">
           这张表来自 authd 的 <span class="mono">/api/v1/users</span>。这里的「平台角色」只管能不能进认证控制台，
           真正的业务权限在下面的「角色与权限」里。
+        </p>
+      </template>
+
+      <!-- 团队 -->
+      <template v-else-if="tab === 'teams'">
+        <div class="card">
+          <div class="sec">
+            <h2>团队</h2>
+            <span class="tiny">成员多对多：一个人可属多个团队，负责人是成员的一种角色</span>
+          </div>
+          <div v-if="!teams.length && !teamLoading" class="empty">还没有团队。业务组创建时会自动建同名团队。</div>
+
+          <div v-for="t in teams" :key="t.id" style="border-bottom:1px dashed #F1EFEA;padding:10px 0">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+              <span class="cell-main">{{ t.name }}</span>
+              <span class="pill idle">{{ t.source }}</span>
+              <span class="tiny" v-if="t.description">{{ t.description }}</span>
+            </div>
+            <div v-if="t.members.length" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              <span v-for="m in t.members" :key="m.user_id" class="capchip" style="display:inline-flex;align-items:center;gap:5px">
+                {{ m.name || m.email }}
+                <select class="sel" style="width:auto;padding:1px 4px;font-size:11px"
+                        :value="m.role" @change="setRole(t, m, $event.target.value)">
+                  <option value="owner">负责人</option>
+                  <option value="member">成员</option>
+                </select>
+                <span style="cursor:pointer" title="移除" @click="removeMember(t, m)">×</span>
+              </span>
+            </div>
+            <div v-else class="tiny" style="margin-top:4px">还没有成员</div>
+
+            <div style="display:flex;gap:6px;margin-top:8px;align-items:center">
+              <input v-model="addMember.userId" placeholder="用户 ID（uuid）"
+                     style="flex:1;padding:5px 8px;font-size:12px;border:1px solid var(--border-2);border-radius:6px" />
+              <select v-model="addMember.role" class="sel" style="width:90px">
+                <option value="member">成员</option>
+                <option value="owner">负责人</option>
+              </select>
+              <button class="btn sm" :disabled="!addMember.userId.trim()"
+                      @click="addMember.teamId = t.id; submitAddMember()">加成员</button>
+            </div>
+          </div>
+        </div>
+        <p class="tiny" style="margin-top:10px">
+          团队来自 authd 的 <span class="mono">groups</span> 表。成员关系多对多（<span class="mono">group_members</span>），
+          负责人只是 role=owner 的成员。团队对应的资源作用域（命名空间）在「角色与权限」里配。
         </p>
       </template>
 

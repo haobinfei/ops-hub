@@ -82,6 +82,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PATCH /api/v1/users/{id}", s.requireAdmin(s.handleUpdateUser))
 	s.mux.HandleFunc("POST /api/v1/users/{id}/password", s.requireAdmin(s.handleSetPassword))
 
+	// 团队（groups）与成员：团队的资源作用域在 core，这里管成员/负责人
+	s.mux.HandleFunc("GET /api/v1/groups", s.requireAdmin(s.handleListTeams))
+	s.mux.HandleFunc("POST /api/v1/groups/{id}/members", s.requireAdmin(s.handleAddMember))
+	s.mux.HandleFunc("DELETE /api/v1/groups/{id}/members/{user_id}", s.requireAdmin(s.handleRemoveMember))
+
 	s.mux.HandleFunc("GET /api/v1/clients", s.requireAdmin(s.handleListClients))
 	s.mux.HandleFunc("POST /api/v1/clients", s.requireAdmin(s.handleCreateClient))
 	s.mux.HandleFunc("PATCH /api/v1/clients/{client_id}", s.requireAdmin(s.handleUpdateClient))

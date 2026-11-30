@@ -29,6 +29,11 @@ export const api = {
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
 
   listUsers: () => request('/api/v1/users'),
+  listTeams: () => request('/api/v1/teams'),
+  addTeamMember: (teamId, userId, role) =>
+    request(`/api/v1/teams/${teamId}/members`, { method: 'POST', body: JSON.stringify({ user_id: userId, role }) }),
+  removeTeamMember: (teamId, userId) =>
+    request(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'DELETE' }),
   createUser: (payload) => request('/api/v1/users', { method: 'POST', body: JSON.stringify(payload) }),
   updateUser: (id, payload) =>
     request(`/api/v1/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
