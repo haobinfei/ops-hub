@@ -91,7 +91,27 @@ func (s *Server) handleEffiApps(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
+// excludedNamespaces 返回 platform.io/monitored="false" 的命名空间。
+//
+// 只排除**明确标 false** 的：没打标签的仍然显示（需要在「未纳管」里被看见），
+// 否则一个新命名空间会因为忘了打标签而从页面上消失 —— 那是最糟的失败模式。
+func (s *Server) excludedNamespaces(ctx context.Context) (map[string]bool, error) {
+	out := map[string]bool{}
+	samples, err := s.vm.query(ctx, `kube_namespace_labels{label_platform_io_monitored="false"}`)
+	if err != nil {
+		// 这条查不到不该让整页挂掉：退化成「不排除任何命名空间」
+		return out, nil
+	}
+	for _, x := range samples {
+		if ns := x.Metric["namespace"]; ns != "" {
+			out[ns] = true
+		}
+	}
+	return out, nil
+}
+
 func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) {
+	excluded, _ := s.excludedNamespaces(ctx)
 	byID := map[string]*AppEffi{}
 	ensure := func(id string) *AppEffi {
 		a, ok := byID[id]
@@ -114,10 +134,14 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 		if app == "" {
 			continue
 		}
+		ns := x.Metric["namespace"]
+		if excluded[ns] {
+			continue
+		}
 		a := ensure(app)
 		a.MemBytes += x.Value
 		a.Owner = x.Metric["label_platform_io_owner"]
-		if ns := x.Metric["namespace"]; ns != "" {
+		if ns != "" {
 			u := a.ns(ns)
 			u.MemBytes = x.Value
 		}
@@ -147,11 +171,15 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 	}
 	var totalCPU float64
 	for _, x := range cpu {
+		ns := x.Metric["namespace"]
+		if excluded[ns] {
+			continue
+		}
 		if app := x.Metric["label_platform_io_app_id"]; app != "" {
 			a := ensure(app)
 			a.CPUCores += x.Value
 			totalCPU += x.Value
-			if ns := x.Metric["namespace"]; ns != "" {
+			if ns != "" {
 				a.ns(ns).CPUCores = x.Value
 			}
 		}
@@ -162,10 +190,14 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 		return nil, nil, err
 	}
 	for _, x := range pods {
+		ns := x.Metric["namespace"]
+		if excluded[ns] {
+			continue
+		}
 		if app := x.Metric["label_platform_io_app_id"]; app != "" {
 			a := ensure(app)
 			a.Pods += x.Value
-			if ns := x.Metric["namespace"]; ns != "" {
+			if ns != "" {
 				a.ns(ns).Pods = x.Value
 			}
 		}
@@ -178,7 +210,7 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 		log.Printf("查询资源申请失败（不影响用量数据）: %v", err)
 	}
 
-	unmanaged, clusterMem, clusterCPU, uerr := s.collectUnmanaged(ctx, byID)
+	unmanaged, clusterMem, clusterCPU, uerr := s.collectUnmanaged(ctx, byID, excluded)
 	if uerr != nil {
 		log.Printf("统计未纳管命名空间失败（不影响应用数据）: %v", uerr)
 	}
@@ -231,7 +263,7 @@ func (a *AppEffi) ns(name string) *NsUsage {
 // 用原始指标按命名空间求总量，再减掉已纳管的部分。
 // 返回值里的 clusterMem/clusterCPU 是**集群总量**（含未纳管），
 // 用来算「纳管应用占集群多少」。
-func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi) ([]NsUsage, float64, float64, error) {
+func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi, excluded map[string]bool) ([]NsUsage, float64, float64, error) {
 	rawMem, err := s.vm.query(ctx, `sum by (namespace) (container_memory_working_set_bytes{container!=""})`)
 	if err != nil {
 		return nil, 0, 0, err
@@ -302,6 +334,11 @@ func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi)
 
 	res := make([]NsUsage, 0, len(out))
 	for _, u := range out {
+		// 平台组件（monitored=false）不进「未纳管」——它们本来就不该被纳管，
+		// 列在这里只会把真正待纳管的淹掉。
+		if excluded[u.Namespace] {
+			continue
+		}
 		if m, ok := managed[u.Namespace]; ok {
 			u.Pods -= m.Pods
 			u.CPUCores -= m.CPUCores

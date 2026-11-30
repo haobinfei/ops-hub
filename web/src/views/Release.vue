@@ -240,7 +240,7 @@ onMounted(load);
 
     <div class="card" style="margin-top:12px" v-if="unmanaged.length">
       <div class="sec"><h2>未纳管的工作负载</h2>
-        <span class="tiny">没有 platform.io/app-id 标签，不在上面的表里</span></div>
+        <span class="tiny">没有 platform.io/app-id 标签；标了 platform.io/monitored=false 的平台组件不在此列</span></div>
       <table>
         <thead><tr><th>命名空间</th><th style="width:80px">Pod</th><th style="width:90px">CPU</th><th style="width:110px">内存</th></tr></thead>
         <tbody>
