@@ -236,7 +236,8 @@ watch(
         <div class="dbody">
           <div class="dsec">
             <h3>描述</h3>
-            <div style="font-size:12.5px;line-height:1.75;white-space:pre-wrap">{{ detail.description || '（空）' }}</div>
+            <div :class="{ mono: (detail.description || '').startsWith('监控表达式') }"
+                 :style="{ fontSize: (detail.description || '').startsWith('监控表达式') ? '11.5px' : '12.5px', lineHeight: 1.75, whiteSpace: 'pre-wrap' }">{{ detail.description || '（空）' }}</div>
           </div>
           <div class="dsec">
             <h3>处理人</h3>

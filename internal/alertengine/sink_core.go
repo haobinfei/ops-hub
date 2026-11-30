@@ -114,23 +114,18 @@ func ticketFingerprint(ev Event) string {
 
 // describe 生成工单描述：把触发条件、当前值和标签写清楚，
 // 值班人打开单子就知道「哪条规则、现在多少、命中哪个对象」。
+// describe 生成工单描述。
+//
+// 只说三件事：看什么指标、作用在谁身上、现在多少。
+// 之前塞了规则 summary（有些是整段校准说明）、完整标签集，值班的人
+// 打开工单要先翻过一堆背景才能看到"到底哪个指标不对劲"。
+// 完整的标签仍在 alert_labels（jsonb）里，需要时查数据库或告警页展开。
 func describe(ev Event) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "规则：%s\n", ev.Rule.ID)
-	if s := ev.Rule.Annotations["summary"]; s != "" {
-		fmt.Fprintf(&b, "说明：%s\n", s)
-	}
-	fmt.Fprintf(&b, "表达式：%s\n", ev.Rule.Expr)
-	fmt.Fprintf(&b, "触发值：%.2f\n", ev.Value)
+	fmt.Fprintf(&b, "监控表达式：\n%s\n", strings.TrimSpace(ev.Rule.Expr))
 	if ev.Target != "" {
 		fmt.Fprintf(&b, "对象：%s\n", ev.Target)
 	}
-	if len(ev.Labels) > 0 {
-		pairs := make([]string, 0, len(ev.Labels))
-		for k, v := range ev.Labels {
-			pairs = append(pairs, k+"="+v)
-		}
-		fmt.Fprintf(&b, "标签：%s\n", strings.Join(pairs, " "))
-	}
+	fmt.Fprintf(&b, "当前值：%.2f\n", ev.Value)
 	return b.String()
 }
