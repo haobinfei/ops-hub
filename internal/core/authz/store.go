@@ -9,7 +9,7 @@ import (
 )
 
 type Binding struct {
-	ID          int64  `json:"id"`
+	ID          string `json:"id"`
 	SubjectType string `json:"subject_type"`
 	SubjectID   string `json:"subject_id"`
 	Role        string `json:"role"`
@@ -22,7 +22,7 @@ type Binding struct {
 type BusiGroup struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
-	Owner       string   `json:"owner"`
+	TeamID      string   `json:"team_id"` // 关联 teams（groups 表），uuid 字符串
 	Description string   `json:"description"`
 	Namespaces  []string `json:"namespaces"`
 }
@@ -78,8 +78,8 @@ func (s *Store) ListBindings(ctx context.Context) ([]Binding, error) {
 // 冲突时用 DO UPDATE 做一次「无变化的更新」，是为了拿到已存在那条的 id ——
 // ON CONFLICT DO NOTHING 不返回任何行，审计就记不到 id。
 // 赋值用的是表自身字段，等于什么都没改。
-func (s *Store) AddBinding(ctx context.Context, b Binding) (int64, error) {
-	var id int64
+func (s *Store) AddBinding(ctx context.Context, b Binding) (string, error) {
+	var id string
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO core_role_bindings (subject_type, subject_id, role, scope_type, scope_id, granted_by)
 		VALUES ($1,$2,$3,$4,$5,$6)
@@ -94,7 +94,7 @@ var ErrNoBinding = errors.New("绑定不存在")
 
 // BindingByID 在撤销前先把绑定内容读出来 —— 审计要记「撤了什么」，
 // 而不只是「撤销了一个 id」。事后追查时 id 是没有意义的。
-func (s *Store) BindingByID(ctx context.Context, id int64) (Binding, error) {
+func (s *Store) BindingByID(ctx context.Context, id string) (Binding, error) {
 	var b Binding
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, subject_type, subject_id, role, scope_type, scope_id, granted_by,
@@ -107,7 +107,7 @@ func (s *Store) BindingByID(ctx context.Context, id int64) (Binding, error) {
 	return b, err
 }
 
-func (s *Store) DeleteBinding(ctx context.Context, id int64) error {
+func (s *Store) DeleteBinding(ctx context.Context, id string) error {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM core_role_bindings WHERE id = $1`, id)
 	if err != nil {
 		return err
@@ -122,11 +122,11 @@ func (s *Store) DeleteBinding(ctx context.Context, id int64) error {
 
 func (s *Store) ListGroups(ctx context.Context) ([]*BusiGroup, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT g.id, g.name, g.owner, g.description,
+		SELECT g.id, g.name, g.team_id::text, g.description,
 		       coalesce(array_agg(n.namespace) FILTER (WHERE n.namespace IS NOT NULL), '{}')
 		FROM core_busi_groups g
 		LEFT JOIN core_busi_group_ns n ON n.busi_group_id = g.id
-		GROUP BY g.id, g.name, g.owner, g.description
+		GROUP BY g.id, g.name, g.team_id, g.description
 		ORDER BY g.id`)
 	if err != nil {
 		return nil, err
@@ -136,7 +136,7 @@ func (s *Store) ListGroups(ctx context.Context) ([]*BusiGroup, error) {
 	var out []*BusiGroup
 	for rows.Next() {
 		var g BusiGroup
-		if err := rows.Scan(&g.ID, &g.Name, &g.Owner, &g.Description, &g.Namespaces); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.TeamID, &g.Description, &g.Namespaces); err != nil {
 			return nil, err
 		}
 		out = append(out, &g)
@@ -144,12 +144,42 @@ func (s *Store) ListGroups(ctx context.Context) ([]*BusiGroup, error) {
 	return out, rows.Err()
 }
 
+// CreateGroup 建业务组，并为其建一个同名团队（groups 表）作为真相源。
+//
+// 业务组 = 团队的资源作用域。团队（groups）是成员/负责人/接飞书的锚点，
+// 业务组（core_busi_groups）只回答「哪些 namespace 归这个团队管」。
 func (s *Store) CreateGroup(ctx context.Context, g BusiGroup) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO core_busi_groups (id, name, owner, description) VALUES ($1,$2,$3,$4)
-		ON CONFLICT (id) DO UPDATE SET name = $2, owner = $3, description = $4`,
-		g.ID, g.Name, g.Owner, g.Description)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// 团队名 = 业务组 id（serving / platform / data），简洁一致
+	var teamID string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO groups (name, description) VALUES ($1, $2)
+		ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description
+		RETURNING id::text`, g.ID, g.Description).Scan(&teamID)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO core_busi_groups (id, name, team_id, description) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (id) DO UPDATE SET name = $2, team_id = $3, description = $4`,
+		g.ID, g.Name, teamID, g.Description)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// TeamIDOf 查一个业务组对应的团队 id。
+func (s *Store) TeamIDOf(ctx context.Context, groupID string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `SELECT team_id::text FROM core_busi_groups WHERE id = $1`, groupID).Scan(&id)
+	return id, err
 }
 
 // AttachNamespace 把一个 namespace 挂到业务组上。

@@ -136,12 +136,14 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 	// 业务组与初始绑定是**幂等 upsert**，不受"审批表是否为空"影响。
 	// 这一点很关键：装完如果没人有绑定，谁都进不了权限页，也就无法自救。
 	// 1) 业务组 + namespace 归属（CMDB 落地前，这里是唯一的资源归属来源）
+	// 团队负责人不再写死在 seed 里 —— 团队（groups）是真相源，
+	// 负责人通过 group_members(role='owner') 挂，等有真人账号再设。
 	groups := []authz.BusiGroup{
-		{ID: "platform", Name: "平台", Owner: "费皓斌", Description: "ArgoCD/监控/日志/中枢自身",
+		{ID: "platform", Name: "平台", Description: "ArgoCD/监控/日志/中枢自身",
 			Namespaces: []string{"argocd", "ops-hub", "monitoring", "logging", "tracing", "istio-ingress", "cert-manager"}},
-		{ID: "serving", Name: "在线服务", Owner: "王锐", Description: "serving 主/绿两侧",
+		{ID: "serving", Name: "在线服务", Description: "serving 主/绿两侧",
 			Namespaces: []string{"serving", "serving-next"}},
-		{ID: "data", Name: "数据与中间件", Owner: "李维", Description: "PG / Redis",
+		{ID: "data", Name: "数据与中间件", Description: "PG / Redis",
 			Namespaces: []string{"postgres", "redis"}},
 	}
 	for _, g := range groups {

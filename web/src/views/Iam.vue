@@ -137,7 +137,7 @@ async function removeBinding(b) {
 async function createGroup() {
   const g = newGroup.value;
   try {
-    await api.createGroup({ id: g.id, name: g.name, owner: g.owner, description: g.description });
+    await api.createGroup({ id: g.id, name: g.name, description: g.description });
     newGroup.value = null;
     await loadAccess();
     toast('业务组已创建');
@@ -422,19 +422,19 @@ watch(tab, async (t) => {
         <div class="card" style="margin-bottom:12px">
           <div class="sec">
             <h2>业务组</h2>
-            <button class="btn sm" @click="newGroup = { id: '', name: '', owner: '', description: '' }">
+            <button class="btn sm" @click="newGroup = { id: '', name: '', description: '' }">
               新建业务组
             </button>
           </div>
           <table>
-            <thead><tr><th>业务组</th><th>负责人</th><th>命名空间</th><th>挂载</th></tr></thead>
+            <thead><tr><th>业务组</th><th>团队</th><th>命名空间</th><th>挂载</th></tr></thead>
             <tbody>
               <tr v-for="g in access.groups" :key="g.id">
                 <td>
                   <div class="cell-main">{{ g.name }}</div>
                   <div class="cell-sub mono">{{ g.id }}</div>
                 </td>
-                <td class="dim">{{ g.owner || '—' }}</td>
+                <td class="dim mono" style="font-size:11px">{{ g.team_id ? '已关联' : '—' }}</td>
                 <td>
                   <span v-for="ns in g.namespaces" :key="ns" class="capchip" style="margin:0 4px 4px 0;cursor:pointer"
                         :title="'点击解除'" @click="detachNs(g, ns)">{{ ns }} ×</span>
@@ -610,7 +610,7 @@ watch(tab, async (t) => {
         <div class="mb">
           <div class="fld"><label>id</label><input v-model="newGroup.id" placeholder="pg-ha（小写字母、数字、- 和 _）" /></div>
           <div class="fld"><label>显示名</label><input v-model="newGroup.name" placeholder="PG 高可用集群" /></div>
-          <div class="fld"><label>负责人</label><input v-model="newGroup.owner" placeholder="李维" /></div>
+          <p class="tiny">团队与负责人由团队管理维护（成员多对多，负责人是成员的一种角色）。</p>
           <div class="fld"><label>说明</label><input v-model="newGroup.description" placeholder="可选" /></div>
           <p class="tiny">id 会出现在 scope 里（日志、绑定、Token），建完不建议改。</p>
         </div>

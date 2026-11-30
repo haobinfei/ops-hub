@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
@@ -49,7 +48,6 @@ func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 type groupReq struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
-	Owner       string `json:"owner"`
 	Description string `json:"description"`
 }
 
@@ -73,13 +71,13 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 			req.Name = req.ID
 		}
 		if err := s.groups.CreateGroup(r.Context(), authz.BusiGroup{
-			ID: req.ID, Name: req.Name, Owner: req.Owner, Description: req.Description,
+			ID: req.ID, Name: req.Name, Description: req.Description,
 		}); err != nil {
 			writeErr(w, http.StatusInternalServerError, "创建失败")
 			return
 		}
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "busigroup.create", "busigroup", req.ID,
-			map[string]any{"owner": req.Owner})
+			map[string]any{"description": req.Description})
 		writeJSON(w, http.StatusCreated, map[string]string{"id": req.ID})
 	})(w, r)
 }
@@ -175,7 +173,7 @@ func (s *Server) handleAddBinding(w http.ResponseWriter, r *http.Request) {
 		}
 		// object_id 与撤销保持同一口径：都用绑定 id，两条记录才能对上
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "rbac.grant", "role_binding",
-			strconv.FormatInt(bindingID, 10), map[string]any{
+			bindingID, map[string]any{
 				"subject_type": req.SubjectType, "subject_id": req.SubjectID,
 				"role": req.Role, "scope_type": req.ScopeType, "scope_id": req.ScopeID,
 			})
@@ -189,8 +187,8 @@ func (s *Server) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IAMManage)
 			return
 		}
-		bid, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		if err != nil {
+		bid := r.PathValue("id")
+		if bid == "" {
 			writeErr(w, http.StatusBadRequest, "id 非法")
 			return
 		}
