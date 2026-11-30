@@ -58,7 +58,7 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 	}
 
 	id, created, err := s.Tickets.Ingest(ctx, ticket.AlertEvent{
-		Fingerprint: ev.Fingerprint,
+		Fingerprint: ticketFingerprint(ev),
 		RuleName:    ev.Rule.ID,
 		BusiGroup:   ev.Rule.BusiGroup,
 		Status:      status,
@@ -77,6 +77,19 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		log.Printf("建单 %s（rule=%s group=%s）", id, ev.Rule.ID, ev.Rule.BusiGroup)
 	}
 	return nil
+}
+
+// ticketFingerprint 是工单去重用的键。
+//
+// 必须带规则 ID：Fingerprint(ev) 只由标签算出，两条不同的规则命中同一个对象时
+// 标签完全相同 → 指纹相同 → 后到的规则会更新前者的工单，两个告警合成一张单。
+// 2026-11-30 实测：`serving 单副本流量倾斜` 与 `容器 CPU 被节流` 都用
+// {namespace=serving, service=order}，共用指纹 54a5180e，工单被串了。
+//
+// 引擎的 for 状态本来就按 (ruleID, fingerprint) 存，这里只是把同样的隔离
+// 带到工单层。
+func ticketFingerprint(ev Event) string {
+	return ev.Rule.ID + "/" + ev.Fingerprint
 }
 
 // describe 生成工单描述：把触发条件、当前值和标签写清楚，

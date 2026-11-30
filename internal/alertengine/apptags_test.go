@@ -71,3 +71,14 @@ func TestAppEnrichSkipsUnknown(t *testing.T) {
 		t.Fatalf("查不到不该写标签: %v", labels)
 	}
 }
+
+func TestTicketFingerprintIncludesRule(t *testing.T) {
+	a := Event{Rule: Rule{ID: "rule-a"}, Fingerprint: "54a5180e6074ca39"}
+	b := Event{Rule: Rule{ID: "rule-b"}, Fingerprint: "54a5180e6074ca39"}
+	if ticketFingerprint(a) == ticketFingerprint(b) {
+		t.Fatalf("不同规则不能共用同一个工单指纹: %s", ticketFingerprint(a))
+	}
+	if !strings.HasPrefix(ticketFingerprint(a), "rule-a/") {
+		t.Fatalf("格式不对: %s", ticketFingerprint(a))
+	}
+}
