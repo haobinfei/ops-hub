@@ -20,33 +20,42 @@ const origin = window.location.origin;
 // ---------- 团队（authd groups，成员多对多） ----------
 const teams = ref([]);
 const teamLoading = ref(false);
-const addMember = reactive({ teamId: '', role: 'member' });
-const memberQuery = ref('');
-const memberCandidates = ref([]);
+// 每个团队一份「加成员」输入状态，避免两个团队块共用同一输入框
+const teamInputs = reactive({});
 let memberSearchTimer = null;
 
+function inputOf(team) {
+  if (!teamInputs[team.id]) {
+    teamInputs[team.id] = { query: '', candidates: [], role: 'member', pickedId: '' };
+  }
+  return teamInputs[team.id];
+}
+
 // 输入防抖搜用户（email/name），不按 uuid 找人
-function onMemberQuery() {
+function onMemberQuery(team) {
+  const inp = inputOf(team);
   clearTimeout(memberSearchTimer);
-  const q = memberQuery.value.trim();
+  const q = inp.query.trim();
   if (!q) {
-    memberCandidates.value = [];
+    inp.candidates = [];
     return;
   }
+  const teamId = team.id;
   memberSearchTimer = setTimeout(async () => {
     try {
       const d = await api.searchUsers(q);
-      memberCandidates.value = d.users || [];
+      if (teamInputs[teamId]) teamInputs[teamId].candidates = d.users || [];
     } catch (e) {
-      memberCandidates.value = [];
+      if (teamInputs[teamId]) teamInputs[teamId].candidates = [];
     }
   }, 250);
 }
 
-function pickMember(u) {
-  addMember.userId = u.id;
-  memberQuery.value = u.email;
-  memberCandidates.value = [];
+function pickMember(team, u) {
+  const inp = inputOf(team);
+  inp.pickedId = u.id;
+  inp.query = u.email;
+  inp.candidates = [];
 }
 
 async function loadTeams() {
@@ -61,16 +70,17 @@ async function loadTeams() {
   }
 }
 
-async function submitAddMember() {
-  if (!addMember.teamId || !addMember.userId) {
+async function submitAddMember(team) {
+  const inp = inputOf(team);
+  if (!inp.pickedId) {
     toast('先在输入框里选一个用户', 'bad');
     return;
   }
   try {
-    await api.addTeamMember(addMember.teamId, addMember.userId, addMember.role);
-    addMember.userId = '';
-    memberQuery.value = '';
-    memberCandidates.value = [];
+    await api.addTeamMember(team.id, inp.pickedId, inp.role);
+    inp.pickedId = '';
+    inp.query = '';
+    inp.candidates = [];
     await loadTeams();
     toast('已添加成员');
   } catch (e) {
@@ -490,27 +500,27 @@ watch(tab, async (t) => {
               <div v-if="!t.members.length" class="tiny" style="padding:6px 0">还没有成员</div>
             </div>
 
-            <!-- 加成员：按 email/name 搜索 -->
+            <!-- 加成员：按 email/name 搜索（每个团队独立输入） -->
             <div style="display:flex;gap:10px;align-items:flex-start">
               <div style="flex:1;position:relative">
-                <input v-model="memberQuery" placeholder="输入姓名或邮箱搜索用户…"
-                       @input="onMemberQuery"
+                <input v-model="inputOf(t).query" placeholder="输入姓名或邮箱搜索用户…"
+                       @input="onMemberQuery(t)"
                        style="width:100%;height:34px;padding:0 12px;font-size:13px;border:1px solid var(--border-2);border-radius:8px" />
-                <div v-if="memberCandidates.length" class="member-dropdown">
-                  <div v-for="u in memberCandidates" :key="u.id" class="member-option"
-                       @click="addMember.teamId = t.id; pickMember(u)">
+                <div v-if="inputOf(t).candidates.length" class="member-dropdown">
+                  <div v-for="u in inputOf(t).candidates" :key="u.id" class="member-option"
+                       @click="pickMember(t, u)">
                     <span class="avatar" style="width:24px;height:24px;font-size:12px">{{ (u.name || u.email).charAt(0) }}</span>
                     <span style="font-weight:500">{{ u.name || u.email }}</span>
                     <span class="mono" style="color:var(--text-3);font-size:12px">{{ u.email }}</span>
                   </div>
                 </div>
               </div>
-              <select v-model="addMember.role" class="sel" style="width:96px;height:34px;font-size:13px">
+              <select v-model="inputOf(t).role" class="sel" style="width:96px;height:34px;font-size:13px">
                 <option value="member">成员</option>
                 <option value="owner">负责人</option>
               </select>
-              <button class="btn" :disabled="!addMember.userId"
-                      @click="submitAddMember()">加成员</button>
+              <button class="btn" :disabled="!inputOf(t).pickedId"
+                      @click="submitAddMember(t)">加成员</button>
             </div>
           </div>
         </div>
