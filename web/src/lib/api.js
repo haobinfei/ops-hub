@@ -30,8 +30,9 @@ export const api = {
 
   listUsers: () => request('/api/v1/users'),
   listTeams: () => request('/api/v1/teams'),
-  addTeamMember: (teamId, userId, role) =>
-    request(`/api/v1/teams/${teamId}/members`, { method: 'POST', body: JSON.stringify({ user_id: userId, role }) }),
+  searchUsers: (q) => request(`/api/v1/users/search?q=${encodeURIComponent(q)}`),
+  addTeamMember: (teamId, ref, role) =>
+    request(`/api/v1/teams/${teamId}/members`, { method: 'POST', body: JSON.stringify({ ref, role }) }),
   removeTeamMember: (teamId, userId) =>
     request(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'DELETE' }),
   createUser: (payload) => request('/api/v1/users', { method: 'POST', body: JSON.stringify(payload) }),

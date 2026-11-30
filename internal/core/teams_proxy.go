@@ -54,6 +54,39 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
+// handleFindUsers 搜用户（email/name），给团队页「加成员」下拉用。
+func (s *Server) handleFindUsers(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can("iam:manage") {
+			writeErr(w, http.StatusForbidden, "缺少能力 iam:manage")
+			return
+		}
+		// /api/v1/users/search 直接对应 authd 同名路径，透传即可
+		target := s.cfg.AuthURL + "/api/v1/users/search"
+		if q := r.URL.RawQuery; q != "" {
+			target += "?" + q
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "转发失败")
+			return
+		}
+		if cookie, _ := r.Cookie("opshub_sid"); cookie != nil {
+			req.AddCookie(cookie)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "认证服务不可用")
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(body)
+	})(w, r)
+}
+
 // handleAddTeamMember 加成员/设角色。
 func (s *Server) handleAddTeamMember(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {

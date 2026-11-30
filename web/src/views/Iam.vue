@@ -20,7 +20,34 @@ const origin = window.location.origin;
 // ---------- 团队（authd groups，成员多对多） ----------
 const teams = ref([]);
 const teamLoading = ref(false);
-const addMember = reactive({ teamId: '', userId: '', role: 'member' });
+const addMember = reactive({ teamId: '', role: 'member' });
+const memberQuery = ref('');
+const memberCandidates = ref([]);
+let memberSearchTimer = null;
+
+// 输入防抖搜用户（email/name），不按 uuid 找人
+function onMemberQuery() {
+  clearTimeout(memberSearchTimer);
+  const q = memberQuery.value.trim();
+  if (!q) {
+    memberCandidates.value = [];
+    return;
+  }
+  memberSearchTimer = setTimeout(async () => {
+    try {
+      const d = await api.searchUsers(q);
+      memberCandidates.value = d.users || [];
+    } catch (e) {
+      memberCandidates.value = [];
+    }
+  }, 250);
+}
+
+function pickMember(u) {
+  addMember.userId = u.id;
+  memberQuery.value = u.email;
+  memberCandidates.value = [];
+}
 
 async function loadTeams() {
   teamLoading.value = true;
@@ -35,10 +62,15 @@ async function loadTeams() {
 }
 
 async function submitAddMember() {
-  if (!addMember.teamId || !addMember.userId.trim()) return;
+  if (!addMember.teamId || !addMember.userId) {
+    toast('先在输入框里选一个用户', 'bad');
+    return;
+  }
   try {
-    await api.addTeamMember(addMember.teamId, addMember.userId.trim(), addMember.role);
+    await api.addTeamMember(addMember.teamId, addMember.userId, addMember.role);
     addMember.userId = '';
+    memberQuery.value = '';
+    memberCandidates.value = [];
     await loadTeams();
     toast('已添加成员');
   } catch (e) {
@@ -458,17 +490,27 @@ watch(tab, async (t) => {
               <div v-if="!t.members.length" class="tiny" style="padding:6px 0">还没有成员</div>
             </div>
 
-            <!-- 加成员 -->
-            <div style="display:flex;gap:10px;align-items:center">
-              <input v-model="addMember.userId" placeholder="输入用户 ID（uuid）"
-                     @keyup.enter="addMember.teamId = t.id; submitAddMember()"
-                     style="flex:1;height:34px;padding:0 12px;font-size:13px;border:1px solid var(--border-2);border-radius:8px" />
+            <!-- 加成员：按 email/name 搜索 -->
+            <div style="display:flex;gap:10px;align-items:flex-start">
+              <div style="flex:1;position:relative">
+                <input v-model="memberQuery" placeholder="输入姓名或邮箱搜索用户…"
+                       @input="onMemberQuery"
+                       style="width:100%;height:34px;padding:0 12px;font-size:13px;border:1px solid var(--border-2);border-radius:8px" />
+                <div v-if="memberCandidates.length" class="member-dropdown">
+                  <div v-for="u in memberCandidates" :key="u.id" class="member-option"
+                       @click="addMember.teamId = t.id; pickMember(u)">
+                    <span class="avatar" style="width:24px;height:24px;font-size:12px">{{ (u.name || u.email).charAt(0) }}</span>
+                    <span style="font-weight:500">{{ u.name || u.email }}</span>
+                    <span class="mono" style="color:var(--text-3);font-size:12px">{{ u.email }}</span>
+                  </div>
+                </div>
+              </div>
               <select v-model="addMember.role" class="sel" style="width:96px;height:34px;font-size:13px">
                 <option value="member">成员</option>
                 <option value="owner">负责人</option>
               </select>
-              <button class="btn" :disabled="!addMember.userId.trim()"
-                      @click="addMember.teamId = t.id; submitAddMember()">加成员</button>
+              <button class="btn" :disabled="!addMember.userId"
+                      @click="submitAddMember()">加成员</button>
             </div>
           </div>
         </div>
@@ -819,3 +861,28 @@ watch(tab, async (t) => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.member-dropdown {
+  position: absolute;
+  top: 38px;
+  left: 0;
+  right: 0;
+  background: var(--bg-1);
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.08);
+  z-index: 10;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.member-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.member-option:hover { background: var(--bg-2); }
+</style>

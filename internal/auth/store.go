@@ -52,6 +52,34 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
 	return u, nil
 }
 
+// FindUsers 按关键词搜用户（email 或 name 部分匹配），给「加成员」下拉用。
+// 不按 uuid 找人 —— 人记不住 uuid，记 email/名字。
+func (s *Store) FindUsers(ctx context.Context, kw string, limit int) ([]*User, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	kw = "%" + kw + "%"
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+userCols+` FROM users
+		WHERE email ILIKE $1 OR name ILIKE $1
+		ORDER BY name
+		LIMIT $2`, kw, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		u.Groups = []string{}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) UserByID(ctx context.Context, id string) (*User, error) {
 	u, err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE id = $1`, id))
 	if err != nil {

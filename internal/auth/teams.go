@@ -109,23 +109,74 @@ func (s *Store) TeamByName(ctx context.Context, name string) (*Team, error) {
 }
 
 // AddMember 加成员（或改角色）。role 是 owner / member。
-func (s *Store) AddMember(ctx context.Context, teamID, userID, role string) error {
+//
+// 定位用户支持三种写法（按优先级）：
+//   精确 uuid → 精确 email → 精确 name（同名会报错，强制用 email 消歧）
+// 人记不住 uuid，所以把 email/name 放进来，uuid 只是兜底。
+func (s *Store) AddMember(ctx context.Context, teamID, userRef, role string) error {
 	if role != "owner" && role != "member" {
 		return errors.New("role 只能是 owner 或 member")
 	}
-	// 确认用户存在
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+	userID, err := s.resolveUserID(ctx, userRef)
+	if err != nil {
 		return err
 	}
-	if !exists {
-		return errUserNotFound
-	}
-	_, err := s.pool.Exec(ctx, `
+	_, err = s.pool.Exec(ctx, `
 		INSERT INTO group_members (user_id, group_id, role) VALUES ($1, $2, $3)
 		ON CONFLICT (user_id, group_id) DO UPDATE SET role = EXCLUDED.role`,
 		userID, teamID, role)
 	return err
+}
+
+// resolveUserID 把一个「用户引用」解析成 user_id。
+func (s *Store) resolveUserID(ctx context.Context, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", errUserNotFound
+	}
+	// 1) 先当 uuid 精确查（uuid 里没有 @，email 里一定有 @，天然区分）
+	if !strings.Contains(ref, "@") {
+		var id string
+		err := s.pool.QueryRow(ctx, `SELECT id::text FROM users WHERE id::text = $1`, ref).Scan(&id)
+		if err == nil {
+			return id, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+	}
+	// 2) 精确 email
+	if strings.Contains(ref, "@") {
+		var id string
+		err := s.pool.QueryRow(ctx, `SELECT id::text FROM users WHERE email = $1`, ref).Scan(&id)
+		if err == nil {
+			return id, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+	}
+	// 3) 精确 name（同名多个人时返回错误，逼人用 email 消歧）
+	rows, err := s.pool.Query(ctx, `SELECT id::text FROM users WHERE name = $1`, ref)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", err
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 1 {
+		return ids[0], nil
+	}
+	if len(ids) > 1 {
+		return "", errors.New("有多个同名用户，请用邮箱精确定位")
+	}
+	return "", errUserNotFound
 }
 
 // RemoveMember 移除成员。
@@ -179,7 +230,10 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 }
 
 type memberReq struct {
-	UserID string `json:"user_id"`
+	UserID string `json:"user_id"` // 兼容旧字段
+	Email  string `json:"email"`
+	Name   string `json:"name"`
+	Ref    string `json:"ref"` // 通用引用：uuid / email / name 都行
 	Role   string `json:"role"`
 }
 
@@ -210,6 +264,25 @@ func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleFindUsers 按 email/name 搜用户，给「加成员」下拉用。
+func (s *Server) handleFindUsers(w http.ResponseWriter, r *http.Request) {
+	kw := strings.TrimSpace(r.URL.Query().Get("q"))
+	if kw == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"users": []userDTO{}})
+		return
+	}
+	users, err := s.store.FindUsers(r.Context(), kw, 20)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "搜用户失败")
+		return
+	}
+	out := make([]userDTO, 0, len(users))
+	for _, u := range users {
+		out = append(out, toDTO(u))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
 
 func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {

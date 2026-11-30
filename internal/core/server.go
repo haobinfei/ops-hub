@@ -100,6 +100,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/effi/delivery", s.handleEffiDelivery)
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/v1/access", s.handleAccess)
+	s.mux.HandleFunc("GET /api/v1/users/search", s.handleFindUsers)
 	s.mux.HandleFunc("GET /api/v1/teams", s.handleListTeams)
 	s.mux.HandleFunc("POST /api/v1/teams/{id}/members", s.handleAddTeamMember)
 	s.mux.HandleFunc("DELETE /api/v1/teams/{id}/members/{user_id}", s.handleRemoveTeamMember)

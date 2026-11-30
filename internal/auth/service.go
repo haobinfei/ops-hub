@@ -84,6 +84,7 @@ func (s *Server) routes() {
 
 	// 团队（groups）与成员：团队的资源作用域在 core，这里管成员/负责人
 	s.mux.HandleFunc("GET /api/v1/groups", s.requireAdmin(s.handleListTeams))
+	s.mux.HandleFunc("GET /api/v1/users/search", s.requireAdmin(s.handleFindUsers))
 	s.mux.HandleFunc("POST /api/v1/groups/{id}/members", s.requireAdmin(s.handleAddMember))
 	s.mux.HandleFunc("DELETE /api/v1/groups/{id}/members/{user_id}", s.requireAdmin(s.handleRemoveMember))
 
