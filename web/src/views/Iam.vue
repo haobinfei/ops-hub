@@ -17,8 +17,7 @@ const tabs = [
 const tab = computed(() => route.params.tab || 'users');
 const origin = window.location.origin;
 
-// ---------- 团队（authd groups，成员多对多） ----------
-const teams = ref([]);
+// ---------- 团队（core ListTeams：成员 + namespace 归属） ----------
 const teamLoading = ref(false);
 // 每个团队一份「加成员」输入状态，避免两个团队块共用同一输入框
 const teamInputs = reactive({});
@@ -58,18 +57,6 @@ function pickMember(team, u) {
   inp.candidates = [];
 }
 
-async function loadTeams() {
-  teamLoading.value = true;
-  try {
-    const d = await api.listTeams();
-    teams.value = d.teams || [];
-  } catch (e) {
-    toast(e.message || '加载团队失败', 'bad');
-  } finally {
-    teamLoading.value = false;
-  }
-}
-
 async function submitAddMember(team) {
   const inp = inputOf(team);
   if (!inp.pickedId) {
@@ -81,7 +68,7 @@ async function submitAddMember(team) {
     inp.pickedId = '';
     inp.query = '';
     inp.candidates = [];
-    await loadTeams();
+    await loadAccess();
     toast('已添加成员');
   } catch (e) {
     toast(e.message || '添加失败', 'bad');
@@ -91,7 +78,7 @@ async function submitAddMember(team) {
 async function setRole(team, member, role) {
   try {
     await api.addTeamMember(team.id, member.user_id, role);
-    await loadTeams();
+    await loadAccess();
     toast(role === 'owner' ? '已设为负责人' : '已改为成员');
   } catch (e) {
     toast(e.message || '操作失败', 'bad');
@@ -102,7 +89,7 @@ async function removeMember(team, member) {
   if (!confirm(`把 ${member.name || member.email} 移出「${team.name}」？`)) return;
   try {
     await api.removeTeamMember(team.id, member.user_id);
-    await loadTeams();
+    await loadAccess();
     toast('已移除');
   } catch (e) {
     toast(e.message || '移除失败', 'bad');
@@ -168,7 +155,6 @@ async function resetPassword(u) {
 const access = ref({ roles: {}, groups: [], bindings: [] });
 const accessLoading = ref(false);
 const roleId = ref('');
-const newGroup = ref(null); // null=关闭
 const newBinding = ref(null);
 const nsDraft = reactive({});
 
@@ -227,34 +213,22 @@ async function removeBinding(b) {
   }
 }
 
-async function createGroup() {
-  const g = newGroup.value;
-  try {
-    await api.createGroup({ id: g.id, name: g.name, description: g.description });
-    newGroup.value = null;
-    await loadAccess();
-    toast('业务组已创建');
-  } catch (e) {
-    toast(e.message || '创建失败', 'bad');
-  }
-}
-
-async function attachNs(group) {
-  const ns = (nsDraft[group.id] || '').trim();
+async function attachNs(team) {
+  const ns = (nsDraft[team.name] || '').trim();
   if (!ns) return;
   try {
-    await api.attachNamespace(group.id, ns);
-    nsDraft[group.id] = '';
+    await api.attachNamespace(team.name, ns);
+    nsDraft[team.name] = '';
     await loadAccess();
-    toast(`已把 ${ns} 挂到 ${group.id}`);
+    toast(`已把 ${ns} 挂到团队 ${team.name}`);
   } catch (e) {
     toast(e.message || '挂载失败', 'bad');
   }
 }
 
-async function detachNs(group, ns) {
+async function detachNs(team, ns) {
   try {
-    await api.detachNamespace(group.id, ns);
+    await api.detachNamespace(team.name, ns);
     await loadAccess();
   } catch (e) {
     toast(e.message || '解除失败', 'bad');
@@ -270,9 +244,9 @@ const ACTION_META = {
   'rbac.revoke': { label: '撤销', cls: 'bad' },
   'approval.approve': { label: '审批通过', cls: 'ok' },
   'approval.reject': { label: '审批驳回', cls: 'bad' },
-  'busigroup.create': { label: '新建业务组', cls: 'run' },
-  'busigroup.attach_ns': { label: '挂载命名空间', cls: 'run' },
-  'busigroup.detach_ns': { label: '解除命名空间', cls: 'idle' },
+  'team.create': { label: '新建团队', cls: 'run' },
+  'team.attach_ns': { label: '挂载命名空间', cls: 'run' },
+  'team.detach_ns': { label: '解除命名空间', cls: 'idle' },
 };
 
 function actionLabel(a) {
@@ -368,13 +342,13 @@ function openBinding() {
     subjectId: users.value[0]?.id || '',
     role: roleNames.value[0] || 'sre',
     scopeType: 'global',
-    scopeId: groupOptions.value[0]?.id || '',
+    scopeId: groupOptions.value[0]?.name || '',
   };
 }
 
 onMounted(async () => {
   if (tab.value === 'users' || tab.value === 'roles') await loadUsers();
-  if (tab.value === 'teams') await loadTeams();
+  if (tab.value === 'teams') await loadAccess();
   if (tab.value === 'roles') await loadAccess();
   if (tab.value === 'clients') await loadClients();
   if (tab.value === 'log') await loadAudit();
@@ -392,7 +366,7 @@ watch(tab, async (t) => {
 
 <template>
   <div class="page">
-    <PageHead title="用户与权限" sub="身份来自 authd，能力由 core 按「角色 + 业务组」判定">
+    <PageHead title="用户与权限" sub="身份来自 authd，能力由 core 按「角色 + 团队」判定">
       <span class="dtag">角色定义在 roles.yaml</span>
     </PageHead>
 
@@ -472,9 +446,9 @@ watch(tab, async (t) => {
             <h2>团队</h2>
             <span class="tiny">成员多对多：一个人可属多个团队，负责人是成员的一种角色</span>
           </div>
-          <div v-if="!teams.length && !teamLoading" class="empty">还没有团队。业务组创建时会自动建同名团队。</div>
+          <div v-if="!access.groups.length && !teamLoading" class="empty">还没有团队。</div>
 
-          <div v-for="t in teams" :key="t.id" style="border-bottom:1px solid var(--border-2);padding:16px 0">
+          <div v-for="t in access.groups" :key="t.name" style="border-bottom:1px solid var(--border-2);padding:16px 0">
             <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
               <span style="font-size:15px;font-weight:600">{{ t.name }}</span>
               <span class="pill idle">{{ t.source }}</span>
@@ -522,11 +496,27 @@ watch(tab, async (t) => {
               <button class="btn" :disabled="!inputOf(t).pickedId"
                       @click="submitAddMember(t)">加成员</button>
             </div>
+
+            <!-- 资源作用域（namespace 归属） -->
+            <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border-2)">
+              <div class="tiny" style="margin-bottom:6px">资源作用域（命名空间）</div>
+              <div v-if="t.namespaces.length" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                <span v-for="ns in t.namespaces" :key="ns" class="capchip"
+                      style="cursor:pointer" :title="'点击解除'" @click="detachNs(t, ns)">{{ ns }} ×</span>
+              </div>
+              <div v-else class="tiny" style="color:var(--text-3)">尚未挂载命名空间</div>
+              <div style="display:flex;gap:6px;margin-top:6px">
+                <input v-model="nsDraft[t.name]" placeholder="namespace，如 serving"
+                       @keyup.enter="attachNs(t)"
+                       style="flex:1;height:32px;padding:0 10px;font-size:13px;border:1px solid var(--border-2);border-radius:8px" />
+                <button class="btn ghost sm" @click="attachNs(t)">挂载</button>
+              </div>
+            </div>
           </div>
         </div>
         <p class="tiny" style="margin-top:10px">
-          团队来自 authd 的 <span class="mono">groups</span> 表。成员关系多对多（<span class="mono">group_members</span>），
-          负责人只是 role=owner 的成员。团队对应的资源作用域（命名空间）在「角色与权限」里配。
+          团队是唯一身份：成员（<span class="mono">group_members</span>，负责人是 role=owner 的成员）
+          与资源作用域（namespace 归属）都在这里管理。
         </p>
       </template>
 
@@ -574,43 +564,6 @@ watch(tab, async (t) => {
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-
-        <!-- 业务组 -->
-        <div class="card" style="margin-bottom:12px">
-          <div class="sec">
-            <h2>业务组</h2>
-            <button class="btn sm" @click="newGroup = { id: '', name: '', description: '' }">
-              新建业务组
-            </button>
-          </div>
-          <table>
-            <thead><tr><th>业务组</th><th>团队</th><th>命名空间</th><th>挂载</th></tr></thead>
-            <tbody>
-              <tr v-for="g in access.groups" :key="g.id">
-                <td>
-                  <div class="cell-main">{{ g.name }}</div>
-                  <div class="cell-sub mono">{{ g.id }}</div>
-                </td>
-                <td class="dim mono" style="font-size:11px">{{ g.team_id ? '已关联' : '—' }}</td>
-                <td>
-                  <span v-for="ns in g.namespaces" :key="ns" class="capchip" style="margin:0 4px 4px 0;cursor:pointer"
-                        :title="'点击解除'" @click="detachNs(g, ns)">{{ ns }} ×</span>
-                  <span v-if="!g.namespaces.length" class="tiny">尚未挂载</span>
-                </td>
-                <td>
-                  <div style="display:flex;gap:6px">
-                    <input v-model="nsDraft[g.id]" class="sel" style="width:130px" placeholder="namespace"
-                           @keyup.enter="attachNs(g)" />
-                    <button class="btn ghost sm" @click="attachNs(g)">挂上</button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div class="capnote" style="padding:10px 16px">
-            一个 namespace 只能属于一个业务组。这张映射在 CMDB 落地前是资源归属的唯一来源，刻意做成一张能整体替换的表。
           </div>
         </div>
 
@@ -762,24 +715,6 @@ watch(tab, async (t) => {
       </div>
     </div>
 
-    <!-- 新建业务组 -->
-    <div v-if="newGroup" class="modal-bg" @click.self="newGroup = null">
-      <div class="modal">
-        <h3>新建业务组</h3>
-        <div class="mb">
-          <div class="fld"><label>id</label><input v-model="newGroup.id" placeholder="pg-ha（小写字母、数字、- 和 _）" /></div>
-          <div class="fld"><label>显示名</label><input v-model="newGroup.name" placeholder="PG 高可用集群" /></div>
-          <p class="tiny">团队与负责人由团队管理维护（成员多对多，负责人是成员的一种角色）。</p>
-          <div class="fld"><label>说明</label><input v-model="newGroup.description" placeholder="可选" /></div>
-          <p class="tiny">id 会出现在 scope 里（日志、绑定、Token），建完不建议改。</p>
-        </div>
-        <div class="mf">
-          <button class="btn ghost sm" @click="newGroup = null">取消</button>
-          <button class="btn sm" @click="createGroup">创建</button>
-        </div>
-      </div>
-    </div>
-
     <!-- 注册客户端 -->
     <div v-if="newClient" class="modal-bg" @click.self="newClient = null">
       <div class="modal">
@@ -852,16 +787,16 @@ watch(tab, async (t) => {
             <label>范围</label>
             <select v-model="newBinding.scopeType">
               <option value="global">全局</option>
-              <option value="busi_group">业务组</option>
+              <option value="busi_group">团队</option>
             </select>
           </div>
           <div v-if="newBinding.scopeType === 'busi_group'" class="fld">
-            <label>业务组</label>
+            <label>团队</label>
             <select v-model="newBinding.scopeId">
-              <option v-for="g in groupOptions" :key="g.id" :value="g.id">{{ g.name }}（{{ g.id }}）</option>
+              <option v-for="g in groupOptions" :key="g.name" :value="g.name">{{ g.name }}</option>
             </select>
           </div>
-          <p class="tiny">全局 = 所有资源；业务组 = 只在这个组覆盖的 namespace 上生效。</p>
+          <p class="tiny">全局 = 所有资源；团队 = 只在这个团队覆盖的 namespace 上生效。</p>
         </div>
         <div class="mf">
           <button class="btn ghost sm" @click="newBinding = null">取消</button>

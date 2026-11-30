@@ -27,9 +27,9 @@ func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IAMManage)
 			return
 		}
-		groups, err := s.groups.ListGroups(r.Context())
+		groups, err := s.groups.ListTeams(r.Context())
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "查询业务组失败")
+			writeErr(w, http.StatusInternalServerError, "查询团队失败")
 			return
 		}
 		bindings, err := s.groups.ListBindings(r.Context())
@@ -45,40 +45,36 @@ func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
-type groupReq struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
+type teamReq struct {
+	Name        string `json:"name"` // 团队名，也是归属值（serving/platform）
 	Description string `json:"description"`
 }
 
-func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		if !id.Can(authz.IAMManage) {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IAMManage)
 			return
 		}
-		var req groupReq
+		var req teamReq
 		if err := readJSON(r, &req); err != nil {
 			writeErr(w, http.StatusBadRequest, "请求格式错误")
 			return
 		}
-		req.ID = strings.TrimSpace(req.ID)
-		if req.ID == "" || !validID(req.ID) {
-			writeErr(w, http.StatusBadRequest, "业务组 id 只能用字母数字和 - _")
+		req.Name = strings.TrimSpace(req.Name)
+		if req.Name == "" || !validID(req.Name) {
+			writeErr(w, http.StatusBadRequest, "团队名只能用字母数字和 - _")
 			return
 		}
-		if req.Name == "" {
-			req.Name = req.ID
-		}
-		if err := s.groups.CreateGroup(r.Context(), authz.BusiGroup{
-			ID: req.ID, Name: req.Name, Description: req.Description,
+		if err := s.groups.CreateTeam(r.Context(), authz.Team{
+			Name: req.Name, Description: req.Description,
 		}); err != nil {
 			writeErr(w, http.StatusInternalServerError, "创建失败")
 			return
 		}
-		_ = s.audit.Record(r.Context(), id.Email, id.ID, "busigroup.create", "busigroup", req.ID,
+		_ = s.audit.Record(r.Context(), id.Email, id.ID, "team.create", "team", req.Name,
 			map[string]any{"description": req.Description})
-		writeJSON(w, http.StatusCreated, map[string]string{"id": req.ID})
+		writeJSON(w, http.StatusCreated, map[string]string{"name": req.Name})
 	})(w, r)
 }
 

@@ -109,7 +109,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/teams/{id}/members", s.handleAddTeamMember)
 	s.mux.HandleFunc("DELETE /api/v1/teams/{id}/members/{user_id}", s.handleRemoveTeamMember)
 
-	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateGroup)
+	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateTeam)
 	s.mux.HandleFunc("POST /api/v1/busi-groups/{id}/namespaces", s.handleAttachNamespace)
 	s.mux.HandleFunc("DELETE /api/v1/busi-groups/{id}/namespaces/{ns}", s.handleDetachNamespace)
 	s.mux.HandleFunc("POST /api/v1/role-bindings", s.handleAddBinding)
@@ -126,7 +126,7 @@ type Identity struct {
 	Name  string `json:"name"`
 	Role  string `json:"role"`
 	Caps  []string `json:"caps"`   // 全局能力（Resolve 的结果）
-	Scopes []authz.Scope `json:"scopes"` // 按业务组细分的能力
+	Scopes []authz.Scope `json:"scopes"` // 按团队细分的能力
 }
 
 func (i *Identity) Can(cap string) bool {
@@ -264,7 +264,7 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		// 按「能力 + 资源归属」过滤：有 job:read 但只限某个业务组的人，
+		// 按「能力 + 资源归属」过滤：有 job:read 但只限某个团队的人，
 		// 不该看到别的组的单子。
 		out := make([]*approval.Approval, 0, len(all))
 		for _, a := range all {

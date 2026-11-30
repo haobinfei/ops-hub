@@ -15,7 +15,7 @@ type AlertEvent struct {
 	Fingerprint string
 	RuleName    string // 人读的名字
 	RuleID      string // 规则标识
-	BusiGroup   string // 业务组名，必须已存在
+	BusiGroup   string // 团队名，必须已存在
 	Status      string // firing | resolved
 	Severity    string
 	Title       string

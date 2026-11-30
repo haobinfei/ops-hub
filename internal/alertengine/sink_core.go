@@ -39,7 +39,7 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 	s.Apps.Enrich(ctx, ev.Labels)
 
 	if ev.Rule.BusiGroup == "" {
-		return fmt.Errorf("规则 %s 没写 busi_group", ev.Rule.ID)
+		return fmt.Errorf("规则 %s 没写 busi_group（团队名）", ev.Rule.ID)
 	}
 
 	// 级别优先取规则自己的 severity，再用回调覆盖（如果有）。

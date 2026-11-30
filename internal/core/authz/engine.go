@@ -125,21 +125,21 @@ func (e *Engine) Can(ctx context.Context, s Subject, cap, namespace string) (boo
 	if namespace == "" {
 		return matchScope(global, scopes, "", cap), nil
 	}
-	groupID, err := e.Store.GroupOfNamespace(ctx, namespace)
+	teamName, err := e.Store.TeamOfNamespace(ctx, namespace)
 	if err != nil {
 		return false, err
 	}
-	return matchScope(global, scopes, groupID, cap), nil
+	return matchScope(global, scopes, teamName, cap), nil
 }
 
 // CanGroup 判定「能不能对某个业务组做这件事」。
 // 工单这类资源自带归属组，不需要再经过 namespace 反查。
-func (e *Engine) CanGroup(ctx context.Context, s Subject, cap, groupID string) (bool, error) {
+func (e *Engine) CanGroup(ctx context.Context, s Subject, cap, teamName string) (bool, error) {
 	global, scopes, err := e.Resolve(ctx, s)
 	if err != nil {
 		return false, err
 	}
-	return matchScope(global, scopes, groupID, cap), nil
+	return matchScope(global, scopes, teamName, cap), nil
 }
 
 // matchScope 是纯函数，方便单测：全局能力直接放行，否则看资源所属业务组。

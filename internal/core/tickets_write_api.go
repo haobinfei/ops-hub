@@ -9,7 +9,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 )
 
-// canWrite 判定「能不能在这个业务组上写工单」。
+// canWrite 判定「能不能在这个团队上写工单」。
 func (s *Server) canWrite(r *http.Request, id *Identity, groupID string) bool {
 	ok, err := s.authz.CanGroup(r.Context(), id.subject(), authz.TicketWrite, groupID)
 	if err != nil {
@@ -38,13 +38,13 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.BusiGroupID == "" {
-			writeErr(w, http.StatusBadRequest, "必须选业务组")
+			writeErr(w, http.StatusBadRequest, "必须选团队")
 			return
 		}
-		// 业务组必须存在，否则外键直接报 500，这里给个明确的话
-		groups, err := s.groups.ListGroups(r.Context())
+		// 团队必须存在，否则报错，这里给个明确的话
+		groups, err := s.groups.ListTeams(r.Context())
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "查询业务组失败")
+			writeErr(w, http.StatusInternalServerError, "查询团队失败")
 			return
 		}
 		found := false
@@ -55,11 +55,11 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !found {
-			writeErr(w, http.StatusBadRequest, "业务组不存在: "+req.BusiGroupID)
+			writeErr(w, http.StatusBadRequest, "团队不存在: "+req.BusiGroupID)
 			return
 		}
 		if !s.canWrite(r, id, req.BusiGroupID) {
-			writeErr(w, http.StatusForbidden, "缺少该业务组的 ticket:write")
+			writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write")
 			return
 		}
 
@@ -91,7 +91,7 @@ func (s *Server) withWritableTicket(w http.ResponseWriter, r *http.Request, id *
 		return
 	}
 	if !s.canWrite(r, id, t.BusiGroupID) {
-		writeErr(w, http.StatusForbidden, "缺少该业务组的 ticket:write")
+		writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write")
 		return
 	}
 	updated, err := fn(t)
@@ -215,7 +215,7 @@ func (s *Server) handleCommentTicket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !s.canWrite(r, id, t.BusiGroupID) {
-			writeErr(w, http.StatusForbidden, "缺少该业务组的 ticket:write")
+			writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write")
 			return
 		}
 		if err := s.tickets.Comment(r.Context(), t.ID, id.Email, id.Name, req.Body); err != nil {

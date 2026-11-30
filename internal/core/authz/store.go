@@ -19,12 +19,23 @@ type Binding struct {
 	GrantedAt   string `json:"granted_at"`
 }
 
-type BusiGroup struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	TeamID      string   `json:"team_id"` // 关联 teams（groups 表），uuid 字符串
-	Description string   `json:"description"`
-	Namespaces  []string `json:"namespaces"`
+// Team 团队。业务组概念已消掉：团队（groups 表）是唯一身份，
+// 它既管成员（group_members）又管资源作用域（core_busi_group_ns.team_name）。
+type Team struct {
+	ID          string      `json:"id"`   // groups.id 的 uuid 字符串
+	Name        string      `json:"name"` // groups.name，如 serving/platform
+	Description string      `json:"description"`
+	Source      string      `json:"source"` // manual / feishu / ldap
+	Namespaces  []string    `json:"namespaces"`
+	Members     []TeamMember `json:"members"`
+}
+
+// TeamMember 团队成员（负责人是 role=owner 的成员）。
+type TeamMember struct {
+	UserID string `json:"user_id"`
+	Email  string `json:"email"`
+	Name   string `json:"name"`
+	Role   string `json:"role"`
 }
 
 type Store struct{ pool *pgxpool.Pool }
@@ -120,74 +131,101 @@ func (s *Store) DeleteBinding(ctx context.Context, id string) error {
 
 // ---------- 业务组 ----------
 
-func (s *Store) ListGroups(ctx context.Context) ([]*BusiGroup, error) {
+func (s *Store) ListTeams(ctx context.Context) ([]*Team, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT g.id, g.name, g.team_id::text, g.description,
+		SELECT g.id::text, g.name, g.description, coalesce(g.source,'manual'),
 		       coalesce(array_agg(n.namespace) FILTER (WHERE n.namespace IS NOT NULL), '{}')
-		FROM core_busi_groups g
-		LEFT JOIN core_busi_group_ns n ON n.busi_group_id = g.id
-		GROUP BY g.id, g.name, g.team_id, g.description
-		ORDER BY g.id`)
+		FROM groups g
+		LEFT JOIN core_busi_group_ns n ON n.team_name = g.name
+		GROUP BY g.id, g.name, g.description, g.source
+		ORDER BY g.name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []*BusiGroup
+	var out []*Team
 	for rows.Next() {
-		var g BusiGroup
-		if err := rows.Scan(&g.ID, &g.Name, &g.TeamID, &g.Description, &g.Namespaces); err != nil {
+		var g Team
+		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Source, &g.Namespaces); err != nil {
 			return nil, err
 		}
+		g.Members = []TeamMember{}
 		out = append(out, &g)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, t := range out {
+		if err := s.teamMembers(ctx, t); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
-// CreateGroup 建业务组，并为其建一个同名团队（groups 表）作为真相源。
-//
-// 业务组 = 团队的资源作用域。团队（groups）是成员/负责人/接飞书的锚点，
-// 业务组（core_busi_groups）只回答「哪些 namespace 归这个团队管」。
-func (s *Store) CreateGroup(ctx context.Context, g BusiGroup) error {
-	tx, err := s.pool.Begin(ctx)
+func (s *Store) teamMembers(ctx context.Context, t *Team) error {
+	rows, err := s.pool.Query(ctx, `
+		SELECT m.user_id::text, u.email, u.name, m.role
+		FROM group_members m
+		JOIN users u ON u.id = m.user_id
+		WHERE m.group_id = $1
+		ORDER BY (m.role = 'owner') DESC, u.name`, t.ID)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// 团队名 = 业务组 id（serving / platform / data），简洁一致
-	var teamID string
-	err = tx.QueryRow(ctx, `
-		INSERT INTO groups (name, description) VALUES ($1, $2)
-		ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description
-		RETURNING id::text`, g.ID, g.Description).Scan(&teamID)
-	if err != nil {
-		return err
+	defer rows.Close()
+	for rows.Next() {
+		var m TeamMember
+		if err := rows.Scan(&m.UserID, &m.Email, &m.Name, &m.Role); err != nil {
+			return err
+		}
+		t.Members = append(t.Members, m)
 	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO core_busi_groups (id, name, team_id, description) VALUES ($1,$2,$3,$4)
-		ON CONFLICT (id) DO UPDATE SET name = $2, team_id = $3, description = $4`,
-		g.ID, g.Name, teamID, g.Description)
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return rows.Err()
 }
 
-// TeamIDOf 查一个业务组对应的团队 id。
-func (s *Store) TeamIDOf(ctx context.Context, groupID string) (string, error) {
-	var id string
-	err := s.pool.QueryRow(ctx, `SELECT team_id::text FROM core_busi_groups WHERE id = $1`, groupID).Scan(&id)
-	return id, err
-}
-
-// AttachNamespace 把一个 namespace 挂到业务组上。
-// namespace 是主键，所以重复挂到别的组会失败 —— 一个 ns 只能属于一个组。
-func (s *Store) AttachNamespace(ctx context.Context, groupID, namespace string) error {
+// CreateTeam 建团队。团队是唯一身份，直接写 groups 表。
+// name 就是团队的标识（serving/platform），也是工单/告警/权限里的归属值。
+func (s *Store) CreateTeam(ctx context.Context, t Team) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO core_busi_group_ns (namespace, busi_group_id) VALUES ($1,$2)
-		ON CONFLICT (namespace) DO UPDATE SET busi_group_id = $2`, namespace, groupID)
+		INSERT INTO groups (name, description) VALUES ($1, $2)
+		ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description`,
+		t.Name, t.Description)
+	return err
+}
+
+// TeamByName 查团队（含 namespace 列表）。
+func (s *Store) TeamByName(ctx context.Context, name string) (*Team, error) {
+	var t Team
+	err := s.pool.QueryRow(ctx, `
+		SELECT g.id::text, g.name, g.description, coalesce(g.source,'manual')
+		FROM groups g WHERE g.name = $1`, name).
+		Scan(&t.ID, &t.Name, &t.Description, &t.Source)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT namespace FROM core_busi_group_ns WHERE team_name = $1`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ns string
+		if err := rows.Scan(&ns); err != nil {
+			return nil, err
+		}
+		t.Namespaces = append(t.Namespaces, ns)
+	}
+	return &t, rows.Err()
+}
+
+// AttachNamespace 把一个 namespace 挂到团队上。
+// namespace 是主键，一个 ns 只能属于一个团队。
+func (s *Store) AttachNamespace(ctx context.Context, teamName, namespace string) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO core_busi_group_ns (namespace, team_name) VALUES ($1,$2)
+		ON CONFLICT (namespace) DO UPDATE SET team_name = $2`, namespace, teamName)
 	return err
 }
 
@@ -196,10 +234,10 @@ func (s *Store) DetachNamespace(ctx context.Context, namespace string) error {
 	return err
 }
 
-// GroupOfNamespace 查一个 namespace 属于哪个业务组；没有归属返回空串。
-func (s *Store) GroupOfNamespace(ctx context.Context, namespace string) (string, error) {
+// TeamOfNamespace 查一个 namespace 属于哪个团队；没有归属返回空串。
+func (s *Store) TeamOfNamespace(ctx context.Context, namespace string) (string, error) {
 	var g string
-	err := s.pool.QueryRow(ctx, `SELECT busi_group_id FROM core_busi_group_ns WHERE namespace = $1`, namespace).Scan(&g)
+	err := s.pool.QueryRow(ctx, `SELECT team_name FROM core_busi_group_ns WHERE namespace = $1`, namespace).Scan(&g)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

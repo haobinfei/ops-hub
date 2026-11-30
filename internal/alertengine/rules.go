@@ -150,7 +150,7 @@ func LoadRules(dir string) ([]Rule, error) {
 			}
 			group := strings.TrimSpace(f.BusiGroup)
 			if group == "" {
-				return nil, fmt.Errorf("%s：缺 busi_group（告警要归到哪个业务组建单）", name)
+				return nil, fmt.Errorf("%s：缺 busi_group（告警要归到哪个团队建单）", name)
 			}
 			out = append(out, Rule{
 				ID: id, Name: r.Name, Expr: r.Expr, For: forDur, Recover: recoverDur,

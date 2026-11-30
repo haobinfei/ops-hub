@@ -15,7 +15,7 @@ import (
 // 三个刻意的处理：
 // 1. id 沿用原 UUID —— 外部链接、深链、告警关联都不会断
 // 2. 人存 email + 名字，不存 portal 的 app_user.id（那是另一套用户 id 空间）
-// 3. 业务组：portal 的 busi_group_id 是一段裸字符串，这里按需建成 core_busi_groups
+// 3. 团队：portal 的 busi_group_id 是一段裸字符串，这里按需建成 groups（团队）
 //    的记录，保证外键成立；可以用 --map 把名字改成我们习惯的（serving / platform）
 
 // importOptions 是迁移的入参，便于 dry-run 与测试。
@@ -141,12 +141,12 @@ func importTickets(ctx context.Context, dst *pgxpool.Pool, opt importOptions) er
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	for gid, name := range groups {
+	for gid := range groups {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO core_busi_groups (id, name, owner, description)
-			VALUES ($1,$2,'','从 portal 迁入')
-			ON CONFLICT (id) DO NOTHING`, gid, name); err != nil {
-			return fmt.Errorf("建业务组 %s: %w", gid, err)
+			INSERT INTO groups (name, description)
+			VALUES ($1, '从 portal 迁入')
+			ON CONFLICT (name) DO NOTHING`, gid); err != nil {
+			return fmt.Errorf("建团队 %s: %w", gid, err)
 		}
 	}
 

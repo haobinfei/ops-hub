@@ -13,7 +13,7 @@ import (
 // visibleGroups 是这个人能看的业务组列表（按指定能力过滤）。
 // 有全局能力就是全部组；否则只算在这个组上被授予该能力的那几个。
 func (s *Server) visibleGroups(r *http.Request, id *Identity, cap string) ([]string, error) {
-	groups, err := s.groups.ListGroups(r.Context())
+	groups, err := s.groups.ListTeams(r.Context())
 	if err != nil {
 		return nil, err
 	}
