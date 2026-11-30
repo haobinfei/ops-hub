@@ -135,16 +135,17 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 
 	// 业务组与初始绑定是**幂等 upsert**，不受"审批表是否为空"影响。
 	// 这一点很关键：装完如果没人有绑定，谁都进不了权限页，也就无法自救。
-	// 1) 业务组 + namespace 归属（CMDB 落地前，这里是唯一的资源归属来源）
-	// 团队负责人不再写死在 seed 里 —— 团队（groups）是真相源，
-	// 负责人通过 group_members(role='owner') 挂，等有真人账号再设。
+	// 1) 业务组 + namespace 归属。
+	// 团队只有两类：业务（serving）与基础设施（platform）。
+	// 数据库/中间件（postgres/redis）归 platform —— 它们不该归业务管，
+	// 有专职 DBA 时再拆 data 团队。运维平台自身不在这里（独立于 IT 平台之外）。
+	// 团队负责人不写死在 seed 里，等有真人账号再挂 group_members(role='owner')。
 	groups := []authz.BusiGroup{
-		{ID: "platform", Name: "平台", Description: "ArgoCD/监控/日志/中枢自身",
-			Namespaces: []string{"argocd", "ops-hub", "monitoring", "logging", "tracing", "istio-ingress", "cert-manager"}},
+		{ID: "platform", Name: "基础设施", Description: "K8s/节点/数据库/中间件",
+			Namespaces: []string{"argocd", "ops-hub", "monitoring", "logging", "tracing",
+				"istio-ingress", "cert-manager", "postgres", "redis"}},
 		{ID: "serving", Name: "在线服务", Description: "serving 主/绿两侧",
 			Namespaces: []string{"serving", "serving-next"}},
-		{ID: "data", Name: "数据与中间件", Description: "PG / Redis",
-			Namespaces: []string{"postgres", "redis"}},
 	}
 	for _, g := range groups {
 		if err := as.CreateGroup(ctx, g); err != nil {
