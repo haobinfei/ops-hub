@@ -188,7 +188,7 @@ watch(
     <div class="card">
       <table>
         <thead>
-          <tr><th style="width:150px">编号</th><th>标题</th><th style="width:80px">级别</th><th style="width:100px">状态</th><th style="width:140px">业务组</th><th style="width:110px">创建人</th><th style="width:140px">创建时间</th></tr>
+          <tr><th style="width:140px">编号</th><th>标题</th><th style="width:70px">级别</th><th style="width:92px">状态</th><th style="width:120px">应用</th><th style="width:110px">业务组</th><th style="width:100px">创建人</th><th style="width:130px">创建时间</th></tr>
         </thead>
         <tbody>
           <tr v-for="t in tickets" :key="t.id" style="cursor:pointer" @click="open(t.id)">
@@ -196,12 +196,17 @@ watch(
             <td><div class="cell-main">{{ t.title }}</div></td>
             <td><span class="pill" :class="SEVERITY_CLS[t.severity] || 'idle'">{{ t.severity }}</span></td>
             <td><span class="pill" :class="statusOf(t.status).cls">{{ statusOf(t.status).label }}</span></td>
+            <td>
+              <span v-if="t.app_id" class="mono" style="font-size:11.5px">{{ t.app_id }}</span>
+              <span v-else class="tiny">—</span>
+              <div v-if="t.app_service" class="cell-sub">{{ t.app_service }}</div>
+            </td>
             <td class="dim mono" style="font-size:11.5px">{{ t.busi_group_id }}</td>
             <td class="dim">{{ t.creator_name || t.creator_email || '—' }}</td>
             <td class="dim mono" style="font-size:11px">{{ fmt(t.created_at) }}</td>
           </tr>
           <tr v-if="!tickets.length && !loading">
-            <td colspan="7"><div class="empty">没有工单。要么还没迁移数据，要么你能看的业务组里确实没有。</div></td>
+            <td colspan="8"><div class="empty">没有工单。要么还没迁移数据，要么你能看的业务组里确实没有。</div></td>
           </tr>
         </tbody>
       </table>
@@ -223,7 +228,10 @@ watch(
             <span class="tiny mono">{{ detail.code }}</span>
           </div>
           <h2>{{ detail.title }}</h2>
-          <p>{{ detail.busi_group_id }} · {{ detail.creator_name || detail.creator_email }} 创建于 {{ fmt(detail.created_at) }}</p>
+          <p>
+            <span v-if="detail.app_id">{{ detail.app_id }}<template v-if="detail.app_tier">（{{ detail.app_tier }}）</template> · </span>
+            {{ detail.busi_group_id }} · {{ detail.creator_name || detail.creator_email }} 创建于 {{ fmt(detail.created_at) }}
+          </p>
         </header>
         <div class="dbody">
           <div class="dsec">
