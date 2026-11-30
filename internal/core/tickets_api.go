@@ -63,6 +63,19 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
+		// 关联告警计数：列表上显示「1/3 在响」，否则要逐张点开才知道还剩几条
+		ids := make([]string, 0, len(list))
+		for _, t := range list {
+			ids = append(ids, t.ID)
+		}
+		if counts, err := s.tickets.AlertCounts(r.Context(), ids); err == nil {
+			for _, t := range list {
+				if c, ok := counts[t.ID]; ok {
+					t.AlertTotal, t.AlertFiring = c[0], c[1]
+				}
+			}
+		}
+
 		writeJSON(w, http.StatusOK, map[string]any{
 			"tickets": list,
 			"groups":  allowed,
@@ -93,7 +106,11 @@ func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "无权查看该工单")
 			return
 		}
-		writeJSON(w, http.StatusOK, t)
+		alerts, _ := s.tickets.Alerts(r.Context(), t.ID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ticket": t,
+			"alerts": alerts,
+		})
 	})(w, r)
 }
 

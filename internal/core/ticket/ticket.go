@@ -33,6 +33,9 @@ type Ticket struct {
 	RootCause     string     `json:"root_cause"`
 	AssignedAt    *time.Time `json:"assigned_at,omitempty"`
 	ReopenCount   int        `json:"reopen_count"`
+	// 关联告警统计，列表页显示「1/3 在响」。不落库，列表时批量算。
+	AlertTotal  int `json:"alert_total"`
+	AlertFiring int `json:"alert_firing"`
 	Resolution    string     `json:"resolution"`
 	Review        string     `json:"review"`
 	CreatedAt     time.Time  `json:"created_at"`

@@ -118,6 +118,9 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		if err := addEvent(ctx, tx, newID, "create", "", "告警系统", "", "", "open"); err != nil {
 			return "", false, err
 		}
+		if err := linkAlert(ctx, tx, newID, ev, appID, appService); err != nil {
+			return "", false, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return "", false, err
 		}
@@ -145,10 +148,29 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 			return "", false, err
 		}
 	}
+	if err := linkAlert(ctx, tx, id, ev, appID, appService); err != nil {
+		return "", false, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return "", false, err
 	}
 	return id, false, nil
+}
+
+// linkAlert 把告警挂到工单上（关联告警表）。
+//
+// 同一张单、同一条告警重复触发只更新状态和触发值 —— 这张表是「当前这单
+// 牵扯到哪些告警」的快照，不是事件流水（流水在 core_alert_events）。
+func linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev AlertEvent, appID, appService string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO core_ticket_alerts (ticket_id, fingerprint, rule_id, rule_name, app_id, app_service, status, value)
+		VALUES ($1,$2,$3,$4,$5,$6,'firing',$7)
+		ON CONFLICT (ticket_id, fingerprint) DO UPDATE
+		SET status = 'firing', value = EXCLUDED.value, last_seen = now(),
+		    rule_name = EXCLUDED.rule_name`,
+		ticketID, ev.Fingerprint, ev.RuleID, ev.RuleName, appID, appService, ev.Value)
+	return err
 }
 
 // onResolved 只在工单上留一条评论，不改状态。
@@ -163,9 +185,16 @@ func (s *Store) onResolved(ctx context.Context, ev AlertEvent) error {
 	if err != nil {
 		return err
 	}
+	// 不管有没有提示，关联告警的状态都要更新：它已经恢复了
+	if _, err := tx.Exec(ctx, `
+		UPDATE core_ticket_alerts SET status = 'resolved', last_seen = now()
+		WHERE fingerprint = $1`, ev.Fingerprint); err != nil {
+		return err
+	}
+
 	if id == "" || status == "resolved" {
 		// 没有单，或人已经标了解决 —— 都不需要再提示
-		return nil
+		return tx.Commit(ctx)
 	}
 	body := fmt.Sprintf("告警已恢复（规则 %s，触发值 %.2f）。状态未自动变更，请确认是否真的解决。", ev.RuleName, ev.Value)
 	if err := addEvent(ctx, tx, id, "comment", "", "告警系统", body, status, status); err != nil {

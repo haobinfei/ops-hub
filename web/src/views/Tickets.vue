@@ -16,6 +16,7 @@ const loading = ref(false);
 const statusFilter = ref('');
 const me = computed(() => store.me);
 const detail = ref(null);
+const linkedAlerts = ref([]);
 const events = ref([]);
 const creating = ref(null);
 const action = ref('');      // '' | 'resolve' | 'close'
@@ -63,7 +64,9 @@ async function loadMore() {
 
 async function open(id) {
   try {
-    detail.value = await api.getTicket(id);
+    const d = await api.getTicket(id);
+    detail.value = d.ticket || d;
+    linkedAlerts.value = d.alerts || [];
     events.value = (await api.ticketEvents(id)).events || [];
     action.value = '';
     actionText.value = '';
@@ -217,7 +220,7 @@ watch(
     <div class="card">
       <table>
         <thead>
-          <tr><th style="width:140px">编号</th><th>标题</th><th style="width:70px">级别</th><th style="width:92px">状态</th><th style="width:120px">应用</th><th style="width:110px">业务组</th><th style="width:100px">创建人</th><th style="width:130px">创建时间</th></tr>
+          <tr><th style="width:140px">编号</th><th>标题</th><th style="width:70px">级别</th><th style="width:92px">状态</th><th style="width:120px">应用</th><th style="width:74px">告警</th><th style="width:110px">业务组</th><th style="width:100px">创建人</th><th style="width:130px">创建时间</th></tr>
         </thead>
         <tbody>
           <tr v-for="t in tickets" :key="t.id" style="cursor:pointer" @click="open(t.id)">
@@ -230,12 +233,18 @@ watch(
               <span v-else class="tiny">—</span>
               <div v-if="t.app_service" class="cell-sub">{{ t.app_service }}</div>
             </td>
+            <td>
+              <span v-if="t.alert_total" class="pill" :class="t.alert_firing ? 'bad' : 'idle'">
+                {{ t.alert_firing }}/{{ t.alert_total }}
+              </span>
+              <span v-else class="tiny">—</span>
+            </td>
             <td class="dim mono" style="font-size:11.5px">{{ t.busi_group_id }}</td>
             <td class="dim">{{ t.creator_name || t.creator_email || '—' }}</td>
             <td class="dim mono" style="font-size:11px">{{ fmt(t.created_at) }}</td>
           </tr>
           <tr v-if="!tickets.length && !loading">
-            <td colspan="8"><div class="empty">没有工单。要么还没迁移数据，要么你能看的业务组里确实没有。</div></td>
+            <td colspan="9"><div class="empty">没有工单。要么还没迁移数据，要么你能看的业务组里确实没有。</div></td>
           </tr>
         </tbody>
       </table>
@@ -277,6 +286,20 @@ watch(
             </div>
             <div v-if="detail.reopen_count" class="tiny" style="margin-top:4px">重开过 {{ detail.reopen_count }} 次</div>
           </div>
+          <div class="dsec" v-if="linkedAlerts.length">
+            <h3>关联告警<span class="tiny">{{ linkedAlerts.filter(a => a.status === 'firing').length }}/{{ linkedAlerts.length }} 在响</span></h3>
+            <div v-for="a in linkedAlerts" :key="a.fingerprint" style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px dashed #F1EFEA">
+              <span class="pill" :class="a.status === 'firing' ? 'bad' : 'ok'" style="flex:0 0 auto">
+                {{ a.status === 'firing' ? '在响' : '已恢复' }}
+              </span>
+              <div style="min-width:0;flex:1">
+                <div style="font-size:12.5px">{{ a.rule_name || a.rule_id }}</div>
+                <div class="tiny" v-if="a.app_service">{{ a.app_service }} · {{ fmt(a.last_seen) }}</div>
+              </div>
+              <span class="mono tiny">{{ a.value.toFixed(2) }}</span>
+            </div>
+          </div>
+
           <div class="dsec">
             <h3>活动流<span class="tiny">{{ events.length }} 条</span></h3>
             <div v-for="(e, i) in events" :key="i" style="display:flex;gap:9px;padding:7px 0;border-bottom:1px dashed #F1EFEA">
