@@ -30,6 +30,17 @@ export const api = {
 
   listUsers: () => request('/api/v1/users'),
   listTeams: () => request('/api/v1/teams'),
+  faultTree: () => request('/api/v1/fault-tree'),
+  upsertFaultClass: (id, payload) =>
+    request(`/api/v1/fault-tree/classes/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  upsertFaultEdge: (payload) =>
+    request('/api/v1/fault-tree/edges', { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteFaultEdge: (from, to) =>
+    request(`/api/v1/fault-tree/edges/${from}/${to}`, { method: 'DELETE' }),
+  upsertFaultRule: (payload) =>
+    request('/api/v1/fault-tree/rules', { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteFaultRule: (pattern) =>
+    request(`/api/v1/fault-tree/rules/${encodeURIComponent(pattern)}`, { method: 'DELETE' }),
   searchUsers: (q) => request(`/api/v1/users/search?q=${encodeURIComponent(q)}`),
   addTeamMember: (teamId, ref, role) =>
     request(`/api/v1/teams/${teamId}/members`, { method: 'POST', body: JSON.stringify({ ref, role }) }),

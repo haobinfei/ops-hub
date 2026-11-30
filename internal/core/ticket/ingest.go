@@ -26,6 +26,14 @@ type AlertEvent struct {
 	At          time.Time
 }
 
+// classify 用故障树给规则名分类。没有注入分类器时返回空串。
+func (s *Store) classify(ctx context.Context, ruleName string) string {
+	if s.faultTree == nil {
+		return ""
+	}
+	return s.faultTree.Classify(ctx, ruleName)
+}
+
 // appOf 从样本标签里取 catalog 身份。
 //
 // 标签名有两套写法：KSM 导出后是 label_platform_io_app_id，
@@ -118,7 +126,7 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		if err := addEvent(ctx, tx, newID, "create", "", "告警系统", "", "", "open"); err != nil {
 			return "", false, err
 		}
-		if err := linkAlert(ctx, tx, newID, ev, appID, appService); err != nil {
+		if err := s.linkAlert(ctx, tx, newID, ev, appID, appService, s.classify(ctx, ev.RuleName)); err != nil {
 			return "", false, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -148,7 +156,7 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 			return "", false, err
 		}
 	}
-	if err := linkAlert(ctx, tx, id, ev, appID, appService); err != nil {
+	if err := s.linkAlert(ctx, tx, id, ev, appID, appService, s.classify(ctx, ev.RuleName)); err != nil {
 		return "", false, err
 	}
 
@@ -162,15 +170,37 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 //
 // 同一张单、同一条告警重复触发只更新状态和触发值 —— 这张表是「当前这单
 // 牵扯到哪些告警」的快照，不是事件流水（流水在 core_alert_events）。
-func linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev AlertEvent, appID, appService string) error {
+func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev AlertEvent, appID, appService, faultClass string) error {
+	role := "root"
+	// 归因：app 层告警如果同团队有 infra 层告警在响，降为证据
+	if s.faultTree != nil && !s.faultTree.IsRoot(ctx, faultClass) {
+		if hasInfraFiring(ctx, tx, ev.BusiGroup) {
+			role = "evidence"
+		}
+	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO core_ticket_alerts (ticket_id, fingerprint, rule_id, rule_name, app_id, app_service, status, value)
-		VALUES ($1,$2,$3,$4,$5,$6,'firing',$7)
+		INSERT INTO core_ticket_alerts (ticket_id, fingerprint, rule_id, rule_name, app_id, app_service, status, value, fault_class, role)
+		VALUES ($1,$2,$3,$4,$5,$6,'firing',$7,$8,$9)
 		ON CONFLICT (ticket_id, fingerprint) DO UPDATE
 		SET status = 'firing', value = EXCLUDED.value, last_seen = now(),
-		    rule_name = EXCLUDED.rule_name`,
-		ticketID, ev.Fingerprint, ev.RuleID, ev.RuleName, appID, appService, ev.Value)
+		    rule_name = EXCLUDED.rule_name, fault_class = EXCLUDED.fault_class, role = EXCLUDED.role`,
+		ticketID, ev.Fingerprint, ev.RuleID, ev.RuleName, appID, appService, ev.Value, faultClass, role)
 	return err
+}
+
+// hasInfraFiring 同一团队 30 分钟内有 infra 层告警在响（排除自己）。
+// 有 → app 层的告警是连锁症状，降为 evidence。
+func hasInfraFiring(ctx context.Context, tx pgx.Tx, busiGroup string) bool {
+	var n int
+	err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM core_ticket_alerts a
+		JOIN fault_classes fc ON fc.id = a.fault_class
+		WHERE a.status = 'firing'
+		  AND fc.layer = 'infra'
+		  AND a.last_seen > now() - interval '30 minutes'
+		  AND a.ticket_id IN (SELECT id FROM core_tickets WHERE busi_group_id = $1)`,
+		busiGroup).Scan(&n)
+	return err == nil && n > 0
 }
 
 // onResolved 只在工单上留一条评论，不改状态。

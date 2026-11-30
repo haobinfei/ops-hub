@@ -24,6 +24,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/approval"
 	"github.com/haobinfei/ops-hub/internal/core/audit"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 )
 
@@ -44,6 +45,7 @@ type Server struct {
 	audit     *audit.Recorder
 	authz     *authz.Engine
 	groups    *authz.Store
+	faultTree *faulttree.Resolver
 	mux       *http.ServeMux
 	db        *pgxpool.Pool
 	cache     *identityCache
@@ -55,16 +57,18 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	ft := faulttree.NewResolver(pool)
 	s := &Server{
 		cfg:       cfg,
 		approvals: approval.NewStore(pool),
-		tickets:   ticket.NewStore(pool),
+		tickets:   ticket.NewStore(pool).WithFaultTree(ft),
 		vm:        newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
 		gl:        newGitlabClient(os.Getenv("GITLAB_URL"), os.Getenv("GITLAB_TOKEN")),
 		effiProject: envOr("EFFI_PROJECT_ID", "9"),
 		audit:     audit.New(pool),
 		authz:     engine,
 		groups:    as,
+		faultTree: ft,
 		mux:       http.NewServeMux(),
 		db:        pool,
 		cache:     newIdentityCache(30 * time.Second),
@@ -108,6 +112,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/teams", s.handleListTeams)
 	s.mux.HandleFunc("POST /api/v1/teams/{id}/members", s.handleAddTeamMember)
 	s.mux.HandleFunc("DELETE /api/v1/teams/{id}/members/{user_id}", s.handleRemoveTeamMember)
+
+	// 故障树（分类 + 因果边）。读要登录，写要 iam:manage。
+	s.mux.HandleFunc("GET /api/v1/fault-tree", s.handleFaultTree)
+	s.mux.HandleFunc("PUT /api/v1/fault-tree/classes/{id}", s.requireIAMManage(s.faultTree.HandleUpsertClass))
+	s.mux.HandleFunc("PUT /api/v1/fault-tree/edges", s.requireIAMManage(s.faultTree.HandleUpsertEdge))
+	s.mux.HandleFunc("DELETE /api/v1/fault-tree/edges/{from}/{to}", s.requireIAMManage(s.faultTree.HandleDeleteEdge))
+	s.mux.HandleFunc("PUT /api/v1/fault-tree/rules", s.requireIAMManage(s.faultTree.HandleUpsertRule))
+	s.mux.HandleFunc("DELETE /api/v1/fault-tree/rules/{pattern}", s.requireIAMManage(s.faultTree.HandleDeleteRule))
 
 	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateTeam)
 	s.mux.HandleFunc("POST /api/v1/busi-groups/{id}/namespaces", s.handleAttachNamespace)

@@ -32,6 +32,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/haobinfei/ops-hub/internal/alertengine"
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
 )
@@ -90,7 +91,7 @@ func main() {
 		sink = &alertengine.LogSink{DryRun: true}
 		log.Print("DRY_RUN=1：只打日志，不建单")
 	} else {
-		cs := alertengine.NewCoreSink(ticket.NewStore(pool))
+		cs := alertengine.NewCoreSink(ticket.NewStore(pool).WithFaultTree(faulttree.NewResolver(pool)))
 		// catalog 身份富化：数据来自 KSM 导出的 platform.io/* 标签
 		cs.Apps = alertengine.NewAppEnricher(alertengine.NewVMClient(vmURL), os.Getenv("ALERT_CLUSTER"))
 		sink = cs

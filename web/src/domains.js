@@ -35,6 +35,10 @@ export const DOMAINS = [
     key: 'iam', name: '用户与权限', path: '/iam', pattern: '/iam/:tab?', icon: 'shield', group: 'admin', kind: 'shell',
     cap: 'iam:manage', pages: [], view: () => import('./views/Iam.vue'),
   },
+  {
+    key: 'fault-tree', name: '故障树', path: '/fault-tree', pattern: '/fault-tree', icon: 'git-branch', group: 'admin', kind: 'shell',
+    cap: 'iam:manage', pages: [], view: () => import('./views/FaultTree.vue'),
+  },
 ];
 
 export const GROUPS = [

@@ -6,6 +6,7 @@ package ticket
 
 import (
 	"context"
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"errors"
 	"fmt"
 	"time"
@@ -47,9 +48,19 @@ type Ticket struct {
 
 var ErrNotFound = errors.New("工单不存在")
 
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool *pgxpool.Pool
+	// faultTree 分类器（可选）。nil 时不做分类，fault_class/role 留默认。
+	faultTree *faulttree.Resolver
+}
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// WithFaultTree 注入故障树分类器，让告警建单时自动填 fault_class 和 role。
+func (s *Store) WithFaultTree(r *faulttree.Resolver) *Store {
+	s.faultTree = r
+	return s
+}
 
 const cols = `id::text, code, title, description, status, severity, source, busi_group_id, app_id, app_service, app_tier,
               creator_email, creator_name, assignee_email, assignee_name,

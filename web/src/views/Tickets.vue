@@ -296,6 +296,8 @@ watch(
                 <div style="font-size:12.5px">{{ a.rule_name || a.rule_id }}</div>
                 <div class="tiny" v-if="a.app_service">{{ a.app_service }} · {{ fmt(a.last_seen) }}</div>
               </div>
+              <span v-if="a.role === 'evidence'" class="pill idle" style="flex:0 0 auto" title="连锁症状：由根因触发，不是根因本身">症状</span>
+              <span v-else-if="a.role === 'root'" class="pill bad" style="flex:0 0 auto" title="根因">根因</span>
               <span class="mono tiny">{{ a.value.toFixed(2) }}</span>
             </div>
           </div>
