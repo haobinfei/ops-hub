@@ -3,8 +3,11 @@ package ticket
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // AlertEvent 是 alertengine 投过来的一次评估结果。
@@ -43,17 +46,18 @@ func appOf(labels map[string]string) (appID, service, owner, tier string) {
 
 // Ingest 把告警落成工单。
 //
-// 并单规则：同一个 fingerprint 只保持一张未关闭的工单。
-// 用唯一索引（status <> 'closed'）保证并发下也只有一个 insert 成功，
-// 不需要 portal 那种业务组级别的 advisory lock。
+// **状态由人决定，告警只记事实**：
+//   - 触发：没有未关闭的单就建；已解决的单（resolved）自动重开为 open 并记一笔 reopen；
+//     正在处理的单只更新触发值与标签，不刷事件（否则每 30 秒一条）。
+//   - 恢复：只在工单上加一条评论「告警已恢复，待确认」，**不改状态**。
+//     告警恢复不等于问题解决 —— 指标回落可能只是流量走了，根因还在。
 //
-// 返回 (工单 id, 是否新建, error)。
+// 并单靠唯一索引（status <> 'closed' + fingerprint）保证并发下只有一张。
 func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error) {
 	labels, err := json.Marshal(ev.Labels)
 	if err != nil {
 		return "", false, err
 	}
-
 	appID, appService, appOwner, appTier := appOf(ev.Labels)
 
 	// 事件流先记，失败不阻断建单 —— 事件是证据，工单是动作
@@ -65,40 +69,106 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		appID, appService, appOwner, appTier)
 
 	if ev.Status == "resolved" {
-		tag, err := s.pool.Exec(ctx, `
-			UPDATE core_tickets
-			SET status = 'resolved', resolved_at = now(), updated_at = now()
-			WHERE alert_fingerprint = $1 AND status <> 'closed'`, ev.Fingerprint)
-		if err != nil {
-			return "", false, err
-		}
-		if tag.RowsAffected() == 0 {
-			return "", false, nil // 没有对应的未关闭工单，正常：可能已人工关掉
-		}
-		return "", false, nil
+		return "", false, s.onResolved(ctx, ev)
+	}
+	return s.onFiring(ctx, ev, labels, appID, appService, appTier)
+}
+
+// openTicketOf 取该 fingerprint 下唯一一张未关闭的工单（加行锁）。
+func openTicketOf(ctx context.Context, tx pgx.Tx, fingerprint string) (id, status string, err error) {
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, status FROM core_tickets
+		WHERE alert_fingerprint = $1 AND status <> 'closed'
+		FOR UPDATE`, fingerprint).Scan(&id, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	return id, status, err
+}
+
+func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
+	appID, appService, appTier string) (string, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	id, status, err := openTicketOf(ctx, tx, ev.Fingerprint)
+	if err != nil {
+		return "", false, err
 	}
 
-	// firing：先试插入，冲突说明已有未关闭的同源工单 → 更新它
-	var id string
-	var inserted bool
-	err = s.pool.QueryRow(ctx, `
-		INSERT INTO core_tickets (id, code, title, description, status, severity, source,
-			busi_group_id, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name,
-			app_id, app_service, app_tier)
-		VALUES (gen_random_uuid(),
-		        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-		        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		ON CONFLICT (alert_fingerprint) WHERE alert_fingerprint IS NOT NULL AND status <> 'closed'
-		DO UPDATE SET
-			updated_at = now(),
-			alert_value = EXCLUDED.alert_value,
-			alert_labels = EXCLUDED.alert_labels
-		RETURNING id::text, (xmax = 0) AS inserted`,
-		ev.Title, ev.Description, ev.Severity, ev.BusiGroup, "告警系统",
-		ev.Fingerprint, labels, ev.Value, ev.RuleName, appID, appService, appTier).Scan(&id, &inserted)
-	if err != nil {
-		return "", false, fmt.Errorf("并单失败: %w", err)
+	if id == "" {
+		var newID string
+		err = tx.QueryRow(ctx, `
+			INSERT INTO core_tickets (id, code, title, description, status, severity, source,
+				busi_group_id, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name,
+				app_id, app_service, app_tier)
+			VALUES (gen_random_uuid(),
+			        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
+			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			RETURNING id::text`,
+			ev.Title, ev.Description, ev.Severity, ev.BusiGroup, "告警系统",
+			ev.Fingerprint, labels, ev.Value, ev.RuleName, appID, appService, appTier).Scan(&newID)
+		if err != nil {
+			return "", false, fmt.Errorf("建单失败: %w", err)
+		}
+		if err := addEvent(ctx, tx, newID, "create", "", "告警系统", "", "", "open"); err != nil {
+			return "", false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return "", false, err
+		}
+		return newID, true, nil
 	}
-	// xmax = 0 表示这行是本次 INSERT 产生的；非 0 说明命中了冲突分支走了 UPDATE
-	return id, inserted, nil
+
+	if status == "resolved" {
+		// 人工已解决的单又被触发 → 重开，但记一笔，让人知道是「复发」
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_tickets
+			SET status = 'open', resolved_at = NULL, updated_at = now(),
+			    alert_value = $2, alert_labels = $3
+			WHERE id = $1`, id, ev.Value, labels); err != nil {
+			return "", false, err
+		}
+		if err := addEvent(ctx, tx, id, "reopen", "", "告警系统",
+			"同一告警再次触发，自动重开（原处理过程保留在下方）", "resolved", "open"); err != nil {
+			return "", false, err
+		}
+	} else {
+		// 还在处理中：只更新证据，不刷事件
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_tickets SET updated_at = now(), alert_value = $2, alert_labels = $3
+			WHERE id = $1`, id, ev.Value, labels); err != nil {
+			return "", false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", false, err
+	}
+	return id, false, nil
+}
+
+// onResolved 只在工单上留一条评论，不改状态。
+func (s *Store) onResolved(ctx context.Context, ev AlertEvent) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	id, status, err := openTicketOf(ctx, tx, ev.Fingerprint)
+	if err != nil {
+		return err
+	}
+	if id == "" || status == "resolved" {
+		// 没有单，或人已经标了解决 —— 都不需要再提示
+		return nil
+	}
+	body := fmt.Sprintf("告警已恢复（规则 %s，触发值 %.2f）。状态未自动变更，请确认是否真的解决。", ev.RuleName, ev.Value)
+	if err := addEvent(ctx, tx, id, "comment", "", "告警系统", body, status, status); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
