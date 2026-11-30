@@ -37,6 +37,9 @@ type Server struct {
 	approvals *approval.Store
 	tickets   *ticket.Store
 	vm        *vmClient
+	gl        *gitlabClient
+	effiProject string
+	dCache    deliveryCache
 	audit     *audit.Recorder
 	authz     *authz.Engine
 	groups    *authz.Store
@@ -56,6 +59,8 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		approvals: approval.NewStore(pool),
 		tickets:   ticket.NewStore(pool),
 		vm:        newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
+		gl:        newGitlabClient(os.Getenv("GITLAB_URL"), os.Getenv("GITLAB_TOKEN")),
+		effiProject: envOr("EFFI_PROJECT_ID", "9"),
 		audit:     audit.New(pool),
 		authz:     engine,
 		groups:    as,
@@ -87,6 +92,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/events", s.handleTicketEvents)
 	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
 	s.mux.HandleFunc("GET /api/v1/effi/apps", s.handleEffiApps)
+	s.mux.HandleFunc("GET /api/v1/effi/delivery", s.handleEffiDelivery)
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/v1/access", s.handleAccess)
 	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateGroup)
@@ -390,3 +396,11 @@ func readJSON(r *http.Request, v any) error {
 
 // pool 给同包内需要直接查询的 handler 用（告警这类还没有独立领域包的）。
 func (s *Server) pool() *pgxpool.Pool { return s.db }
+
+// envOr 取环境变量，空则用默认值。
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}

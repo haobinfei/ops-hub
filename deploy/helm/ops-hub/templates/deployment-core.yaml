@@ -41,6 +41,17 @@ spec:
             # 效能页要查指标（app 维度的内存/CPU/重启）
             - name: VICTORIAMETRICS_URL
               value: {{ .Values.opsHub.core.vmURL | default "http://vmselect.victoriametrics.svc:8481/select/0/prometheus" | quote }}
+            # 交付指标来自 GitLab CI。token 只读（read_api），在 gitops 的 Secret 里
+            - name: GITLAB_URL
+              value: {{ .Values.opsHub.core.gitlabURL | default "https://gitlab.ss-vip.cn" | quote }}
+            - name: EFFI_PROJECT_ID
+              value: {{ .Values.opsHub.core.effiProjectID | default "9" | quote }}
+            - name: GITLAB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: GITLAB_TOKEN
+                  optional: true
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 2
