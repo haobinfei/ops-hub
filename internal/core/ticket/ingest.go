@@ -13,7 +13,8 @@ import (
 // AlertEvent 是 alertengine 投过来的一次评估结果。
 type AlertEvent struct {
 	Fingerprint string
-	RuleName    string
+	RuleName    string // 人读的名字
+	RuleID      string // 规则标识
 	BusiGroup   string // 业务组名，必须已存在
 	Status      string // firing | resolved
 	Severity    string
@@ -62,10 +63,10 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 
 	// 事件流先记，失败不阻断建单 —— 事件是证据，工单是动作
 	_, _ = s.pool.Exec(ctx, `
-		INSERT INTO core_alert_events (fingerprint, rule_name, busi_group_id, status, value, target, labels, at,
+		INSERT INTO core_alert_events (fingerprint, rule_name, rule_id, busi_group_id, status, value, target, labels, at,
 			app_id, app_service, app_owner, app_tier)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-		ev.Fingerprint, ev.RuleName, ev.BusiGroup, ev.Status, ev.Value, ev.Target, labels, ev.At,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		ev.Fingerprint, ev.RuleName, ev.RuleID, ev.BusiGroup, ev.Status, ev.Value, ev.Target, labels, ev.At,
 		appID, appService, appOwner, appTier)
 
 	if ev.Status == "resolved" {
@@ -103,14 +104,14 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		var newID string
 		err = tx.QueryRow(ctx, `
 			INSERT INTO core_tickets (id, code, title, description, status, severity, source,
-				busi_group_id, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name,
+				busi_group_id, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
 				app_id, app_service, app_tier)
 			VALUES (gen_random_uuid(),
 			        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			RETURNING id::text`,
 			ev.Title, ev.Description, ev.Severity, ev.BusiGroup, "告警系统",
-			ev.Fingerprint, labels, ev.Value, ev.RuleName, appID, appService, appTier).Scan(&newID)
+			ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier).Scan(&newID)
 		if err != nil {
 			return "", false, fmt.Errorf("建单失败: %w", err)
 		}

@@ -57,9 +57,16 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		title = fmt.Sprintf("%s · %s", title, ev.Target)
 	}
 
+	// rule_name 给人看，rule_id 给机器用 —— 之前只存了 ID，
+	// 页面上全是 5f6a95f59e15 这种，值班人看不出是哪条规则。
+	name := strings.TrimSpace(ev.Rule.Name)
+	if name == "" {
+		name = ev.Rule.ID
+	}
 	id, created, err := s.Tickets.Ingest(ctx, ticket.AlertEvent{
 		Fingerprint: ticketFingerprint(ev),
-		RuleName:    ev.Rule.ID,
+		RuleName:    name,
+		RuleID:      ev.Rule.ID,
 		BusiGroup:   ev.Rule.BusiGroup,
 		Status:      status,
 		Severity:    sev,

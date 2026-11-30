@@ -40,6 +40,7 @@ type Server struct {
 	gl        *gitlabClient
 	effiProject string
 	dCache    deliveryCache
+	rCache    rulesCache
 	audit     *audit.Recorder
 	authz     *authz.Engine
 	groups    *authz.Store
@@ -91,6 +92,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/comments", s.handleCommentTicket)
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/events", s.handleTicketEvents)
 	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
+	s.mux.HandleFunc("GET /api/v1/alerts/rules", s.handleAlertRules)
 	s.mux.HandleFunc("GET /api/v1/effi/apps", s.handleEffiApps)
 	s.mux.HandleFunc("GET /api/v1/effi/delivery", s.handleEffiDelivery)
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)

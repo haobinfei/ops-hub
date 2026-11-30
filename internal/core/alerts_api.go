@@ -13,6 +13,7 @@ import (
 type AlertView struct {
 	Fingerprint  string            `json:"fingerprint"`
 	RuleName     string            `json:"rule_name"`
+	RuleID       string            `json:"rule_id"`
 	BusiGroupID  string            `json:"busi_group_id"`
 	Value        float64           `json:"value"`
 	Target       string            `json:"target"`
@@ -31,6 +32,7 @@ type AlertView struct {
 type AlertEventView struct {
 	Fingerprint string `json:"fingerprint"`
 	RuleName    string `json:"rule_name"`
+	RuleID      string `json:"rule_id"`
 	BusiGroupID string `json:"busi_group_id"`
 	Status      string `json:"status"`
 	Value       float64 `json:"value"`
@@ -89,12 +91,12 @@ func (s *Server) listActiveAlerts(r *http.Request, allowed []string) ([]AlertVie
 	}
 	rows, err := s.pool().Query(r.Context(), `
 		SELECT fingerprint, rule_name, busi_group_id, value, target, labels, at,
-		       app_id, app_service, app_owner, app_tier
+		       app_id, app_service, app_owner, app_tier, rule_id
 		FROM (
 			SELECT DISTINCT ON (fingerprint)
 			       fingerprint, rule_name, busi_group_id, status, value, coalesce(target,'') AS target,
 			       labels, to_char(at, 'YYYY-MM-DD HH24:MI:SS') AS at,
-			       app_id, app_service, app_owner, app_tier
+			       app_id, app_service, app_owner, app_tier, rule_id
 			FROM core_alert_events
 			WHERE busi_group_id = ANY($1)
 			ORDER BY fingerprint, at DESC
@@ -110,7 +112,7 @@ func (s *Server) listActiveAlerts(r *http.Request, allowed []string) ([]AlertVie
 	for rows.Next() {
 		var a AlertView
 		if err := rows.Scan(&a.Fingerprint, &a.RuleName, &a.BusiGroupID, &a.Value, &a.Target, &a.Labels, &a.FiringSince,
-			&a.AppID, &a.AppService, &a.AppOwner, &a.AppTier); err != nil {
+			&a.AppID, &a.AppService, &a.AppOwner, &a.AppTier, &a.RuleID); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -133,7 +135,7 @@ func (s *Server) listRecentEvents(r *http.Request, allowed []string) ([]AlertEve
 		return []AlertEventView{}, nil
 	}
 	rows, err := s.pool().Query(r.Context(), `
-		SELECT fingerprint, rule_name, busi_group_id, status, value, coalesce(target,''),
+		SELECT fingerprint, rule_name, rule_id, busi_group_id, status, value, coalesce(target,''),
 		       to_char(at, 'YYYY-MM-DD HH24:MI:SS'), app_id, app_service
 		FROM core_alert_events
 		WHERE busi_group_id = ANY($1)
@@ -146,7 +148,7 @@ func (s *Server) listRecentEvents(r *http.Request, allowed []string) ([]AlertEve
 	out := make([]AlertEventView, 0, 16)
 	for rows.Next() {
 		var e AlertEventView
-		if err := rows.Scan(&e.Fingerprint, &e.RuleName, &e.BusiGroupID, &e.Status, &e.Value, &e.Target, &e.At,
+		if err := rows.Scan(&e.Fingerprint, &e.RuleName, &e.RuleID, &e.BusiGroupID, &e.Status, &e.Value, &e.Target, &e.At,
 			&e.AppID, &e.AppService); err != nil {
 			return nil, err
 		}

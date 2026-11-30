@@ -59,6 +59,7 @@ export const api = {
     request(`/api/v1/tickets/${id}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
 
   listAlerts: () => request('/api/v1/alerts'),
+  alertRules: () => request('/api/v1/alerts/rules'),
   effiApps: () => request('/api/v1/effi/apps'),
   effiDelivery: (days = 7) => request(`/api/v1/effi/delivery?days=${days}`),
 

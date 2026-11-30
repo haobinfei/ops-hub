@@ -41,6 +41,9 @@ spec:
             # 效能页要查指标（app 维度的内存/CPU/重启）
             - name: VICTORIAMETRICS_URL
               value: {{ .Values.opsHub.core.vmURL | default "http://vmselect.victoriametrics.svc:8481/select/0/prometheus" | quote }}
+            # 告警规则列表：和 alertd 挂同一份 ConfigMap（只读解析，不走 alertd）
+            - name: ALERT_RULES_DIR
+              value: /etc/alerts
             # 交付指标来自 GitLab CI。token 只读（read_api），在 gitops 的 Secret 里
             - name: GITLAB_URL
               value: {{ .Values.opsHub.core.gitlabURL | default "https://gitlab.ss-vip.cn" | quote }}
@@ -63,8 +66,15 @@ spec:
           lifecycle:
             preStop:
               exec: { command: ["sleep", "3"] }
+          volumeMounts:
+            - { name: alert-rules, mountPath: /etc/alerts, readOnly: true }
           resources: {{- toYaml .Values.opsHub.core.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
+      volumes:
+        - name: alert-rules
+          configMap:
+            name: {{ .Values.opsHub.alertd.rulesConfigMap }}
+            optional: true
