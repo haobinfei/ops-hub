@@ -42,11 +42,19 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		return fmt.Errorf("规则 %s 没写 busi_group", ev.Rule.ID)
 	}
 
-	sev := "S3"
+	// 级别优先取规则自己的 severity，再用回调覆盖（如果有）。
+	//
+	// 之前只靠回调，而 alertd 忘了接 —— 所有工单都落成默认的 S3，
+	// 值班按级别排序时完全失真（规则写的是 S2）。
+	// 现在直接从规则读，回调只是可选的覆盖点，忘记接也不会错。
+	sev := strings.TrimSpace(ev.Rule.Severity)
 	if s.SeverityOf != nil {
-		if v := s.SeverityOf(ev.Rule); v != "" {
+		if v := strings.TrimSpace(s.SeverityOf(ev.Rule)); v != "" {
 			sev = v
 		}
+	}
+	if sev == "" {
+		sev = "S3" // 规则没写级别才用默认值
 	}
 
 	// 标题只放「规则名 · 对象」。
