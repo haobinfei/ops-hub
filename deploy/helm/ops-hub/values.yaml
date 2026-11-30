@@ -7,10 +7,10 @@
 
 opsHub:
   # 镜像 tag 由 CI 推送后回写（当前手动钉 sha）
-  alertdImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd:sha-2e1702e
-  authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-2e1702e
-  coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-2e1702e
-  webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-2e1702e
+  alertdImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd:sha-37a97aa
+  authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-37a97aa
+  coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-37a97aa
+  webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-37a97aa
 
   domain: hub.ss-vip.cn
   # OIDC issuer 必须是浏览器能访问的地址，token 里的 iss 用它
