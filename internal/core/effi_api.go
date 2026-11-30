@@ -28,7 +28,10 @@ type AppEffi struct {
 	CPUCores float64 `json:"cpu_cores"`
 	MemBytes float64 `json:"mem_bytes"`
 	Restarts float64 `json:"restarts_5m"`
-	// MemShare / CPUShare 是这个应用在全部应用里的占比，前端画条形图用
+	// MemShare / CPUShare 是相对**集群总量**的占比。
+	//
+	// 之前是相对「所有纳管应用之和」——只有一个应用时永远是 100%，
+	// 而集群实际用了 22 GB，看起来就像统计错了。
 	MemShare float64 `json:"mem_share"`
 	CPUShare float64 `json:"cpu_share"`
 	// Namespaces 是这个应用在各命名空间的分布 —— 蓝绿时一个应用会同时在
@@ -58,9 +61,21 @@ func (s *Server) handleEffiApps(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
+		// 集群总量 = 纳管 + 未纳管，页面上用来表达「应用占集群多少」
+		var cMem, cCPU float64
+		for _, a := range apps {
+			cMem += a.MemBytes
+			cCPU += a.CPUCores
+		}
+		for _, u := range unmanaged {
+			cMem += u.MemBytes
+			cCPU += u.CPUCores
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"apps":      apps,
-			"unmanaged": unmanaged,
+			"apps":         apps,
+			"unmanaged":    unmanaged,
+			"cluster_mem":  cMem,
+			"cluster_cpu":  cCPU,
 		})
 	})(w, r)
 }
@@ -82,7 +97,7 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	var totalMem float64
+	var totalMem float64 // 纳管应用的合计（仅用于日志/内部）
 	for _, x := range mem {
 		app := x.Metric["label_platform_io_app_id"]
 		if app == "" {
@@ -147,7 +162,7 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 
 	// 未纳管：集群里跑了、但没打 platform.io/app-id 的工作负载。
 	// 不显示出来会让人以为「整个集群只用了 0.4G」，实际 datastore 一个命名空间就十几 G。
-	unmanaged, uerr := s.collectUnmanaged(ctx, byID)
+	unmanaged, clusterMem, clusterCPU, uerr := s.collectUnmanaged(ctx, byID)
 	if uerr != nil {
 		log.Printf("统计未纳管命名空间失败（不影响应用数据）: %v", uerr)
 	}
@@ -165,11 +180,12 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 
 	out := make([]AppEffi, 0, len(byID))
 	for _, a := range byID {
-		if totalMem > 0 {
-			a.MemShare = a.MemBytes / totalMem
+		// 分母是集群总量（含未纳管），这样「纳管应用占集群多少」才说得通
+		if clusterMem > 0 {
+			a.MemShare = a.MemBytes / clusterMem
 		}
-		if totalCPU > 0 {
-			a.CPUShare = a.CPUCores / totalCPU
+		if clusterCPU > 0 {
+			a.CPUShare = a.CPUCores / clusterCPU
 		}
 		out = append(out, *a)
 	}
@@ -191,18 +207,20 @@ func (a *AppEffi) ns(name string) *NsUsage {
 
 // collectUnmanaged 算「没有 catalog 身份」的那部分用量：
 // 用原始指标按命名空间求总量，再减掉已纳管的部分。
-func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi) ([]NsUsage, error) {
+// 返回值里的 clusterMem/clusterCPU 是**集群总量**（含未纳管），
+// 用来算「纳管应用占集群多少」。
+func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi) ([]NsUsage, float64, float64, error) {
 	rawMem, err := s.vm.query(ctx, `sum by (namespace) (container_memory_working_set_bytes{container!=""})`)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	rawPods, err := s.vm.query(ctx, `count by (namespace) (kube_pod_info)`)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	rawCPU, err := s.vm.query(ctx, `sum by (namespace) (rate(container_cpu_usage_seconds_total{container!=""}[5m]))`)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 
 	// 已纳管：按 namespace 汇总
@@ -254,6 +272,12 @@ func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi)
 	add(rawPods, "pods")
 
 	// 减掉已纳管，只留差额；差额太小（<1% 内存 且 无 pod）的丢掉，避免噪声
+	var clusterMem, clusterCPU float64
+	for _, u := range out {
+		clusterMem += u.MemBytes
+		clusterCPU += u.CPUCores
+	}
+
 	res := make([]NsUsage, 0, len(out))
 	for _, u := range out {
 		if m, ok := managed[u.Namespace]; ok {
@@ -267,5 +291,5 @@ func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi)
 		res = append(res, u)
 	}
 	sort.Slice(res, func(i, j int) bool { return res[i].MemBytes > res[j].MemBytes })
-	return res, nil
+	return res, clusterMem, clusterCPU, nil
 }

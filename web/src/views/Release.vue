@@ -8,6 +8,8 @@ const delivery = ref(null);
 const dErr = ref('');
 const apps = ref([]);
 const unmanaged = ref([]);
+const clusterMem = ref(0);
+const clusterCPU = ref(0);
 const loading = ref(false);
 const err = ref('');
 const sortBy = ref('mem');   // mem | cpu | restarts
@@ -22,6 +24,8 @@ async function load() {
     const d = await api.effiApps();
     apps.value = d.apps || [];
     unmanaged.value = d.unmanaged || [];
+    clusterMem.value = d.cluster_mem || 0;
+    clusterCPU.value = d.cluster_cpu || 0;
   } catch (e) {
     err.value = e.message || '加载失败';
   } finally {
@@ -62,7 +66,8 @@ onMounted(load);
   <div class="page">
     <PageHead title="效能" sub="按应用看资源占用与稳定性；数据来自 catalog 维度的物化指标">
       <span class="tiny" v-if="apps.length">
-        {{ apps.length }} 个应用 · {{ totalPods }} 个 Pod · {{ gb(totalMem) }} 内存 · {{ totalCPU.toFixed(2) }} 核
+        纳管 {{ apps.length }} 个应用 · {{ totalPods }} 个 Pod · {{ gb(totalMem) }} / 集群 {{ gb(clusterMem) }}
+        （{{ (totalMem / (clusterMem || 1) * 100).toFixed(1) }}%）
       </span>
     </PageHead>
 
@@ -176,7 +181,7 @@ onMounted(load);
               <div style="display:flex;align-items:center;gap:8px">
                 <span class="mono" style="font-size:12px;min-width:62px">{{ gb(a.mem_bytes) }}</span>
                 <div style="flex:1;height:5px;background:var(--border);border-radius:3px;overflow:hidden">
-                  <div :style="{ width: Math.min(100, a.mem_share * 100 * 3) + '%', height: '100%', background: 'var(--accent)' }" />
+                  <div :style="{ width: Math.max(1, Math.min(100, a.mem_share * 100)) + '%', height: '100%', background: 'var(--accent)' }" />
                 </div>
                 <span class="tiny" style="min-width:38px;text-align:right">{{ pct(a.mem_share) }}</span>
               </div>
@@ -185,7 +190,7 @@ onMounted(load);
               <div style="display:flex;align-items:center;gap:8px">
                 <span class="mono" style="font-size:12px;min-width:48px">{{ a.cpu_cores.toFixed(2) }}</span>
                 <div style="flex:1;height:5px;background:var(--border);border-radius:3px;overflow:hidden">
-                  <div :style="{ width: Math.min(100, a.cpu_share * 100 * 3) + '%', height: '100%', background: 'var(--ok, #3F8F5B)' }" />
+                  <div :style="{ width: Math.max(1, Math.min(100, a.cpu_share * 100)) + '%', height: '100%', background: 'var(--ok, #3F8F5B)' }" />
                 </div>
                 <span class="tiny" style="min-width:38px;text-align:right">{{ pct(a.cpu_share) }}</span>
               </div>
@@ -223,7 +228,7 @@ onMounted(load);
     </div>
 
     <p class="tiny" style="margin-top:10px">
-      内存与 CPU 是「该应用所有容器之和」；占比条按相对最大值缩放（不是占集群容量的比例）。
+      内存与 CPU 是「该应用所有容器之和」；百分比是**占集群总量**（含未纳管），不是占纳管应用之和。
       重启数取近 5 分钟增量。
     </p>
   </div>
