@@ -26,7 +26,7 @@ type AlertEvent struct {
 //
 // 标签名有两套写法：KSM 导出后是 label_platform_io_app_id，
 // 有些应用指标自己带 app_id。都认，取到第一个非空的。
-func appOf(labels map[string]string) (appID, service, owner string) {
+func appOf(labels map[string]string) (appID, service, owner, tier string) {
 	pick := func(keys ...string) string {
 		for _, k := range keys {
 			if v := labels[k]; v != "" {
@@ -37,7 +37,8 @@ func appOf(labels map[string]string) (appID, service, owner string) {
 	}
 	return pick("label_platform_io_app_id", "platform_io_app_id", "app_id"),
 		pick("label_platform_io_service", "platform_io_service", "app_service"),
-		pick("label_platform_io_owner", "platform_io_owner", "app_owner")
+		pick("label_platform_io_owner", "platform_io_owner", "app_owner"),
+		pick("label_platform_io_tier", "platform_io_tier", "app_tier")
 }
 
 // Ingest 把告警落成工单。
@@ -53,15 +54,15 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		return "", false, err
 	}
 
-	appID, appService, appOwner := appOf(ev.Labels)
+	appID, appService, appOwner, appTier := appOf(ev.Labels)
 
 	// 事件流先记，失败不阻断建单 —— 事件是证据，工单是动作
 	_, _ = s.pool.Exec(ctx, `
 		INSERT INTO core_alert_events (fingerprint, rule_name, busi_group_id, status, value, target, labels, at,
-			app_id, app_service, app_owner)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+			app_id, app_service, app_owner, app_tier)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 		ev.Fingerprint, ev.RuleName, ev.BusiGroup, ev.Status, ev.Value, ev.Target, labels, ev.At,
-		appID, appService, appOwner)
+		appID, appService, appOwner, appTier)
 
 	if ev.Status == "resolved" {
 		tag, err := s.pool.Exec(ctx, `
@@ -83,10 +84,10 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO core_tickets (id, code, title, description, status, severity, source,
 			busi_group_id, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name,
-			app_id, app_service)
+			app_id, app_service, app_tier)
 		VALUES (gen_random_uuid(),
 		        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-		        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11)
+		        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (alert_fingerprint) WHERE alert_fingerprint IS NOT NULL AND status <> 'closed'
 		DO UPDATE SET
 			updated_at = now(),
@@ -94,7 +95,7 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 			alert_labels = EXCLUDED.alert_labels
 		RETURNING id::text, (xmax = 0) AS inserted`,
 		ev.Title, ev.Description, ev.Severity, ev.BusiGroup, "告警系统",
-		ev.Fingerprint, labels, ev.Value, ev.RuleName, appID, appService).Scan(&id, &inserted)
+		ev.Fingerprint, labels, ev.Value, ev.RuleName, appID, appService, appTier).Scan(&id, &inserted)
 	if err != nil {
 		return "", false, fmt.Errorf("并单失败: %w", err)
 	}

@@ -62,6 +62,7 @@ onMounted(load);
         <div style="flex:1;min-width:0">
           <div class="cell-main" style="display:flex;align-items:center;gap:8px">
             <span class="mono">{{ a.app_id || '未标记应用' }}</span>
+            <span v-if="a.app_tier" class="pill" :class="a.app_tier === 'P0' ? 'bad' : a.app_tier === 'P1' ? 'warn' : 'idle'">{{ a.app_tier }}</span>
             <span v-if="a.app_owner" class="tiny">· {{ a.app_owner }}</span>
           </div>
           <div class="cell-sub">

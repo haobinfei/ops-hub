@@ -16,6 +16,9 @@ import (
 // 并发下同样只会有一张单。
 type CoreSink struct {
 	Tickets *ticket.Store
+	// Apps 可选：投递前补 catalog 身份（app-id/service/owner）。
+	// nil 表示不富化，行为与不加时一致。
+	Apps *AppEnricher
 	// SeverityOf 按规则的 severity 字段取级别；为空时用 S3。
 	SeverityOf func(rule Rule) string
 }
@@ -31,6 +34,10 @@ func (s *CoreSink) Resolve(ctx context.Context, ev Event) error {
 }
 
 func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
+	// 先补 catalog 身份：85 条规则不可能都记得写 join，
+	// 而且按 service 聚合的规则根本没有 pod 可 join。
+	s.Apps.Enrich(ctx, ev.Labels)
+
 	if ev.Rule.BusiGroup == "" {
 		return fmt.Errorf("规则 %s 没写 busi_group", ev.Rule.ID)
 	}

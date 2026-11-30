@@ -90,7 +90,10 @@ func main() {
 		sink = &alertengine.LogSink{DryRun: true}
 		log.Print("DRY_RUN=1：只打日志，不建单")
 	} else {
-		sink = alertengine.NewCoreSink(ticket.NewStore(pool))
+		cs := alertengine.NewCoreSink(ticket.NewStore(pool))
+		// catalog 身份富化：数据来自 KSM 导出的 platform.io/* 标签
+		cs.Apps = alertengine.NewAppEnricher(alertengine.NewVMClient(vmURL), os.Getenv("ALERT_CLUSTER"))
+		sink = cs
 	}
 
 	var lokiCli *alertengine.LokiClient
