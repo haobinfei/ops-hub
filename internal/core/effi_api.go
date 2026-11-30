@@ -81,6 +81,20 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, error) {
 		totalMem += x.Value
 	}
 
+	// tier 只在 deployment 的标签上（pods 的白名单没配它），
+	// 物化指标里也没有 —— 单独查一次补齐。
+	tiers, err := s.vm.query(ctx, `count by (label_platform_io_app_id, label_platform_io_tier) (kube_deployment_labels{label_platform_io_tier!=""})`)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range tiers {
+		if app := x.Metric["label_platform_io_app_id"]; app != "" {
+			if a := byID[app]; a != nil && a.Tier == "" {
+				a.Tier = x.Metric["label_platform_io_tier"]
+			}
+		}
+	}
+
 	cpu, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (app:container_cpu_usage:rate5m)`)
 	if err != nil {
 		return nil, err
