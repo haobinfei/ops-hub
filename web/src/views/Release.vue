@@ -7,6 +7,7 @@ import { toast } from '../lib/store';
 const delivery = ref(null);
 const dErr = ref('');
 const apps = ref([]);
+const unmanaged = ref([]);
 const loading = ref(false);
 const err = ref('');
 const sortBy = ref('mem');   // mem | cpu | restarts
@@ -20,6 +21,7 @@ async function load() {
   try {
     const d = await api.effiApps();
     apps.value = d.apps || [];
+    unmanaged.value = d.unmanaged || [];
   } catch (e) {
     err.value = e.message || '加载失败';
   } finally {
@@ -159,7 +161,14 @@ onMounted(load);
         </thead>
         <tbody>
           <tr v-for="a in rows" :key="a.app_id">
-            <td><div class="cell-main mono">{{ a.app_id }}</div></td>
+            <td>
+              <div class="cell-main mono">{{ a.app_id }}</div>
+              <div class="cell-sub" v-if="a.namespaces && a.namespaces.length > 1">
+                <span v-for="(n, i) in a.namespaces" :key="n.namespace">
+                  <template v-if="i"> · </template>{{ n.namespace }} {{ n.pods }}
+                </span>
+              </div>
+            </td>
             <td><span v-if="a.app_tier" class="pill" :class="TIER_CLS[a.app_tier] || 'idle'">{{ a.app_tier }}</span></td>
             <td class="dim">{{ a.app_owner || '—' }}</td>
             <td class="mono">{{ a.pods }}</td>
@@ -192,6 +201,22 @@ onMounted(load);
                 要么集群里的 Pod 没有打 <span class="mono">platform.io/app-id</span> 标签。
               </div>
             </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-top:12px" v-if="unmanaged.length">
+      <div class="sec"><h2>未纳管的工作负载</h2>
+        <span class="tiny">没有 platform.io/app-id 标签，不在上面的表里</span></div>
+      <table>
+        <thead><tr><th>命名空间</th><th style="width:80px">Pod</th><th style="width:90px">CPU</th><th style="width:110px">内存</th></tr></thead>
+        <tbody>
+          <tr v-for="u in unmanaged" :key="u.namespace">
+            <td class="mono" style="font-size:12px">{{ u.namespace }}</td>
+            <td class="mono">{{ u.pods.toFixed(0) }}</td>
+            <td class="mono">{{ u.cpu_cores.toFixed(2) }}</td>
+            <td class="mono">{{ gb(u.mem_bytes) }}</td>
           </tr>
         </tbody>
       </table>

@@ -31,6 +31,18 @@ type AppEffi struct {
 	// MemShare / CPUShare 是这个应用在全部应用里的占比，前端画条形图用
 	MemShare float64 `json:"mem_share"`
 	CPUShare float64 `json:"cpu_share"`
+	// Namespaces 是这个应用在各命名空间的分布 —— 蓝绿时一个应用会同时在
+	// serving 与 serving-next 里跑，只给总数会让人以为「怎么多了十个 Pod」。
+	Namespaces []NsUsage `json:"namespaces"`
+}
+
+// NsUsage 是一个命名空间的用量。AppID 为空表示这个命名空间里没有纳管的应用。
+type NsUsage struct {
+	Namespace string  `json:"namespace"`
+	AppID     string  `json:"app_id,omitempty"`
+	Pods      float64 `json:"pods"`
+	CPUCores  float64 `json:"cpu_cores"`
+	MemBytes  float64 `json:"mem_bytes"`
 }
 
 func (s *Server) handleEffiApps(w http.ResponseWriter, r *http.Request) {
@@ -40,17 +52,20 @@ func (s *Server) handleEffiApps(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "需要 release:read")
 			return
 		}
-		apps, err := s.collectEffi(r.Context())
+		apps, unmanaged, err := s.collectEffi(r.Context())
 		if err != nil {
 			log.Printf("查询效能指标失败: %v", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"apps":      apps,
+			"unmanaged": unmanaged,
+		})
 	})(w, r)
 }
 
-func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, error) {
+func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) {
 	byID := map[string]*AppEffi{}
 	ensure := func(id string) *AppEffi {
 		a, ok := byID[id]
@@ -62,9 +77,10 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, error) {
 	}
 
 	// 内存（同时带出 owner/tier，这三个都在这条指标上）
-	mem, err := s.vm.query(ctx, `sum by (label_platform_io_app_id, label_platform_io_owner, label_platform_io_tier) (app:container_memory_working_set_bytes:sum)`)
+	// 同时按 namespace 分组，用来给每个应用列分布
+	mem, err := s.vm.query(ctx, `sum by (label_platform_io_app_id, label_platform_io_owner, label_platform_io_tier, namespace) (app:container_memory_working_set_bytes:sum)`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var totalMem float64
 	for _, x := range mem {
@@ -73,8 +89,12 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, error) {
 			continue
 		}
 		a := ensure(app)
-		a.MemBytes = x.Value
+		a.MemBytes += x.Value
 		a.Owner = x.Metric["label_platform_io_owner"]
+		if ns := x.Metric["namespace"]; ns != "" {
+			u := a.ns(ns)
+			u.MemBytes = x.Value
+		}
 		if t := x.Metric["label_platform_io_tier"]; t != "" {
 			a.Tier = t
 		}
@@ -85,7 +105,7 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, error) {
 	// 物化指标里也没有 —— 单独查一次补齐。
 	tiers, err := s.vm.query(ctx, `count by (label_platform_io_app_id, label_platform_io_tier) (kube_deployment_labels{label_platform_io_tier!=""})`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, x := range tiers {
 		if app := x.Metric["label_platform_io_app_id"]; app != "" {
@@ -95,32 +115,47 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, error) {
 		}
 	}
 
-	cpu, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (app:container_cpu_usage:rate5m)`)
+	cpu, err := s.vm.query(ctx, `sum by (label_platform_io_app_id, namespace) (app:container_cpu_usage:rate5m)`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var totalCPU float64
 	for _, x := range cpu {
 		if app := x.Metric["label_platform_io_app_id"]; app != "" {
-			ensure(app).CPUCores = x.Value
+			a := ensure(app)
+			a.CPUCores += x.Value
 			totalCPU += x.Value
+			if ns := x.Metric["namespace"]; ns != "" {
+				a.ns(ns).CPUCores = x.Value
+			}
 		}
 	}
 
-	pods, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (app:kube_pod_info:count)`)
+	pods, err := s.vm.query(ctx, `sum by (label_platform_io_app_id, namespace) (app:kube_pod_info:count)`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, x := range pods {
 		if app := x.Metric["label_platform_io_app_id"]; app != "" {
-			ensure(app).Pods = x.Value
+			a := ensure(app)
+			a.Pods += x.Value
+			if ns := x.Metric["namespace"]; ns != "" {
+				a.ns(ns).Pods = x.Value
+			}
 		}
+	}
+
+	// 未纳管：集群里跑了、但没打 platform.io/app-id 的工作负载。
+	// 不显示出来会让人以为「整个集群只用了 0.4G」，实际 datastore 一个命名空间就十几 G。
+	unmanaged, uerr := s.collectUnmanaged(ctx, byID)
+	if uerr != nil {
+		log.Printf("统计未纳管命名空间失败（不影响应用数据）: %v", uerr)
 	}
 
 	// 重启是「近 5 分钟的增量」——recording rule 本身已经算好了 increase
 	rest, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (app:kube_pod_container_status_restarts:increase5m)`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, x := range rest {
 		if app := x.Metric["label_platform_io_app_id"]; app != "" {
@@ -140,5 +175,97 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, error) {
 	}
 	// 内存占用大的排前面：效能页第一眼要看「谁吃资源」
 	sort.Slice(out, func(i, j int) bool { return out[i].MemBytes > out[j].MemBytes })
-	return out, nil
+	return out, unmanaged, nil
+}
+
+// ns 取（或创建）应用在某个命名空间下的用量行。
+func (a *AppEffi) ns(name string) *NsUsage {
+	for i := range a.Namespaces {
+		if a.Namespaces[i].Namespace == name {
+			return &a.Namespaces[i]
+		}
+	}
+	a.Namespaces = append(a.Namespaces, NsUsage{Namespace: name, AppID: a.AppID})
+	return &a.Namespaces[len(a.Namespaces)-1]
+}
+
+// collectUnmanaged 算「没有 catalog 身份」的那部分用量：
+// 用原始指标按命名空间求总量，再减掉已纳管的部分。
+func (s *Server) collectUnmanaged(ctx context.Context, byID map[string]*AppEffi) ([]NsUsage, error) {
+	rawMem, err := s.vm.query(ctx, `sum by (namespace) (container_memory_working_set_bytes{container!=""})`)
+	if err != nil {
+		return nil, err
+	}
+	rawPods, err := s.vm.query(ctx, `count by (namespace) (kube_pod_info)`)
+	if err != nil {
+		return nil, err
+	}
+	rawCPU, err := s.vm.query(ctx, `sum by (namespace) (rate(container_cpu_usage_seconds_total{container!=""}[5m]))`)
+	if err != nil {
+		return nil, err
+	}
+
+	// 已纳管：按 namespace 汇总
+	managed := map[string]*NsUsage{}
+	for _, a := range byID {
+		for i := range a.Namespaces {
+			n := a.Namespaces[i]
+			m, ok := managed[n.Namespace]
+			if !ok {
+				m = &NsUsage{Namespace: n.Namespace}
+				managed[n.Namespace] = m
+			}
+			m.Pods += n.Pods
+			m.CPUCores += n.CPUCores
+			m.MemBytes += n.MemBytes
+		}
+	}
+
+	out := make([]NsUsage, 0, 8)
+	add := func(rawSamples []vmSample, field string) {
+		for _, x := range rawSamples {
+			ns := x.Metric["namespace"]
+			if ns == "" {
+				continue
+			}
+			var u *NsUsage
+			for i := range out {
+				if out[i].Namespace == ns {
+					u = &out[i]
+					break
+				}
+			}
+			if u == nil {
+				out = append(out, NsUsage{Namespace: ns})
+				u = &out[len(out)-1]
+			}
+			switch field {
+			case "mem":
+				u.MemBytes = x.Value
+			case "cpu":
+				u.CPUCores = x.Value
+			case "pods":
+				u.Pods = x.Value
+			}
+		}
+	}
+	add(rawMem, "mem")
+	add(rawCPU, "cpu")
+	add(rawPods, "pods")
+
+	// 减掉已纳管，只留差额；差额太小（<1% 内存 且 无 pod）的丢掉，避免噪声
+	res := make([]NsUsage, 0, len(out))
+	for _, u := range out {
+		if m, ok := managed[u.Namespace]; ok {
+			u.Pods -= m.Pods
+			u.CPUCores -= m.CPUCores
+			u.MemBytes -= m.MemBytes
+		}
+		if u.Pods < 0.5 && u.MemBytes < 5e7 {
+			continue
+		}
+		res = append(res, u)
+	}
+	sort.Slice(res, func(i, j int) bool { return res[i].MemBytes > res[j].MemBytes })
+	return res, nil
 }
