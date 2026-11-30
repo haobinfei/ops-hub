@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ type Server struct {
 	cfg       Config
 	approvals *approval.Store
 	tickets   *ticket.Store
+	vm        *vmClient
 	audit     *audit.Recorder
 	authz     *authz.Engine
 	groups    *authz.Store
@@ -53,6 +55,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		cfg:       cfg,
 		approvals: approval.NewStore(pool),
 		tickets:   ticket.NewStore(pool),
+		vm:        newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
 		audit:     audit.New(pool),
 		authz:     engine,
 		groups:    as,
@@ -83,6 +86,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/comments", s.handleCommentTicket)
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/events", s.handleTicketEvents)
 	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
+	s.mux.HandleFunc("GET /api/v1/effi/apps", s.handleEffiApps)
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/v1/access", s.handleAccess)
 	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateGroup)

@@ -38,6 +38,9 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.opsHub.auth.dbSecret }}
                   key: DATABASE_DSN
+            # 效能页要查指标（app 维度的内存/CPU/重启）
+            - name: VICTORIAMETRICS_URL
+              value: {{ .Values.opsHub.core.vmURL | default "http://vmselect.victoriametrics.svc:8481/select/0/prometheus" | quote }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 2
