@@ -49,9 +49,14 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		}
 	}
 
-	title := strings.TrimSpace(ev.Rule.Annotations["summary"])
+	// 标题只放「规则名 · 对象」。
+	//
+	// 之前拿 annotations.summary 当标题，但有些规则的 summary 是一整段校准说明
+	// （390~508 字，含换行），工单列表里直接变成一段文字墙。
+	// summary 已经进了 description，不需要再当标题。
+	title := strings.TrimSpace(ev.Rule.Name)
 	if title == "" {
-		title = ev.Rule.Name
+		title = ev.Rule.ID
 	}
 	if ev.Target != "" {
 		title = fmt.Sprintf("%s · %s", title, ev.Target)
