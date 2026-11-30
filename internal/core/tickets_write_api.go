@@ -49,7 +49,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		}
 		found := false
 		for _, g := range groups {
-			if g.ID == req.BusiGroupID {
+			if g.Name == req.BusiGroupID {
 				found = true
 				break
 			}

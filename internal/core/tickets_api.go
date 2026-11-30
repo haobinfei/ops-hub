@@ -20,19 +20,19 @@ func (s *Server) visibleGroups(r *http.Request, id *Identity, cap string) ([]str
 	if id.Can(cap) {
 		out := make([]string, 0, len(groups))
 		for _, g := range groups {
-			out = append(out, g.ID)
+			out = append(out, g.Name)
 		}
 		return out, nil
 	}
 	// 否则逐个组判定：范围绑定只对所属组生效
 	var out []string
 	for _, g := range groups {
-		ok, err := s.authz.CanGroup(r.Context(), id.subject(), cap, g.ID)
+		ok, err := s.authz.CanGroup(r.Context(), id.subject(), cap, g.Name)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			out = append(out, g.ID)
+			out = append(out, g.Name)
 		}
 	}
 	return out, nil
