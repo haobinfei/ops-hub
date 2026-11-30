@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 
@@ -117,6 +118,7 @@ func (s *Server) handleClaimTicket(w http.ResponseWriter, r *http.Request) {
 }
 
 type resolveReq struct {
+	RootCause  string `json:"root_cause"`
 	Resolution string `json:"resolution"`
 }
 
@@ -128,13 +130,13 @@ func (s *Server) handleResolveTicket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.withWritableTicket(w, r, id, func(t *ticket.Ticket) (*ticket.Ticket, error) {
-			return s.tickets.Resolve(r.Context(), t.ID, id.Email, id.Name, req.Resolution)
+			return s.tickets.Resolve(r.Context(), t.ID, id.Email, id.Name, req.RootCause, req.Resolution)
 		})
 	})(w, r)
 }
 
 type closeReq struct {
-	Note string `json:"note"`
+	Review string `json:"review"`
 }
 
 func (s *Server) handleCloseTicket(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +144,57 @@ func (s *Server) handleCloseTicket(w http.ResponseWriter, r *http.Request) {
 		var req closeReq
 		_ = readJSON(r, &req) // 备注可选
 		s.withWritableTicket(w, r, id, func(t *ticket.Ticket) (*ticket.Ticket, error) {
-			return s.tickets.Close(r.Context(), t.ID, id.Email, id.Name, req.Note)
+			return s.tickets.Close(r.Context(), t.ID, id.Email, id.Name, req.Review)
+		})
+	})(w, r)
+}
+
+type assignReq struct {
+	AssigneeEmail string `json:"assignee_email"`
+	AssigneeName  string `json:"assignee_name"`
+}
+
+// handleAssignTicket 指派 / 转派。状态不变，等人确认接手。
+func (s *Server) handleAssignTicket(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		var req assignReq
+		if err := readJSON(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		s.withWritableTicket(w, r, id, func(t *ticket.Ticket) (*ticket.Ticket, error) {
+			return s.tickets.Assign(r.Context(), t.ID, id.Email, id.Name, req.AssigneeEmail, req.AssigneeName)
+		})
+	})(w, r)
+}
+
+// handleAcknowledgeTicket 确认接手。只有被指派人自己可以确认（管理员除外）。
+func (s *Server) handleAcknowledgeTicket(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		s.withWritableTicket(w, r, id, func(t *ticket.Ticket) (*ticket.Ticket, error) {
+			isAdmin := id.Can("iam:write")
+			if t.AssigneeEmail != "" && t.AssigneeEmail != id.Email && !isAdmin {
+				return nil, fmt.Errorf("%w（这张单指派给了 %s，需要对方确认或由管理员转派）",
+					ticket.ErrBadState, t.AssigneeEmail)
+			}
+			return s.tickets.Acknowledge(r.Context(), t.ID, id.Email, id.Name)
+		})
+	})(w, r)
+}
+
+type reopenReq struct {
+	Reason string `json:"reason"`
+}
+
+func (s *Server) handleReopenTicket(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		var req reopenReq
+		if err := readJSON(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		s.withWritableTicket(w, r, id, func(t *ticket.Ticket) (*ticket.Ticket, error) {
+			return s.tickets.Reopen(r.Context(), t.ID, id.Email, id.Name, req.Reason)
 		})
 	})(w, r)
 }

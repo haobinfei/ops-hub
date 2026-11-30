@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -115,9 +116,124 @@ func (s *Store) Claim(ctx context.Context, id, email, name string) (*Ticket, err
 		`, assignee_email = $3, assignee_name = $4, acknowledged_at = now()`, email, name)
 }
 
+// Assign 指派给某人。
+//
+// 指派 ≠ 接手：状态不变，acknowledged_at 清空 —— 被指派的人还要点「确认接手」。
+// 这样「谁该处理」和「谁在处理」是两件事，跟 portal 一致。
+func (s *Store) Assign(ctx context.Context, id, actorEmail, actorName, assigneeEmail, assigneeName string) (*Ticket, error) {
+	if strings.TrimSpace(assigneeEmail) == "" {
+		return nil, errors.New("被指派人不能为空")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var status, prevEmail string
+	err = tx.QueryRow(ctx, `SELECT status, coalesce(assignee_email,'') FROM core_tickets WHERE id = $1 FOR UPDATE`, id).
+		Scan(&status, &prevEmail)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status == "closed" {
+		return nil, fmt.Errorf("%w（已关闭的工单不能再指派）", ErrBadState)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE core_tickets
+		SET assignee_email = $2, assignee_name = $3, assigned_at = now(),
+		    acknowledged_at = NULL, updated_at = now()
+		WHERE id = $1`, id, assigneeEmail, assigneeName); err != nil {
+		return nil, err
+	}
+
+	kind := "assign"
+	body := fmt.Sprintf("指派给 %s", displayName(assigneeEmail, assigneeName))
+	if prevEmail != "" && prevEmail != assigneeEmail {
+		kind = "transfer"
+		body = fmt.Sprintf("从 %s 转派给 %s", prevEmail, displayName(assigneeEmail, assigneeName))
+	}
+	if err := addEvent(ctx, tx, id, kind, actorEmail, actorName, body, status, status); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
+}
+
+// Acknowledge 被指派人确认接手：open → in_progress。
+//
+// 只有被指派人自己（或管理员，由 handler 层判断）能确认。
+func (s *Store) Acknowledge(ctx context.Context, id, email, name string) (*Ticket, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var status, assignee string
+	err = tx.QueryRow(ctx, `SELECT status, coalesce(assignee_email,'') FROM core_tickets WHERE id = $1 FOR UPDATE`, id).
+		Scan(&status, &assignee)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != "open" {
+		return nil, fmt.Errorf("%w（当前 %s，只有待处理的工单需要确认接手）", ErrBadState, status)
+	}
+	if assignee != "" && assignee != email {
+		return nil, fmt.Errorf("%w（这张单指派给了 %s）", ErrBadState, assignee)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE core_tickets
+		SET status = 'in_progress', acknowledged_at = now(), updated_at = now(),
+		    assignee_email = coalesce(nullif(assignee_email,''), $2),
+		    assignee_name  = coalesce(nullif(assignee_name,''),  $3)
+		WHERE id = $1`, id, email, name); err != nil {
+		return nil, err
+	}
+	if err := addEvent(ctx, tx, id, "acknowledge", email, name, "已确认接手", "open", "in_progress"); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
+}
+
+// Reopen 重开：resolved/closed → open，计数 +1。
+func (s *Store) Reopen(ctx context.Context, id, email, name, reason string) (*Ticket, error) {
+	if len([]rune(strings.TrimSpace(reason))) < 4 {
+		return nil, errors.New("重开原因至少写 4 个字")
+	}
+	return s.transition(ctx, id, "reopen", email, name, reason,
+		[]string{"resolved", "closed"}, "open",
+		`, reopen_count = reopen_count + 1, resolved_at = NULL, closed_at = NULL,
+		   acknowledged_at = NULL, root_cause = '', resolution = ''`)
+}
+
+// displayName 优先用显示名，没有就用邮箱。
+func displayName(email, name string) string {
+	if strings.TrimSpace(name) != "" {
+		return name
+	}
+	return email
+}
+
 // Resolve 解决：open/in_progress → resolved，记处理过程。
-func (s *Store) Resolve(ctx context.Context, id, email, name, resolution string) (*Ticket, error) {
-	if len([]rune(resolution)) < 4 {
+func (s *Store) Resolve(ctx context.Context, id, email, name, rootCause, resolution string) (*Ticket, error) {
+	if len([]rune(strings.TrimSpace(rootCause))) < 4 {
+		return nil, errors.New("根因分析至少写 4 个字")
+	}
+	if len([]rune(strings.TrimSpace(resolution))) < 4 {
 		return nil, errors.New("处理过程至少写 4 个字")
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -137,11 +253,14 @@ func (s *Store) Resolve(ctx context.Context, id, email, name, resolution string)
 		return nil, fmt.Errorf("%w（当前 %s）", ErrBadState, cur)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE core_tickets SET status='resolved', resolution=$2, resolved_at=now(), updated_at=now()
-		WHERE id=$1`, id, resolution); err != nil {
+		UPDATE core_tickets
+		SET status='resolved', root_cause=$2, resolution=$3, resolved_at=now(), updated_at=now()
+		WHERE id=$1`, id, strings.TrimSpace(rootCause), strings.TrimSpace(resolution)); err != nil {
 		return nil, err
 	}
-	if err := addEvent(ctx, tx, id, "resolve", email, name, resolution, cur, "resolved"); err != nil {
+	// 事件里两段都记：根因说明"为什么"，处理过程说明"做了什么"
+	body := fmt.Sprintf("根因：%s\n处理：%s", strings.TrimSpace(rootCause), strings.TrimSpace(resolution))
+	if err := addEvent(ctx, tx, id, "resolve", email, name, body, cur, "resolved"); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -151,10 +270,11 @@ func (s *Store) Resolve(ctx context.Context, id, email, name, resolution string)
 }
 
 // Close 关闭：resolved 才允许关；open/in_progress 直接关也接受，但记一笔。
-func (s *Store) Close(ctx context.Context, id, email, name, note string) (*Ticket, error) {
-	return s.transition(ctx, id, "close", email, name, note,
+// Close 关闭：resolved → closed。复盘可写可不写（不是每张单都值得复盘）。
+func (s *Store) Close(ctx context.Context, id, email, name, review string) (*Ticket, error) {
+	return s.transition(ctx, id, "close", email, name, review,
 		[]string{"open", "in_progress", "resolved"}, "closed",
-		`, closed_at = now()`)
+		`, closed_at = now(), review = coalesce(nullif($3,''), review)`, strings.TrimSpace(review))
 }
 
 // Comment 加一条评论，不改状态。

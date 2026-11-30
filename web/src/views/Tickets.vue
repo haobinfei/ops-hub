@@ -14,6 +14,7 @@ const PAGE = 50;
 const groups = ref([]);
 const loading = ref(false);
 const statusFilter = ref('');
+const me = computed(() => store.me);
 const detail = ref(null);
 const events = ref([]);
 const creating = ref(null);
@@ -66,6 +67,8 @@ async function open(id) {
     events.value = (await api.ticketEvents(id)).events || [];
     action.value = '';
     actionText.value = '';
+    rootCause.value = '';
+    assignee.value = { email: '', name: '' };
     commentText.value = '';
   } catch (e) {
     toast(e.message || '加载详情失败', 'bad');
@@ -111,16 +114,39 @@ async function claim() {
   }
 }
 
+async function ack() {
+  busy.value = true;
+  try {
+    await api.ackTicket(detail.value.id);
+    await refresh();
+    toast('已确认接手');
+  } catch (e) {
+    toast(e.message || '确认失败', 'bad');
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function submitAction() {
   busy.value = true;
   try {
-    if (action.value === 'resolve') {
-      await api.resolveTicket(detail.value.id, actionText.value.trim());
-    } else {
-      await api.closeTicket(detail.value.id, actionText.value.trim());
+    switch (action.value) {
+      case 'assign':
+        await api.assignTicket(detail.value.id, assignee.value.email.trim(), assignee.value.name.trim());
+        break;
+      case 'resolve':
+        await api.resolveTicket(detail.value.id, rootCause.value.trim(), actionText.value.trim());
+        break;
+      case 'close':
+        await api.closeTicket(detail.value.id, actionText.value.trim());
+        break;
+      case 'reopen':
+        await api.reopenTicket(detail.value.id, actionText.value.trim());
+        break;
     }
     action.value = '';
     actionText.value = '';
+    rootCause.value = '';
     await refresh();
     toast('已提交');
   } catch (e) {
@@ -147,6 +173,9 @@ async function submitComment() {
 const KIND_META = {
   create: { label: '建单', cls: 'run' },
   claim: { label: '认领', cls: 'run' },
+  assign: { label: '指派', cls: 'run' },
+  transfer: { label: '转派', cls: 'run' },
+  acknowledge: { label: '接手', cls: 'ok' },
   resolve: { label: '解决', cls: 'ok' },
   close: { label: '关闭', cls: 'idle' },
   comment: { label: '评论', cls: 'idle' },
@@ -241,7 +270,12 @@ watch(
           </div>
           <div class="dsec">
             <h3>处理人</h3>
-            <div style="font-size:12.5px">{{ detail.assignee_name || detail.assignee_email || '未指派' }}</div>
+            <div style="font-size:12.5px;display:flex;align-items:center;gap:6px">
+              <span>{{ detail.assignee_name || detail.assignee_email || '未指派' }}</span>
+              <span v-if="detail.assignee_email && detail.assigned_at && !detail.acknowledged_at" class="pill warn">待确认接手</span>
+              <span v-else-if="detail.acknowledged_at" class="pill ok">已接手</span>
+            </div>
+            <div v-if="detail.reopen_count" class="tiny" style="margin-top:4px">重开过 {{ detail.reopen_count }} 次</div>
           </div>
           <div class="dsec">
             <h3>活动流<span class="tiny">{{ events.length }} 条</span></h3>
@@ -282,17 +316,56 @@ watch(
         <footer style="flex-wrap:wrap;gap:8px">
           <button class="btn ghost sm" @click="close">关闭面板</button>
           <div class="right">
-            <button v-if="detail.status === 'open'" class="btn sm" :disabled="busy" @click="claim">认领</button>
-            <button v-if="detail.status === 'open' || detail.status === 'in_progress'"
-                    class="btn ghost sm" :disabled="busy" @click="action = 'resolve'; actionText = ''">解决</button>
-            <button v-if="detail.status !== 'closed'"
-                    class="btn ghost sm" :disabled="busy" @click="action = 'close'; actionText = ''">关闭</button>
+            <!-- 待处理：没指派就自己认领，指派给自己就确认接手 -->
+            <template v-if="detail.status === 'open'">
+              <button v-if="!detail.assignee_email || detail.assignee_email === me?.email"
+                      class="btn sm" :disabled="busy" @click="claim">
+                {{ detail.assignee_email ? '接手' : '认领' }}
+              </button>
+              <button v-if="detail.assignee_email && detail.assignee_email === me?.email"
+                      class="btn sm" :disabled="busy" @click="ack">确认接手</button>
+              <button class="btn ghost sm" :disabled="busy" @click="action = 'assign'">
+                {{ detail.assignee_email ? '转派' : '指派' }}
+              </button>
+            </template>
+            <template v-if="detail.status === 'in_progress'">
+              <button class="btn sm" :disabled="busy" @click="action = 'resolve'; rootCause = ''; actionText = ''">解决</button>
+              <button class="btn ghost sm" :disabled="busy" @click="action = 'assign'">转派</button>
+            </template>
+            <template v-if="detail.status === 'resolved'">
+              <button class="btn sm" :disabled="busy" @click="action = 'close'; actionText = ''">关闭</button>
+              <button class="btn ghost sm" :disabled="busy" @click="action = 'reopen'; actionText = ''">重开</button>
+            </template>
+            <button v-if="detail.status === 'closed'" class="btn ghost sm" :disabled="busy"
+                    @click="action = 'reopen'; actionText = ''">重开</button>
           </div>
-          <div v-if="action" style="flex:1 0 100%;display:flex;gap:8px;align-items:flex-start;margin-top:4px">
+
+          <!-- 指派 -->
+          <div v-if="action === 'assign'" style="flex:1 0 100%;display:flex;gap:8px;align-items:center;margin-top:4px">
+            <input v-model="assignee.email" placeholder="被指派人邮箱" style="flex:1;padding:6px 10px;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px" />
+            <input v-model="assignee.name" placeholder="显示名（可选）" style="width:130px;padding:6px 10px;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px" />
+            <button class="btn sm" :disabled="busy || !assignee.email.trim()" @click="submitAction">确定</button>
+            <button class="btn ghost sm" @click="action = ''">取消</button>
+          </div>
+
+          <!-- 解决：根因 + 处理过程 -->
+          <div v-if="action === 'resolve'" style="flex:1 0 100%;display:flex;flex-direction:column;gap:6px;margin-top:4px">
+            <textarea v-model="rootCause" rows="2" placeholder="根因分析：为什么会发生（至少 4 个字）"
+                      style="width:100%;padding:7px 10px;font-family:inherit;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px;resize:vertical"></textarea>
+            <div style="display:flex;gap:8px;align-items:flex-start">
+              <textarea v-model="actionText" rows="2" placeholder="处理过程：做了什么让它恢复"
+                        style="flex:1;padding:7px 10px;font-family:inherit;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px;resize:vertical"></textarea>
+              <button class="btn sm" :disabled="busy || !rootCause.trim() || !actionText.trim()" @click="submitAction">确认</button>
+              <button class="btn ghost sm" @click="action = ''">取消</button>
+            </div>
+          </div>
+
+          <!-- 关闭（复盘）/ 重开（原因） -->
+          <div v-if="action === 'close' || action === 'reopen'" style="flex:1 0 100%;display:flex;gap:8px;align-items:flex-start;margin-top:4px">
             <textarea v-model="actionText" rows="2"
-                      :placeholder="action === 'resolve' ? '处理过程（至少 4 个字）' : '关闭原因（可选）'"
+                      :placeholder="action === 'close' ? '复盘：下次怎么避免（可选）' : '重开原因（至少 4 个字）'"
                       style="flex:1;padding:7px 10px;font-family:inherit;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px;resize:vertical"></textarea>
-            <button class="btn sm" :disabled="busy" @click="submitAction">确认</button>
+            <button class="btn sm" :disabled="busy || (action === 'reopen' && !actionText.trim())" @click="submitAction">确认</button>
             <button class="btn ghost sm" @click="action = ''">取消</button>
           </div>
         </footer>

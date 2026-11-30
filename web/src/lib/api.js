@@ -51,10 +51,16 @@ export const api = {
   ticketEvents: (id) => request(`/api/v1/tickets/${id}/events`),
   createTicket: (payload) => request('/api/v1/tickets', { method: 'POST', body: JSON.stringify(payload) }),
   claimTicket: (id) => request(`/api/v1/tickets/${id}/claim`, { method: 'POST' }),
-  resolveTicket: (id, resolution) =>
-    request(`/api/v1/tickets/${id}/resolve`, { method: 'POST', body: JSON.stringify({ resolution }) }),
-  closeTicket: (id, note = '') =>
-    request(`/api/v1/tickets/${id}/close`, { method: 'POST', body: JSON.stringify({ note }) }),
+  assignTicket: (id, assignee_email, assignee_name) =>
+    request(`/api/v1/tickets/${id}/assign`, { method: 'POST', body: JSON.stringify({ assignee_email, assignee_name }) }),
+  ackTicket: (id) => request(`/api/v1/tickets/${id}/ack`, { method: 'POST', body: '{}' }),
+  reopenTicket: (id, reason) =>
+    request(`/api/v1/tickets/${id}/reopen`, { method: 'POST', body: JSON.stringify({ reason }) }),
+
+  resolveTicket: (id, rootCause, resolution) =>
+    request(`/api/v1/tickets/${id}/resolve`, { method: 'POST', body: JSON.stringify({ root_cause: rootCause, resolution }) }),
+  closeTicket: (id, review = '') =>
+    request(`/api/v1/tickets/${id}/close`, { method: 'POST', body: JSON.stringify({ review }) }),
   commentTicket: (id, body) =>
     request(`/api/v1/tickets/${id}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
 

@@ -31,6 +31,8 @@ type Ticket struct {
 	AssigneeEmail string     `json:"assignee_email"`
 	AssigneeName  string     `json:"assignee_name"`
 	RootCause     string     `json:"root_cause"`
+	AssignedAt    *time.Time `json:"assigned_at,omitempty"`
+	ReopenCount   int        `json:"reopen_count"`
 	Resolution    string     `json:"resolution"`
 	Review        string     `json:"review"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -48,14 +50,16 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 const cols = `id::text, code, title, description, status, severity, source, busi_group_id, app_id, app_service, app_tier,
               creator_email, creator_name, assignee_email, assignee_name,
-              root_cause, resolution, review, created_at, updated_at,
+              root_cause, resolution, review, assigned_at, reopen_count,
+              created_at, updated_at,
               acknowledged_at, resolved_at, closed_at`
 
 func scan(row pgx.Row) (*Ticket, error) {
 	var t Ticket
 	err := row.Scan(&t.ID, &t.Code, &t.Title, &t.Description, &t.Status, &t.Severity, &t.Source,
 		&t.BusiGroupID, &t.AppID, &t.AppService, &t.AppTier, &t.CreatorEmail, &t.CreatorName, &t.AssigneeEmail, &t.AssigneeName,
-		&t.RootCause, &t.Resolution, &t.Review, &t.CreatedAt, &t.UpdatedAt,
+		&t.RootCause, &t.Resolution, &t.Review, &t.AssignedAt, &t.ReopenCount,
+		&t.CreatedAt, &t.UpdatedAt,
 		&t.AckedAt, &t.ResolvedAt, &t.ClosedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
