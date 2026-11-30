@@ -432,33 +432,42 @@ watch(tab, async (t) => {
           </div>
           <div v-if="!teams.length && !teamLoading" class="empty">还没有团队。业务组创建时会自动建同名团队。</div>
 
-          <div v-for="t in teams" :key="t.id" style="border-bottom:1px dashed #F1EFEA;padding:10px 0">
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-              <span class="cell-main">{{ t.name }}</span>
+          <div v-for="t in teams" :key="t.id" style="border-bottom:1px solid var(--border-2);padding:16px 0">
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+              <span style="font-size:15px;font-weight:600">{{ t.name }}</span>
               <span class="pill idle">{{ t.source }}</span>
               <span class="tiny" v-if="t.description">{{ t.description }}</span>
             </div>
-            <div v-if="t.members.length" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-              <span v-for="m in t.members" :key="m.user_id" class="capchip" style="display:inline-flex;align-items:center;gap:5px">
-                {{ m.name || m.email }}
-                <select class="sel" style="width:auto;padding:1px 4px;font-size:11px"
-                        :value="m.role" @change="setRole(t, m, $event.target.value)">
+
+            <!-- 成员列表 -->
+            <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+              <div v-for="m in t.members" :key="m.user_id"
+                   style="display:flex;align-items:center;gap:12px;padding:8px 12px;border:1px solid var(--border-2);border-radius:8px">
+                <span class="avatar" style="width:32px;height:32px;font-size:14px;flex:0 0 auto">{{ (m.name || m.email).charAt(0) }}</span>
+                <div style="flex:1;min-width:0">
+                  <div style="font-size:14px;font-weight:500">{{ m.name || m.email }}</div>
+                  <div class="mono" style="font-size:12px;color:var(--text-3)">{{ m.email }}</div>
+                </div>
+                <select class="sel" :value="m.role" @change="setRole(t, m, $event.target.value)"
+                        style="width:96px;height:30px;font-size:13px">
                   <option value="owner">负责人</option>
                   <option value="member">成员</option>
                 </select>
-                <span style="cursor:pointer" title="移除" @click="removeMember(t, m)">×</span>
-              </span>
+                <button class="btn ghost sm" @click="removeMember(t, m)">移除</button>
+              </div>
+              <div v-if="!t.members.length" class="tiny" style="padding:6px 0">还没有成员</div>
             </div>
-            <div v-else class="tiny" style="margin-top:4px">还没有成员</div>
 
-            <div style="display:flex;gap:6px;margin-top:8px;align-items:center">
-              <input v-model="addMember.userId" placeholder="用户 ID（uuid）"
-                     style="flex:1;padding:5px 8px;font-size:12px;border:1px solid var(--border-2);border-radius:6px" />
-              <select v-model="addMember.role" class="sel" style="width:90px">
+            <!-- 加成员 -->
+            <div style="display:flex;gap:10px;align-items:center">
+              <input v-model="addMember.userId" placeholder="输入用户 ID（uuid）"
+                     @keyup.enter="addMember.teamId = t.id; submitAddMember()"
+                     style="flex:1;height:34px;padding:0 12px;font-size:13px;border:1px solid var(--border-2);border-radius:8px" />
+              <select v-model="addMember.role" class="sel" style="width:96px;height:34px;font-size:13px">
                 <option value="member">成员</option>
                 <option value="owner">负责人</option>
               </select>
-              <button class="btn sm" :disabled="!addMember.userId.trim()"
+              <button class="btn" :disabled="!addMember.userId.trim()"
                       @click="addMember.teamId = t.id; submitAddMember()">加成员</button>
             </div>
           </div>
