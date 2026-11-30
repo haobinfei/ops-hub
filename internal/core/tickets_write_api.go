@@ -2,7 +2,6 @@ package core
 
 import (
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 
@@ -172,12 +171,8 @@ func (s *Server) handleAssignTicket(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAcknowledgeTicket(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		s.withWritableTicket(w, r, id, func(t *ticket.Ticket) (*ticket.Ticket, error) {
-			isAdmin := id.Can("iam:write")
-			if t.AssigneeEmail != "" && t.AssigneeEmail != id.Email && !isAdmin {
-				return nil, fmt.Errorf("%w（这张单指派给了 %s，需要对方确认或由管理员转派）",
-					ticket.ErrBadState, t.AssigneeEmail)
-			}
-			return s.tickets.Acknowledge(r.Context(), t.ID, id.Email, id.Name)
+			// 管理员可以代确认（值班换人、对方不在时不必先转派）
+			return s.tickets.Acknowledge(r.Context(), t.ID, id.Email, id.Name, id.Can("iam:write"))
 		})
 	})(w, r)
 }

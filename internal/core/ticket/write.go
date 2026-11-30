@@ -168,8 +168,9 @@ func (s *Store) Assign(ctx context.Context, id, actorEmail, actorName, assigneeE
 
 // Acknowledge 被指派人确认接手：open → in_progress。
 //
-// 只有被指派人自己（或管理员，由 handler 层判断）能确认。
-func (s *Store) Acknowledge(ctx context.Context, id, email, name string) (*Ticket, error) {
+// force=true 时跳过「必须是本人」的检查（管理员代确认用）。代确认不改被指派人 ——
+// 单子还是他的，只是确认「已经有人在处理了」这件事。
+func (s *Store) Acknowledge(ctx context.Context, id, email, name string, force bool) (*Ticket, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -188,8 +189,8 @@ func (s *Store) Acknowledge(ctx context.Context, id, email, name string) (*Ticke
 	if status != "open" {
 		return nil, fmt.Errorf("%w（当前 %s，只有待处理的工单需要确认接手）", ErrBadState, status)
 	}
-	if assignee != "" && assignee != email {
-		return nil, fmt.Errorf("%w（这张单指派给了 %s）", ErrBadState, assignee)
+	if !force && assignee != "" && assignee != email {
+		return nil, fmt.Errorf("%w（这张单指派给了 %s，需要对方确认或由管理员转派）", ErrBadState, assignee)
 	}
 
 	if _, err := tx.Exec(ctx, `
