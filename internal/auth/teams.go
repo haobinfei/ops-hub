@@ -244,15 +244,25 @@ func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	req.UserID = strings.TrimSpace(req.UserID)
-	if req.UserID == "" {
-		writeErr(w, http.StatusBadRequest, "user_id 不能为空")
+	// 定位用户的引用：优先 ref，其次 email/name，最后 user_id（旧字段）
+	ref := strings.TrimSpace(req.Ref)
+	if ref == "" {
+		ref = strings.TrimSpace(req.Email)
+	}
+	if ref == "" {
+		ref = strings.TrimSpace(req.Name)
+	}
+	if ref == "" {
+		ref = strings.TrimSpace(req.UserID)
+	}
+	if ref == "" {
+		writeErr(w, http.StatusBadRequest, "要提供 email 或 name 或 user_id")
 		return
 	}
 	if req.Role == "" {
 		req.Role = "member"
 	}
-	if err := s.store.AddMember(r.Context(), teamID, req.UserID, req.Role); err != nil {
+	if err := s.store.AddMember(r.Context(), teamID, ref, req.Role); err != nil {
 		switch {
 		case errors.Is(err, errUserNotFound):
 			writeErr(w, http.StatusNotFound, "用户不存在")
