@@ -32,11 +32,22 @@ pub const ROLLBACK_AFTER_FAILS: u32 = 5;
 /// 下载体积上限，防止被喂一个大文件打爆磁盘。
 const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 
+/// 新版本换上后最多给多久"证明自己活着"。
+///
+/// 这个兜底专门对付「新版本一启动就崩」：那种情况下进程根本没机会累加
+/// 上报失败次数（计数器在内存里，每次 systemd 重启都归零），
+/// 光靠 ROLLBACK_AFTER_FAILS 会无限重启、机器彻底失联。
+/// 改成看 pending 的年龄，5 分钟还没确认就退回旧版。
+const PENDING_TIMEOUT_SECS: i64 = 300;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct State {
     /// 刚换上的版本 sha，还没上报成功确认过。上报成功即清空。
     #[serde(default)]
     pending: Option<String>,
+    /// pending 写入时刻（unix 秒）。用来判断「换上多久了还没确认」。
+    #[serde(default)]
+    since: Option<i64>,
     /// 回滚过的版本 sha，永不再试（防止"更新→失败→回滚→又更新"的死循环）。
     #[serde(default)]
     blocked: Option<String>,
@@ -76,9 +87,28 @@ impl State {
         self.pending.is_some()
     }
 
+    /// 换上后超时未确认 → 返回该版本的 sha，调用方应回滚。
+    ///
+    /// 覆盖「新版本启动即崩」：此时上报失败计数器永远是 0，
+    /// 只有时间能证明它起不来。
+    pub fn stale_pending(&self) -> Option<String> {
+        let sha = self.pending.clone()?;
+        let since = self.since?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if now.saturating_sub(since) > PENDING_TIMEOUT_SECS {
+            Some(sha)
+        } else {
+            None
+        }
+    }
+
     /// 上报成功 = 新版本活着 = 确认。清掉 pending。
     pub fn confirm(&mut self) {
         if self.pending.take().is_some() {
+            self.since = None;
             self.save();
         }
     }
@@ -88,6 +118,7 @@ impl State {
         if let Some(p) = &self.pending {
             if p != my_sha {
                 self.pending = None;
+                self.since = None;
                 self.save();
             }
         }
@@ -95,6 +126,10 @@ impl State {
 
     pub fn mark_pending(&mut self, sha: &str) {
         self.pending = Some(sha.to_string());
+        self.since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .ok();
         self.attempts += 1;
         self.save();
     }
@@ -102,6 +137,7 @@ impl State {
     fn block(&mut self, sha: &str) {
         self.blocked = Some(sha.to_string());
         self.pending = None;
+        self.since = None;
         self.save();
     }
 }

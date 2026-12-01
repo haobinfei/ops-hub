@@ -23,7 +23,12 @@ use std::process::exit;
 use std::thread::sleep;
 use std::time::Duration;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+// 版本号优先用 CI 注入的构建标识（sha-xxxxxxx），回落到 Cargo 版本。
+// 用 git sha 而不是 semver：改代码就要能看出变化，靠人记得升版本号迟早忘。
+const VERSION: &str = match option_env!("OPS_HUB_BUILD_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const DEFAULT_INTERVAL: u64 = 60;
 
 #[derive(Debug)]
@@ -265,8 +270,15 @@ fn main() {
     let mut st = update::State::load();
     let self_sha = update::sha256_of(&update::self_path()).unwrap_or_default();
     st.drop_stale_pending(&self_sha);
+
+    // 换上后超时仍未上报成功 —— 多半是「启动即崩」，靠上报失败次数抓不到
+    // （计数器在内存里，每次重启归零）。退回旧版本，否则会无限重启直到失联。
+    if let Some(bad) = st.stale_pending() {
+        update::rollback(&mut st, &bad, "换上后 5 分钟内未上报成功");
+    }
+
     if st.has_pending() {
-        eprintln!("新版本 {} 待确认：上报成功后即生效", self_sha.get(..12).unwrap_or(&self_sha));
+        eprintln!("新版本 {} 待确认：上报成功后即生效", short(&self_sha));
     }
 
     let mut ok_before = false;

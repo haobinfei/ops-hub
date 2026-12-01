@@ -62,6 +62,9 @@ jobs:
       - name: 编译
         working-directory: agent
         run: |
+          # 把 git sha 编进版本号：改代码版本就变，能直接看出 agent 有没有更新成功，
+          # 也不依赖人记得升 Cargo.toml 的 version。
+          export OPS_HUB_BUILD_VERSION="sha-${GITHUB_SHA::7}"
           cargo build --release --target x86_64-unknown-linux-musl
           cargo build --release --target aarch64-unknown-linux-gnu
       - name: 收集产物

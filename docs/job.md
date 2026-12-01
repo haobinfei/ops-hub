@@ -108,6 +108,7 @@ CREATE TABLE core_job_templates (
     spec         jsonb NOT NULL,                   -- {"module":"redis.flush_prefix"} / {"script":"..."}
     params       jsonb NOT NULL DEFAULT '[]',      -- 参数 schema（前端渲表单、服务端校验）
     risk         text NOT NULL DEFAULT 'mid',      -- low | mid | high
+    idempotent   bool NOT NULL DEFAULT true,       -- 重复执行是否安全，决定失联后能不能重派
     approve      jsonb NOT NULL DEFAULT '{}',      -- {"mode":"none|single|dual","roles":["sre"]}
     version      int  NOT NULL DEFAULT 1,
     enabled      bool NOT NULL DEFAULT true,
@@ -135,6 +136,7 @@ CREATE TABLE core_job_runs (
     requester_id uuid,
     reason       text NOT NULL DEFAULT '',
     risk         text NOT NULL DEFAULT 'mid',
+    idempotent   bool NOT NULL DEFAULT true,       -- 快照自模板，派发时不再回查
     state        text NOT NULL DEFAULT 'pending',  -- 见 §7
     approval_id  text NOT NULL DEFAULT '',
     idem_key     text NOT NULL DEFAULT '',         -- 防重复提交
@@ -191,17 +193,37 @@ CREATE TABLE core_job_logs (
 
 保留期 30 天（定时清理）。要更久就落对象存储，别把 PG 当日志库使。
 
-### 4.5 agent 身份（替换全局 token）
+### 4.5 任务事件（给容错留痕）
+
+```sql
+CREATE TABLE core_job_task_events (
+    id      bigserial PRIMARY KEY,
+    task_id uuid NOT NULL REFERENCES core_job_tasks(id) ON DELETE CASCADE,
+    kind    text NOT NULL,      -- lease_renewed | duplicate_blocked | replay | lost | unknown | confirmed
+    detail  text NOT NULL DEFAULT '',
+    ts      timestamptz NOT NULL DEFAULT now()
+);
+```
+
+不是审计（审计记的是"人做了什么"），是**诊断**：`duplicate_blocked` 和 `lease_renewed`
+频繁出现，说明心跳/租约参数不对，而不是"系统很健壮"。这两个计数应该进看板。
+
+### 4.6 agent 身份（替换全局 token）
 
 ```sql
 ALTER TABLE core_agents
     ADD COLUMN agent_id     text NOT NULL DEFAULT '',   -- 稳定标识，注册时分配
     ADD COLUMN secret_hash  text NOT NULL DEFAULT '',   -- sha256(secret)，不存明文
     ADD COLUMN capabilities jsonb NOT NULL DEFAULT '[]',-- ["module:redis.flush_prefix","shell"]
+    ADD COLUMN running_tasks jsonb NOT NULL DEFAULT '[]',-- 心跳上报的在跑 task_id，reaper 判断依据
     ADD COLUMN max_parallel int NOT NULL DEFAULT 1,
     ADD COLUMN enrolled_at  timestamptz;
 CREATE UNIQUE INDEX uniq_agents_agent_id ON core_agents (agent_id) WHERE agent_id <> '';
 ```
+
+`running_tasks` 是这份设计里唯一一个"为了容错而冗余"的字段。它跟 `core_job_tasks.state`
+有重叠，但**不能省**：reaper 必须知道"agent 自己认为它在跑什么"，才能区分"心跳丢了"和
+"任务丢了"。只靠 `last_seen` 判断，就是 §5.3 里那个把作业跑两遍的写法。
 
 **为什么必须换掉全局 `AGENT_TOKEN`**：现在 `agents_api.go` 用一个全局 token 认证注册。做心跳
 够用，做下发不行——拿到任意一台机器的 token，就能冒充所有机器，还能把别人的任务领走。
@@ -271,23 +293,54 @@ RETURNING core_job_tasks.*;
 `map[hostname]*sync.Cond`，挂起的 poll 请求被唤醒。没有通知时最长挂 25 秒后返回空，
 顺便把断掉的连接、死掉副本的 cond 清掉。
 
-### 5.3 租约与重派
+### 5.3 租约与重派：先看心跳，再看租约
 
-cored 每 15 秒跑一次 reaper：
+**不要**写一条 `WHERE lease_until < now()` 就重派的 SQL。那是"网络抖一下就把作业跑两遍"的写法。
 
-```sql
-UPDATE core_job_tasks
-SET state = CASE WHEN attempt >= 3 THEN 'lost' ELSE 'queued' END,
-    agent_id = '', lease_until = NULL,
-    error = '租约超时（agent 未续期）'
-WHERE state IN ('leased','running') AND lease_until < now();
+租约超时只说明"没收到回音"，不说明"没在跑"。真正的判断依据是**心跳里报的 `running_tasks`**：
+
+```
+对每个 state IN ('leased','running') AND lease_until < now() 的 task：
+
+  1. agent.last_seen < 90s 且 running_tasks 含此 task_id
+     → 续租 90s，状态不动。它在跑，只是 finish/log 的回包丢了。
+
+  2. agent.last_seen < 90s 但 running_tasks 不含此 task_id
+     → 置回 queued（attempt 不加）。agent 说自己没跑它；
+       若其实已经跑完，L3 幂等记录会让它直接回放结果（见 §6.2）。
+
+  3. agent.last_seen ≥ 90s（心跳断了）
+     → 按模板的 idempotent 声明分叉，这步不能省：
+        idempotent = true  → 置 queued，attempt+1；attempt > 3 标 lost
+        idempotent = false → 标 unknown，永不自动重派
 ```
 
-**这里有个必须想清楚的语义**：租约超时时任务到底跑没跑完，平台不知道。所以：
+`lost` 和 `unknown` 必须分开：
 
-- 第二次投递时必须带**同一个 task_id**，agent 侧靠幂等记录判断（见 §6.2）
-- 超过 3 次仍未完成 → `lost`，不无限重派。`lost` 在 UI 上必须显眼，它是"需要人上去看一眼"
-  的信号，不是"再等等"
+| 状态 | 含义 | 允许的动作 |
+|---|---|---|
+| `lost` | 确定没跑成（幂等作业重派耗尽） | 直接重跑 |
+| `unknown` | **不知道跑没跑**（非幂等作业失联） | 只能人工确认「已执行」或「重跑」 |
+
+合并成一个状态，等于把"要不要重跑"这个判断权交给了机器。对 `给余额加 10 元` 这种作业，
+机器判断错的代价是钱。
+
+实现上 `running_tasks` 放 `core_agents.running_tasks jsonb`（心跳覆盖写），reaper 一句 join 就够：
+
+```sql
+-- 情况 1：在跑，只续租
+UPDATE core_job_tasks t
+SET lease_until = now() + interval '90 seconds'
+FROM core_agents a
+WHERE a.agent_id = t.agent_id
+  AND a.last_seen > now() - interval '90 seconds'
+  AND a.running_tasks ? t.id::text
+  AND t.state IN ('leased','running')
+  AND t.lease_until < now();
+```
+
+**参数取值**：心跳 30s、租约 90s（容忍连续丢 2 次心跳）、reaper 15s。三个数要满足
+`租约 > 3 × 心跳`，否则网络抖动就会触发重派。
 
 ### 5.4 中止
 
@@ -322,9 +375,33 @@ main
 执行池大小 = `max_parallel`（默认 1，写进注册信息）。同一台机器默认一次只跑一个作业，
 这是作业域的约束，不是性能问题——两个作业同时改同一台机器，出问题是必然的。
 
-### 6.2 幂等（最关键的安全网）
+### 6.2 防重复执行的三层
 
-agent 本地维护 `/var/lib/ops-hub-agent/state.json`：
+重复执行只能"减小概率到接近零"，不能靠单点保证。三层各挡一类失效，缺一层就有洞：
+
+| 层 | 机制 | 挡住的场景 | 失效于 |
+|---|---|---|---|
+| L1 | 心跳带 `running_tasks`，reaper 先看心跳 | 心跳丢包导致的误判重派 | 网络分区超过租约 |
+| L2 | 按 `task_id` 的 `flock` | 任务还在跑、又收到同一 task 的投递 | 进程被重启 |
+| L3 | `state.json` 的 `recent_done` | 进程重启后，已完成的任务被重放 | 记录丢失 / 作业本身不幂等 |
+
+**L2 是最容易被漏掉的一层，但它挡的是最危险的情况**：`kill -9` / systemd restart 之后
+agent 重新 poll，此时租约还没到期或恰好被续上，平台可能把同一个 task 再投一次。L3 这时
+是空的（上一次的结果还没落盘），只有文件锁能挡——所以执行前必须先拿锁：
+
+```rust
+// /run/ops-hub-agent/task-<id>.lock
+let f = File::create(format!("/run/ops-hub-agent/task-{id}.lock"))?;
+match f.try_lock_exclusive() {          // LOCK_EX | LOCK_NB
+    Ok(())  => { /* 继续执行，锁随进程退出自动释放 */ }
+    Err(_)  => { /* 已有实例在跑这个 task → 直接忽略本次投递 */ }
+}
+```
+
+用 `flock` 而不是 pid 文件：pid 文件会过时（PID 复用），`flock` 随进程消亡自动释放，
+不需要清理逻辑。
+
+**L3 的记录格式**：
 
 ```json
 {
@@ -333,12 +410,18 @@ agent 本地维护 `/var/lib/ops-hub-agent/state.json`：
 }
 ```
 
-`recent_done` 保留最近 200 条（或 24 小时）。收到任务时：
+保留最近 200 条（或 24 小时）。收到任务时：
 
 - `task_id` 在 `recent_done` 里 → **不执行**，直接把结果重放给 `/finish`
-- 否则正常执行，完成时先写 `state.json`（fsync），再上报 `/finish`
+- 否则拿锁、执行，完成时**先写 `state.json`（fsync），再上报 `/finish`**
 
-顺序不能反：**先落盘再上报**。反了的话"上报成功但本地没记"→ 平台重派 → 重复执行。
+顺序不能反。反了的话"上报成功但本地没记"→ 平台重派 → 重复执行。
+
+**`/finish` 必须自己幂等**：`UPDATE ... WHERE id = $1 AND state IN ('leased','running','unknown')`，
+已完成的 task 再收到 finish 直接返回 200 不报错——agent 会重试上报，不能因为重试就 409。
+
+**每层被触发都要留痕**：重复投递被锁挡住、幂等回放、租约续期，都落一条
+`core_job_task_events`，并计数。这些计数突然升高说明心跳/租约参数不对，而不是"系统很健壮"。
 
 ### 6.3 日志上报
 
@@ -364,15 +447,27 @@ pending ──批──▶ running ──┬─▶ succeeded   (全部 task 成�
 
 ```
 queued ──取走──▶ leased ──agent 开始──▶ running ──┬─▶ succeeded
-  │                                               └─▶ failed
+  │                                               ├─▶ failed
+  │                                               └─▶ unknown   (失联且非幂等)
   ├──取消──▶ canceled
-  └──租约超时×3──▶ lost
+  ├──幂等作业租约超时×3──▶ lost
+  └──非幂等作业失联───────▶ unknown
 ```
 
 `pending` 是"等审批"。审批通过后 `pending → running` 并把所有 task 一次性插入 `queued`。
 
+**`unknown` 是终态，且不可自动离开**：只能由人「确认已执行」（→ succeeded/failed，填实际结果）
+或「重跑」（新建一个 task，不复用原 task_id——复用会把两次执行的日志混在一起）。
+
 **run 的终态由 task 汇总得出**，不要单独维护——单独维护就会出现"run 显示成功但有 task 失败"
-这种没法解释的状态。
+这种没法解释的状态。汇总规则：
+
+| task 集合 | run |
+|---|---|
+| 全部 succeeded | succeeded |
+| 全部 failed / lost / canceled | failed（canceled 单独记） |
+| 混合 | partial |
+| 含 unknown | **partial + 标记"需人工确认"**，不自动进 succeeded |
 
 ---
 
@@ -413,10 +508,16 @@ queued ──取走──▶ leased ──agent 开始──▶ running ──�
 ## 9. 可观测性与审计
 
 - 每个 task 落 `started_at / finished_at / exit_code / attempt`，`attempt > 1` 在 UI 上标黄
-- `lost` 单独一个颜色，并且要有"这台机器上到底跑没跑"的排查指引（看 agent 本地 state.json）
-- 审计走现有 `audit` 域：`job.create` / `job.approve` / `job.cancel` / `job.retry`
+- `lost` 和 `unknown` 各自一个颜色，语义不同不能混：
+  - `lost` → "确认没跑成"，给一个「重跑」按钮
+  - `unknown` → **"不知道跑没跑"**，给两个按钮：「确认已执行」（填实际结果）/「重跑」，
+    并要求填一句判断依据（写进审计）。页面上要直接给排查指引：`systemctl status ops-hub-agent`、
+    `/var/lib/ops-hub-agent/state.json`、目标机上的业务日志
+- 审计走现有 `audit` 域：`job.create` / `job.approve` / `job.cancel` / `job.retry` / `job.confirm_unknown`
 - 关键指标：`job_task_duration`、`job_task_failed_total{reason}`、`agent_online`、
-  `job_queue_depth{host}`（后者长期 > 0 说明批量太小或机器卡住）
+  `job_queue_depth{host}`（长期 > 0 说明批量太小或机器卡住）
+- **诊断指标**（这两个升高是报警信号，不是好事）：`job_lease_renewed_total`、
+  `job_duplicate_blocked_total`
 
 ---
 
