@@ -201,6 +201,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          # fetch-depth: 0 是必须的：要跟 github.event.before 做 diff 判断 agent/
+          # 有没有变化。默认 depth=1 时 before 不在本地，cat-file 失败 →
+          # 判断被跳过 → 每次 CI 都改写 sha256。
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
