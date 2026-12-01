@@ -82,18 +82,28 @@ async function removeServer(n) {
 
 // ---------- agent 安装命令 ----------
 const installCmd = ref(null);
+const pickedServer = ref('');   // 当前选中的平台地址（可改）
 
 async function showInstall() {
   try {
     const d = await api.agentInstallCommand();
     installCmd.value = d;
+    pickedServer.value = d.external || '';
   } catch (e) {
     toast(e.message || '获取安装命令失败', 'bad');
   }
 }
 
+// 命令随地址实时拼 —— 用户切内网/改地址不用重新请求
+const installText = computed(() => {
+  const c = installCmd.value;
+  const server = (pickedServer.value || '').trim().replace(/\/+$/, '');
+  if (!c || !c.token || !server) return '';
+  return `curl -fsSL ${server}/agent/install.sh | sudo bash -s -- --server ${server} --token ${c.token}`;
+});
+
 async function copyCmd() {
-  const text = installCmd.value?.command || '';
+  const text = installText.value;
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
@@ -375,21 +385,32 @@ onMounted(load);
             服务端没有配置 AGENT_TOKEN，安装命令不可用
           </div>
           <template v-else>
+            <div class="fld" style="margin-bottom:10px">
+              <label>平台地址（内网机器要改成内网地址，否则装不上）</label>
+              <div class="tabs" style="margin-bottom:6px">
+                <span class="tab" :class="{ on: pickedServer === installCmd.external }"
+                      @click="pickedServer = installCmd.external">公网</span>
+                <span v-if="installCmd.internal" class="tab"
+                      :class="{ on: pickedServer === installCmd.internal }"
+                      @click="pickedServer = installCmd.internal">内网</span>
+              </div>
+              <input v-model="pickedServer" placeholder="https://hub.ss-vip.cn 或 http://192.168.1.100:30080" />
+            </div>
             <p class="tiny" style="margin-bottom:8px">
               在目标机器上以 root 执行（会自动下载二进制、装 systemd 服务并注册）：
             </p>
             <pre class="mono" style="background:var(--bg-2,#FAF9F7);padding:12px;border-radius:8px;
-                 font-size:11.5px;white-space:pre-wrap;word-break:break-all;margin:0">{{ installCmd.command }}</pre>
+                 font-size:11.5px;white-space:pre-wrap;word-break:break-all;margin:0">{{ installText || '（地址为空）' }}</pre>
             <p class="tiny" style="margin-top:10px">
-              平台地址：<span class="mono">{{ installCmd.server }}</span><br />
               装完后机器会出现在下面的列表里（约 1 分钟内）。<br />
+              <b>内网安装</b>：命令里的地址换成内网 VIP / 节点 IP 即可，agent 的安装和上报都走内网，不出公网。<br />
               需要额外标签（机房/角色）可以在机器上编辑 <span class="mono">/etc/ops-hub-agent.labels</span>。
             </p>
           </template>
         </div>
         <div class="mf">
           <button class="btn ghost sm" @click="installCmd = null">关闭</button>
-          <button v-if="installCmd.token_configured" class="btn sm" @click="copyCmd">复制命令</button>
+          <button v-if="installCmd.token_configured && installText" class="btn sm" @click="copyCmd">复制命令</button>
         </div>
       </div>
     </div>

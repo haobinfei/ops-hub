@@ -68,6 +68,12 @@ spec:
                   key: AGENT_TOKEN
                   optional: true
             {{- end }}
+            # 内网安装地址：给「访问不了公网域名的服务器」用（内网 VIP / 节点 IP）。
+            # 留空则不提供内网选项；填了之后安装弹窗可以切换公网/内网。
+            {{- with .Values.opsHub.core.agentInternalURL }}
+            - name: AGENT_INTERNAL_URL
+              value: {{ . | quote }}
+            {{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 2

@@ -63,12 +63,34 @@ URL="${SERVER}/agent/ops-hub-agent-linux-${ARCH}"
 echo "==> 下载 $URL"
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
+
+download_ok=0
 if command -v curl >/dev/null 2>&1; then
-  curl -fsSL "$URL" -o "$TMP"
+  curl -fsSL "$URL" -o "$TMP" && download_ok=1
 elif command -v wget >/dev/null 2>&1; then
-  wget -qO "$TMP" "$URL"
+  wget -qO "$TMP" "$URL" && download_ok=1
 else
   echo "需要 curl 或 wget" >&2; exit 2
+fi
+
+if [ "$download_ok" -ne 1 ]; then
+  echo "" >&2
+  echo "❌ 下载失败：$URL" >&2
+  echo "   如果这台机器访问不了 $SERVER（比如只能走内网），请在平台的" >&2
+  echo "   「资产 → 服务器 → 安装 agent」里切到内网地址，重新复制命令。" >&2
+  exit 1
+fi
+
+# 校验拿到的是真的 ELF，不是一段 HTML。
+# nginx 的 try_files 会把不存在的路径兜底成 index.html 并返回 200，
+# 不校验的话会把首页当二进制装上，运行时报 exec format error，很难查。
+magic=$(head -c 4 "$TMP" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')
+if [ "$magic" != "7f454c46" ]; then
+  echo "" >&2
+  echo "❌ 下载到的不是可执行文件（地址不对，或者该路径没有 agent 二进制）" >&2
+  echo "   URL: $URL" >&2
+  echo "   确认平台镜像里已经包含 /agent/ 下的构建产物。" >&2
+  exit 1
 fi
 
 echo "==> 安装到 $BIN"

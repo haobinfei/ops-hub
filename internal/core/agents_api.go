@@ -12,7 +12,6 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -145,8 +144,11 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 
 // handleAgentInstallCommand GET /api/v1/agents/install-command
 //
-// 给页面「安装 agent」弹窗用：返回一条可直接粘贴执行的命令。
-// token 只在有这个能力的人请求时才下发 —— 所以权限比列表严一档（asset:write）。
+// 给页面「安装 agent」弹窗用。返回 token 和两个候选地址，命令由前端拼 ——
+// 这样用户能就地切换公网/内网，或者自己填一个地址，不用每换一种就多一个接口。
+//
+// 为什么要内网地址：不是所有服务器都能出网。内网机器访问不了公网域名，
+// 但通常能直连内网 VIP / 节点 IP，这时安装和上报都走内网。
 func (s *Server) handleAgentInstallCommand(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		if !id.Can(authz.AssetWrite) {
@@ -154,30 +156,26 @@ func (s *Server) handleAgentInstallCommand(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		token := strings.TrimSpace(os.Getenv("AGENT_TOKEN"))
-		// 从请求本身推断平台地址：用户从哪个域名访问，命令里就用哪个。
+
+		// 对外地址：用户从哪个域名访问就用哪个。
 		//
 		// scheme 默认 https，**不要信 X-Forwarded-Proto**：流量是
 		// 客户端 → istio gateway → nginx → core，istio 到 nginx 那段是 http，
 		// nginx 的 $scheme 于是变成 http 并覆盖了这个头，实际对外是 https
 		// （实测就踩了：生成出来的命令里是 http://hub.ss-vip.cn）。
-		// 只有 Host 是本机地址时才当成 http（本地开发）。
 		scheme := "https"
 		if h := r.Host; strings.HasPrefix(h, "localhost") || strings.HasPrefix(h, "127.0.0.1") {
 			scheme = "http"
 		}
-		server := scheme + "://" + r.Host
+		external := scheme + "://" + r.Host
 
-		cmd := ""
-		if token != "" {
-			// 显式带 --server：脚本里的默认域名只在标准部署时对，换域名时不至于装错。
-			// curl 用 -f：万一 install.sh 404 了，别把一段 HTML 当脚本塞给 bash。
-			cmd = fmt.Sprintf(
-				"curl -fsSL %s/agent/install.sh | sudo bash -s -- --server %s --token %s",
-				server, server, token)
-		}
+		// 内网地址：由部署配置提供（AGENT_INTERNAL_URL），留空表示不提供内网选项。
+		internal := strings.TrimRight(strings.TrimSpace(os.Getenv("AGENT_INTERNAL_URL")), "/")
+
 		writeJSON(w, http.StatusOK, map[string]any{
-			"server":           server,
-			"command":          cmd,
+			"token":            token,
+			"external":         external,
+			"internal":         internal,
 			"token_configured": token != "",
 		})
 	})(w, r)
