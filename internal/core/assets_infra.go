@@ -256,6 +256,11 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 			nd.CPUCores = float64(a.CPUCores)
 			nd.MemBytes = float64(a.MemBytes)
 			nd.MemUsed = float64(a.MemUsed)
+			// 机房在安装 agent 时就带上（--idc），随 labels 一起上报，
+			// 免得装完还要逐台手工补。人工登记的值在后面覆盖它。
+			if v := strings.TrimSpace(a.Labels["idc"]); v != "" {
+				nd.IDC = v
+			}
 		}
 	}
 
@@ -270,8 +275,11 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 			if nd.IP == "" {
 				nd.IP = reg.IP
 			}
-			nd.Role, nd.Team, nd.Owner, nd.IDC, nd.Note =
-				reg.Role, reg.Team, reg.Owner, reg.IDC, reg.Note
+			nd.Role, nd.Team, nd.Owner, nd.Note = reg.Role, reg.Team, reg.Owner, reg.Note
+			// 机房：以人工登记为准（agent 带来的只是安装时的初始值）
+			if reg.IDC != "" {
+				nd.IDC = reg.IDC
+			}
 		}
 	}
 
@@ -313,6 +321,38 @@ func (s *Server) listServerRegistry(ctx context.Context) ([]Node, error) {
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// handleListOwners GET /api/v1/assets/owners
+//
+// 给「负责人」下拉用。只返回 id/name/email 三个字段 —— 不是完整的用户管理接口，
+// 所以不要求 iam:manage（资产管理员也得能选人），也不暴露角色/状态/团队。
+func (s *Server) handleListOwners(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.AssetWrite) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.AssetWrite)
+			return
+		}
+		rows, err := s.db.Query(r.Context(), `
+			SELECT id::text, name, email FROM users
+			WHERE status = 'active' ORDER BY name, email`)
+		if err != nil {
+			log.Printf("查询用户列表失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		defer rows.Close()
+		out := make([]map[string]string, 0, 32)
+		for rows.Next() {
+			var uid, name, email string
+			if err := rows.Scan(&uid, &name, &email); err != nil {
+				writeErr(w, http.StatusInternalServerError, "查询失败")
+				return
+			}
+			out = append(out, map[string]string{"id": uid, "name": name, "email": email})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"users": out})
+	})(w, r)
 }
 
 // handleUpsertServer PUT /api/v1/assets/servers/{hostname} —— 登记/编辑

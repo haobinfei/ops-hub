@@ -19,6 +19,8 @@ const loading = ref(false);
 
 const middleware = ref([]);
 const nodes = ref([]);
+const owners = ref([]);      // 可选负责人（平台用户）
+const installIdc = ref('');  // 安装时指定的机房
 
 // 按子页懒加载：切到哪页查哪页，服务台账的团队筛选不影响另两页
 async function load() {
@@ -34,6 +36,13 @@ async function load() {
     } else if (page.value.k === 'nodes') {
       const d = await api.listNodes();
       nodes.value = d.nodes || [];
+      // 负责人下拉用；没权限就留空（表单会退化成只读提示）
+      try {
+        const u = await api.listOwners();
+        owners.value = u.users || [];
+      } catch {
+        owners.value = [];
+      }
     }
   } catch (e) {
     toast(e.message || '加载失败', 'bad');
@@ -89,6 +98,7 @@ async function showInstall() {
     const d = await api.agentInstallCommand();
     installCmd.value = d;
     pickedServer.value = d.external || '';
+    installIdc.value = '';
   } catch (e) {
     toast(e.message || '获取安装命令失败', 'bad');
   }
@@ -99,7 +109,10 @@ const installText = computed(() => {
   const c = installCmd.value;
   const server = (pickedServer.value || '').trim().replace(/\/+$/, '');
   if (!c || !c.token || !server) return '';
-  return `curl -fsSL ${server}/agent/install.sh | sudo bash -s -- --server ${server} --token ${c.token}`;
+  // 机房在安装时就带上，省得装完逐台补
+  const idc = installIdc.value.trim();
+  const idcArg = idc ? ` --idc ${JSON.stringify(idc)}` : '';
+  return `curl -fsSL ${server}/agent/install.sh | sudo bash -s -- --server ${server} --token ${c.token}${idcArg}`;
 });
 
 async function copyCmd() {
@@ -114,6 +127,13 @@ async function copyCmd() {
 }
 
 // 服务器状态：不在集群 / 未就绪 / Ready
+// 台账里存 email（唯一），表格显示姓名；映射不到就直接显示原值
+function ownerName(email) {
+  if (!email) return '';
+  const u = owners.value.find((x) => x.email === email);
+  return u ? u.name : email;
+}
+
 // 心跳在线即为存活 —— 能上报就说明机器活着。
 // 没装 agent 的机器只能靠人工登记（台账条目），标成「未安装」。
 function serverState(n) {
@@ -331,7 +351,7 @@ onMounted(load);
                 <span v-if="n.team" class="pill idle">{{ n.team }}</span>
                 <span v-else class="tiny">未登记</span>
               </td>
-              <td class="dim">{{ n.owner || '—' }}</td>
+              <td class="dim">{{ ownerName(n.owner) || '—' }}</td>
               <td class="dim">{{ n.idc || '—' }}</td>
               <td class="mono dim" style="font-size:11.5px">{{ n.ip || '—' }}</td>
               <td class="mono">{{ n.cpu_cores ? n.cpu_cores + ' 核' : '—' }}</td>
@@ -395,6 +415,10 @@ onMounted(load);
               </div>
               <input v-model="pickedServer" placeholder="https://hub.ss-vip.cn 或 http://192.168.1.100:30080" />
             </div>
+            <div class="fld" style="margin-bottom:10px">
+              <label>机房 / 位置（可选，装完也能在平台上改）</label>
+              <input v-model="installIdc" placeholder="如：北京-亦庄-A01" />
+            </div>
             <p class="tiny" style="margin-bottom:8px">
               在目标机器上以 root 执行（会自动下载二进制、装 systemd 服务并注册）：
             </p>
@@ -441,7 +465,18 @@ onMounted(load);
               <option v-for="t in ['platform', 'serving']" :key="t" :value="t">{{ t }}</option>
             </select>
           </div>
-          <div class="fld"><label>负责人</label><input v-model="serverForm.owner" placeholder="张三" /></div>
+          <div class="fld">
+            <label>负责人</label>
+            <select v-model="serverForm.owner">
+              <option value="">未指定</option>
+              <option v-for="u in owners" :key="u.id" :value="u.email">
+                {{ u.name }}（{{ u.email }}）
+              </option>
+            </select>
+            <div v-if="!owners.length" class="tiny" style="margin-top:4px">
+              读不到用户列表（需要 asset:write 权限），保存时会保留原值。
+            </div>
+          </div>
           <div class="fld"><label>机房 / 位置</label><input v-model="serverForm.idc" placeholder="北京-亦庄 A01" /></div>
           <div class="fld"><label>备注</label><input v-model="serverForm.note" placeholder="用途说明" /></div>
         </div>

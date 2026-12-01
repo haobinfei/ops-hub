@@ -93,6 +93,7 @@ export const api = {
   listNodes: () => request('/api/v1/assets/nodes'),
   upsertServer: (hostname, payload) =>
     request(`/api/v1/assets/servers/${encodeURIComponent(hostname)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  listOwners: () => request('/api/v1/assets/owners'),
   agentInstallCommand: () => request('/api/v1/agents/install-command'),
   listAgents: () => request('/api/v1/agents'),
   deleteServer: (hostname) =>

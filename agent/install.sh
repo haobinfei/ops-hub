@@ -15,6 +15,7 @@ set -euo pipefail
 
 SERVER="${OPS_HUB_SERVER:-https://hub.ss-vip.cn}"
 TOKEN="${OPS_HUB_TOKEN:-}"
+IDC="${OPS_HUB_IDC:-}"
 BIN=/usr/local/bin/ops-hub-agent
 ENV_FILE=/etc/ops-hub-agent.env
 UNIT=/etc/systemd/system/ops-hub-agent.service
@@ -25,12 +26,14 @@ while [ $# -gt 0 ]; do
     --token) TOKEN="${2:-}"; shift 2 ;;
     --server) SERVER="${2:-}"; shift 2 ;;
     --labels) LABELS_FILE="${2:-}"; shift 2 ;;
+    --idc) IDC="${2:-}"; shift 2 ;;
     -h|--help)
       cat <<'EOF'
-用法: install.sh --token <TOKEN> [--server URL] [--labels FILE]
+用法: install.sh --token <TOKEN> [--server URL] [--idc 机房] [--labels FILE]
 
   --token   平台生成的 agent 注册 token（必填）
   --server  平台地址，默认 https://hub.ss-vip.cn
+  --idc     机房/位置，写进标签随注册上报（装完也能在平台上改）
   --labels  额外的标签文件（每行 key=value），会随注册一起上报
 
 安装后用 systemctl status ops-hub-agent 查看状态。
@@ -111,6 +114,16 @@ if [ ! -f "$LABELS_FILE" ]; then
 # 例：idc=北京-亦庄-A01
 #     role=db
 EOF
+fi
+
+# 机房：安装时带上就不用手工补。写进标签文件，agent 每轮心跳都会带上。
+# 替换已有 idc 行（重装时可能换了机房），其他标签保持不动。
+if [ -n "$IDC" ]; then
+  tmpf="${LABELS_FILE}.tmp"
+  grep -v '^idc=' "$LABELS_FILE" 2>/dev/null > "$tmpf" || true
+  printf 'idc=%s\n' "$IDC" >> "$tmpf"
+  mv "$tmpf" "$LABELS_FILE"
+  echo "==> 机房标记：$IDC（写入 $LABELS_FILE）"
 fi
 
 echo "==> 安装 systemd 服务"
