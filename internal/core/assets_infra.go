@@ -19,9 +19,13 @@ import (
 )
 
 // middlewareKinds 中间件命名空间 → 种类。集中一处，新增一种加一行即可。
+//
+// postgres：平台共享 PG（68-postgresql.yaml）
+// datastore：serving 的 PG HA（84-test-datastore.yaml）
 var middlewareKinds = map[string]string{
-	"postgres": "postgresql",
-	"redis":    "redis",
+	"postgres":  "postgresql",
+	"datastore": "postgresql",
+	"redis":     "redis",
 }
 
 // Middleware 一个中间件实例。
@@ -87,13 +91,15 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 			Kind: kind, Name: pod, Namespace: ns, Team: nsTeam[ns],
 		}
 	}
-	if len(byKey) == 0 {
-		return []Middleware{}, nil
-	}
-
-	// 2) 在线状态：pg_up / redis_up（instance 里带 pod 名或 IP，用前缀匹配回填）
+	// 2) 在线状态：pg_up / redis_up。同时做兜底 —— exporter 有实例但 pod 没扫到
+	//    （中间件跑在 k8s 外、或 pod 名与 instance 对不上）时，按 instance 建一条，
+	//    否则这些实例会从台账里彻底消失，比「归属未知」更糟。
 	if err := s.fillUp(ctx, byKey); err != nil {
 		log.Printf("查询中间件在线状态失败（降级为未知）: %v", err)
+	}
+
+	if len(byKey) == 0 {
+		return []Middleware{}, nil
 	}
 
 	// 3) 各自的关键指标
@@ -122,14 +128,27 @@ func (s *Server) fillUp(ctx context.Context, byKey map[string]*Middleware) error
 		if err != nil {
 			continue // 一种查不到不影响另一种
 		}
+		kind := "postgresql"
+		if metric == "redis_up" {
+			kind = "redis"
+		}
 		for _, x := range samples {
 			inst := x.Metric["instance"]
 			if inst == "" {
 				inst = x.Metric["pod"]
 			}
+			matched := false
 			for _, m := range byKey {
 				if strings.Contains(inst, m.Name) {
 					m.Up = x.Value >= 1
+					matched = true
+				}
+			}
+			// 兜底：exporter 报了这个实例但没对应 pod，单独建一条
+			if !matched && inst != "" {
+				key := "ext/" + inst
+				if _, ok := byKey[key]; !ok {
+					byKey[key] = &Middleware{Kind: kind, Name: inst, Up: x.Value >= 1}
 				}
 			}
 		}
@@ -225,11 +244,15 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 		return nil, err
 	}
 
-	// Ready 状态 + 压力条件
-	if v, err := s.vm.query(ctx, `kube_node_status_condition{status="true"}`); err == nil {
+	// Ready 状态 + 压力条件。
+	//
+	// ⚠️ 必须判 Value：KSM 对每个 condition 导出 status=true/false/unknown 三条序列，
+	// 值为 1 表示「当前处于该状态」。只看标签不看值，会把所有压力条件都算成存在
+	// （实测 3 个 Ready 节点全显示 Disk/Memory/PID/Network 压力，就是这个错）。
+	if v, err := s.vm.query(ctx, `kube_node_status_condition`); err == nil {
 		for _, x := range v {
 			n := x.Metric["node"]
-			if n == "" {
+			if n == "" || x.Value < 1 {
 				continue
 			}
 			nd := ensure(n)
@@ -237,8 +260,10 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 			if cond == "Ready" {
 				nd.Ready = true
 			} else {
-				// DiskPressure / MemoryPressure / PIDPressure / NetworkUnavailable
-				nd.Conditions = append(nd.Conditions, cond)
+				// 只有 status="true" 且值 1 才是「真存在这个压力」
+				if x.Metric["status"] == "true" {
+					nd.Conditions = append(nd.Conditions, cond)
+				}
 			}
 		}
 	}
