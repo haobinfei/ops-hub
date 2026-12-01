@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -59,15 +60,20 @@ func Reconcile(ctx context.Context, db *pgxpool.Pool, st *StateStore, sink Sink,
 		return stats, fmt.Errorf("读取 firing 记录失败: %w", err)
 	}
 	type firingRec struct{ ruleID, ruleName, team string }
+	// key 用**裸指纹**：库里存的是 ticketFingerprint 拼好的 ruleID/fp，
+	// 而 Redis 的状态 key 和 Sink 入参用的都是裸 fp。直接拿库里的值去查状态
+	// 永远查不到，交给 Sink 还会被再拼一次 ruleID（ruleID/ruleID/fp），
+	// 补出来的 resolved 写到别的键上——幽灵照样修不掉。
 	dbFiring := map[string]firingRec{}
 	for rows.Next() {
-		var fp string
+		var fullFP string
 		var rec firingRec
-		if err := rows.Scan(&fp, &rec.ruleID, &rec.ruleName, &rec.team); err != nil {
+		if err := rows.Scan(&fullFP, &rec.ruleID, &rec.ruleName, &rec.team); err != nil {
 			rows.Close()
 			return stats, err
 		}
-		dbFiring[fp] = rec
+		bare := strings.TrimPrefix(fullFP, rec.ruleID+"/")
+		dbFiring[bare] = rec
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
