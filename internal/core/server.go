@@ -107,6 +107,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/assets/middleware", s.handleListMiddleware)
 	s.mux.HandleFunc("GET /api/v1/assets/nodes", s.handleListNodes)
 	s.mux.HandleFunc("GET /api/v1/assets/owners", s.handleListOwners)
+	s.mux.HandleFunc("GET /api/v1/assets/idcs", s.handleListIDCs)
+	s.mux.HandleFunc("PUT /api/v1/assets/idcs/{name}", s.handleUpsertIDC)
+	s.mux.HandleFunc("DELETE /api/v1/assets/idcs/{name}", s.handleDeleteIDC)
 	s.mux.HandleFunc("PUT /api/v1/assets/servers/{hostname}", s.handleUpsertServer)
 	s.mux.HandleFunc("DELETE /api/v1/assets/servers/{hostname}", s.handleDeleteServer)
 

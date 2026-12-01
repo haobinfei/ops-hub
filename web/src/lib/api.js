@@ -94,6 +94,11 @@ export const api = {
   upsertServer: (hostname, payload) =>
     request(`/api/v1/assets/servers/${encodeURIComponent(hostname)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   listOwners: () => request('/api/v1/assets/owners'),
+  listIdcs: () => request('/api/v1/assets/idcs'),
+  upsertIdc: (name, payload) =>
+    request(`/api/v1/assets/idcs/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteIdc: (name) =>
+    request(`/api/v1/assets/idcs/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   agentInstallCommand: () => request('/api/v1/agents/install-command'),
   listAgents: () => request('/api/v1/agents'),
   deleteServer: (hostname) =>

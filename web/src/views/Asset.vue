@@ -20,6 +20,7 @@ const loading = ref(false);
 const middleware = ref([]);
 const nodes = ref([]);
 const owners = ref([]);      // 可选负责人（平台用户）
+const idcs = ref([]);        // 机房字典
 const installIdc = ref('');  // 安装时指定的机房
 
 // 按子页懒加载：切到哪页查哪页，服务台账的团队筛选不影响另两页
@@ -42,6 +43,12 @@ async function load() {
         owners.value = u.users || [];
       } catch {
         owners.value = [];
+      }
+      try {
+        const i = await api.listIdcs();
+        idcs.value = i.idcs || [];
+      } catch {
+        idcs.value = [];
       }
     }
   } catch (e) {
@@ -85,6 +92,49 @@ async function removeServer(n) {
     await load();
     toast('已删除登记');
   } catch (e) {
+    toast(e.message || '删除失败', 'bad');
+  }
+}
+
+// ---------- 机房管理 ----------
+const idcPanel = ref(false);
+const idcForm = ref({ name: '', location: '', note: '' });
+
+function openIdcPanel() {
+  idcForm.value = { name: '', location: '', note: '' };
+  idcPanel.value = true;
+}
+
+function editIdc(i) {
+  idcForm.value = { name: i.name, location: i.location || '', note: i.note || '' };
+}
+
+async function saveIdc() {
+  const f = idcForm.value;
+  if (!f.name.trim()) {
+    toast('机房名必填', 'bad');
+    return;
+  }
+  try {
+    await api.upsertIdc(f.name.trim(), { location: f.location, note: f.note });
+    idcForm.value = { name: '', location: '', note: '' };
+    const d = await api.listIdcs();
+    idcs.value = d.idcs || [];
+    toast('已保存');
+  } catch (e) {
+    toast(e.message || '保存失败', 'bad');
+  }
+}
+
+async function removeIdc(i) {
+  if (!confirm(`删除机房「${i.name}」？`)) return;
+  try {
+    await api.deleteIdc(i.name);
+    const d = await api.listIdcs();
+    idcs.value = d.idcs || [];
+    toast('已删除');
+  } catch (e) {
+    // 后端会拒绝「还有服务器在用」的删除，把原因原样带出来
     toast(e.message || '删除失败', 'bad');
   }
 }
@@ -205,8 +255,9 @@ onMounted(load);
         <button class="btn ghost" :class="{ 'is-off': !can('asset:export') }" @click="exportCSV">导出</button>
         <button class="btn ghost" :class="{ 'is-off': !can('asset:write') }" @click="guard('asset:write', '归属变更')">变更归属</button>
       </template>
-      <template v-else-if="page.k === 'nodes' && can('asset:write')">
-        <button class="btn ghost" @click="showInstall">安装 agent</button>
+      <template v-else-if="page.k === 'nodes'">
+        <button v-if="can('asset:write')" class="btn ghost" @click="openIdcPanel">机房</button>
+        <button v-if="can('asset:write')" class="btn ghost" @click="showInstall">安装 agent</button>
       </template>
     </PageHead>
 
@@ -395,6 +446,55 @@ onMounted(load);
     </template>
     <TodoPanel v-else :page="page" />
 
+    <datalist id="idc-options">
+      <option v-for="i in idcs" :key="i.name" :value="i.name">{{ i.location }}</option>
+    </datalist>
+
+    <!-- 机房管理弹窗 -->
+    <div v-if="idcPanel" class="modal-bg" @click.self="idcPanel = false">
+      <div class="modal" style="max-width:720px">
+        <h3>机房</h3>
+        <div class="mb">
+          <div class="fld"><label>机房名</label><input v-model="idcForm.name" placeholder="如：北京-亦庄-A01" /></div>
+          <div class="fld"><label>地址</label><input v-model="idcForm.location" placeholder="如：北京市大兴区" /></div>
+          <div class="fld"><label>备注</label><input v-model="idcForm.note" placeholder="可选" /></div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <button class="btn sm" @click="saveIdc">保存</button>
+            <button class="btn ghost sm" @click="idcForm = { name: '', location: '', note: '' }">清空</button>
+          </div>
+        </div>
+        <div class="card" style="margin-top:12px">
+          <table>
+            <thead>
+              <tr>
+                <th>机房</th>
+                <th style="width:180px">地址</th>
+                <th style="width:90px">服务器</th>
+                <th style="width:110px"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="i in idcs" :key="i.name">
+                <td><div class="cell-main">{{ i.name }}</div></td>
+                <td class="dim">{{ i.location || '—' }}</td>
+                <td class="mono">{{ i.servers }} 台</td>
+                <td style="text-align:right;white-space:nowrap">
+                  <button class="btn ghost sm" @click="editIdc(i)">编辑</button>
+                  <button class="btn ghost sm" :disabled="i.servers > 0" @click="removeIdc(i)">删</button>
+                </td>
+              </tr>
+              <tr v-if="!idcs.length">
+                <td colspan="4"><div class="empty">还没有机房。在上面填一个名字保存即可。</div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="mf">
+          <button class="btn ghost sm" @click="idcPanel = false">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 安装 agent 弹窗 -->
     <div v-if="installCmd" class="modal-bg" @click.self="installCmd = null">
       <div class="modal" style="max-width:720px">
@@ -417,7 +517,7 @@ onMounted(load);
             </div>
             <div class="fld" style="margin-bottom:10px">
               <label>机房 / 位置（可选，装完也能在平台上改）</label>
-              <input v-model="installIdc" placeholder="如：北京-亦庄-A01" />
+              <input v-model="installIdc" list="idc-options" placeholder="选择已有，或输入新机房" />
             </div>
             <p class="tiny" style="margin-bottom:8px">
               在目标机器上以 root 执行（会自动下载二进制、装 systemd 服务并注册）：
@@ -477,7 +577,10 @@ onMounted(load);
               读不到用户列表（需要 asset:write 权限），保存时会保留原值。
             </div>
           </div>
-          <div class="fld"><label>机房 / 位置</label><input v-model="serverForm.idc" placeholder="北京-亦庄 A01" /></div>
+          <div class="fld">
+            <label>机房 / 位置</label>
+            <input v-model="serverForm.idc" list="idc-options" placeholder="选择已有，或输入新机房" />
+          </div>
           <div class="fld"><label>备注</label><input v-model="serverForm.note" placeholder="用途说明" /></div>
         </div>
         <div class="mf">
