@@ -101,6 +101,7 @@ func (e *Engine) Reload(all []Rule) {
 		}
 	}
 	e.mu.Lock()
+	prevRules := e.rules
 	prev := len(e.rules)
 	e.rules = sharded
 	e.all = all
@@ -108,6 +109,45 @@ func (e *Engine) Reload(all []Rule) {
 	if prev != len(sharded) {
 		log.Printf("规则已重载：%d → %d 条（本副本分片 %d/%d）",
 			prev, len(sharded), e.Shard.Index, e.Shard.Total)
+	}
+	// 下线规则要收尾：清状态 + 补 resolved。
+	// 只替换内存不动 Redis 的话，被删/改名的规则留下的 firing 永远没人来收，
+	// 页面上就是一条永久挂着的告警（实测复现过）。
+	e.retireGone(context.Background(), prevRules, sharded)
+}
+
+// retireGone 处理「上一次在评估、这次不在了」的规则。
+//
+// 必须补一条 resolved 再删状态：库里那条 firing 是靠 resolved 覆盖的，
+// 直接删状态等于把它坐实成永久告警。反过来先发后删也安全 —— 发送失败时
+// 状态还在，下次重载或启动对账还能捞回来。
+func (e *Engine) retireGone(ctx context.Context, old, cur []Rule) {
+	alive := make(map[string]bool, len(cur))
+	for _, r := range cur {
+		alive[r.ID] = true
+	}
+	for _, r := range old {
+		if alive[r.ID] {
+			continue
+		}
+		series, err := e.State.SeriesOf(ctx, r.ID)
+		if err != nil {
+			log.Printf("规则下线：读状态失败 %s: %v", r.ID, err)
+			continue
+		}
+		if len(series) == 0 {
+			continue
+		}
+		for _, fp := range series {
+			ev := Event{Rule: r, Fingerprint: fp, At: time.Now()}
+			if err := e.Sink.Resolve(ctx, ev); err != nil {
+				// 留在 Redis 里，下一轮启动对账还能再试一次
+				log.Printf("规则下线：补发 resolved 失败 %s/%s: %v", r.ID, fp, err)
+				continue
+			}
+			_ = e.State.Reset(ctx, r.ID, fp)
+		}
+		log.Printf("规则下线：%s（%s），清理 %d 个 series 并补发 resolved", r.Name, r.ID, len(series))
 	}
 }
 
@@ -204,6 +244,12 @@ func (e *Engine) evalRule(ctx context.Context, rule Rule) (int, error) {
 			ev := Event{Rule: rule, Fingerprint: fp, Labels: s.Metric, Target: targetOf(s.Metric), Value: s.Value, At: now}
 			if err := e.Sink.Fire(ctx, ev); err != nil {
 				log.Printf("投递 firing 失败 %s/%s: %v", rule.ID, fp, err)
+				e.Metrics.ObserveDeliveryFailed("firing")
+				// 状态已是 firing，下一轮只会返回 firing、不再发事件 —— 这条告警
+				// 就成了「在响但页面看不到」（漏报）。退回去重新走 for 计时。
+				if rerr := e.State.Reset(ctx, rule.ID, fp); rerr != nil {
+					log.Printf("回退 firing 状态失败 %s/%s: %v", rule.ID, fp, rerr)
+				}
 			}
 			e.Metrics.ObserveEvent("firing")
 		}
@@ -227,6 +273,13 @@ func (e *Engine) evalRule(ctx context.Context, rule Rule) (int, error) {
 			ev := Event{Rule: rule, Fingerprint: fp, At: now}
 			if err := e.Sink.Resolve(ctx, ev); err != nil {
 				log.Printf("投递 resolved 失败 %s/%s: %v", rule.ID, fp, err)
+				e.Metrics.ObserveDeliveryFailed("resolved")
+				// Lua 在返回 resolved 之前已经把状态删了。事件没发出去的话下一轮
+				// 只会返回 inactive，resolved 永久丢失，库里那条 firing 变成幽灵。
+				// 种回 firing，下一轮重新走 recovering → resolved。
+				if serr := e.State.SeedFiring(ctx, rule.ID, fp, rule.Recover); serr != nil {
+					log.Printf("重建 firing 状态失败 %s/%s: %v", rule.ID, fp, serr)
+				}
 			}
 			e.Metrics.ObserveEvent("resolved")
 		}

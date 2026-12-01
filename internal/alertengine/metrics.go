@@ -26,6 +26,10 @@ type Metrics struct {
 	lastEvalUnix   atomic.Int64 // 最后一次 tick 的 unix 秒（假死检测）
 	eventsFiring   atomic.Int64 // 累计发出的 firing 事件
 	eventsResolved atomic.Int64 // 累计发出的 resolved 事件
+	// 投递失败次数（写库失败）。firing 失败 = 漏报，resolved 失败 = 幽灵告警，
+	// 两种都只能靠这个指标发现 —— 日志里那行没人看。
+	deliverFailFiring   atomic.Int64
+	deliverFailResolved atomic.Int64
 	firingSeries   atomic.Int64 // 当前处于 firing 的 series 数（每轮覆盖）
 
 	mu         sync.RWMutex
@@ -61,6 +65,19 @@ func (m *Metrics) ObserveEval(ruleID string, d time.Duration, err error) {
 }
 
 // ObserveEvent 记录一次事件投递。
+// ObserveDeliveryFailed 记一次投递失败。
+func (m *Metrics) ObserveDeliveryFailed(kind string) {
+	if m == nil {
+		return
+	}
+	switch kind {
+	case "firing":
+		m.deliverFailFiring.Add(1)
+	case "resolved":
+		m.deliverFailResolved.Add(1)
+	}
+}
+
 func (m *Metrics) ObserveEvent(status string) {
 	if m == nil {
 		return
@@ -113,6 +130,9 @@ func (m *Metrics) Handler() http.Handler {
 		writeMetric(&b, "alertengine_eval_errors_total", "counter", "累计评估失败次数", m.evalErrors.Load())
 		writeMetric(&b, "alertengine_events_firing_total", "counter", "累计发出的 firing 事件", m.eventsFiring.Load())
 		writeMetric(&b, "alertengine_events_resolved_total", "counter", "累计发出的 resolved 事件", m.eventsResolved.Load())
+		// 这两个非 0 就是出事了：firing 丢 = 告警漏报，resolved 丢 = 幽灵告警。
+		writeMetric(&b, "alertengine_delivery_failed_total", "counter", "投递 firing 失败次数（=漏报）", m.deliverFailFiring.Load())
+		writeMetric(&b, "alertengine_delivery_failed_resolved_total", "counter", "投递 resolved 失败次数（=幽灵告警）", m.deliverFailResolved.Load())
 		writeMetric(&b, "alertengine_firing_series", "gauge", "当前 firing 的 series 数", m.firingSeries.Load())
 		writeMetric(&b, "alertengine_last_eval_timestamp", "gauge", "最后一次评估的 unix 时间戳",
 			m.lastEvalUnix.Load())

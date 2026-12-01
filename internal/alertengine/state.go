@@ -155,6 +155,80 @@ func (s *StateStore) Reset(ctx context.Context, ruleID, fingerprint string) erro
 	return s.rdb.Del(ctx, stateKey(ruleID, fingerprint)).Err()
 }
 
+// Exists 这个 series 是否还有状态。
+//
+// 对账用：DB 里挂着 firing、但这里返回 false，说明引擎已经不认得它了
+// （Redis 丢过、TTL 到了、规则被删过），那条 firing 永远等不到 resolved。
+func (s *StateStore) Exists(ctx context.Context, ruleID, fingerprint string) (bool, error) {
+	n, err := s.rdb.Exists(ctx, stateKey(ruleID, fingerprint)).Result()
+	if err != nil {
+		return false, fmt.Errorf("读状态失败 rule=%s fp=%s: %w", ruleID, fingerprint, err)
+	}
+	return n > 0, nil
+}
+
+// SeedFiring 直接种一个 firing 状态（不做 for 判定）。
+//
+// 投递 resolved 失败时用：Lua 在返回 resolved 前已经把 key 删了，事件却没发出去，
+// 下一轮会认为「从未触发过」直接 inactive —— resolved 永久丢失，库里那条 firing
+// 就成了幽灵。种回去之后，下一轮条件不满足会重新走 firing→recovering→resolved。
+func (s *StateStore) SeedFiring(ctx context.Context, ruleID, fingerprint string, recoverDur time.Duration) error {
+	key := stateKey(ruleID, fingerprint)
+	pipe := s.rdb.TxPipeline()
+	pipe.HSet(ctx, key, "state", "firing", "last_eval", time.Now().UnixMilli())
+	pipe.PExpire(ctx, key, stateTTL)
+	if recoverDur > 0 {
+		// 让下一轮立即进入 recovering 而不是重新等一遍 recover
+		pipe.HSet(ctx, key, "recover_at", time.Now().Add(-recoverDur).UnixMilli())
+	}
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// ActiveRuleIDs 当前 Redis 里有状态的规则 id 集合。
+// 规则下线对账用：光是「新规则集里没有」还不够，得确认这条规则确实还留着状态。
+func (s *StateStore) ActiveRuleIDs(ctx context.Context) (map[string]bool, error) {
+	var cursor uint64
+	out := map[string]bool{}
+	for {
+		keys, next, err := s.rdb.Scan(ctx, cursor, "alertengine:for:*", 500).Result()
+		if err != nil {
+			return nil, fmt.Errorf("扫描状态 key 失败: %w", err)
+		}
+		for _, k := range keys {
+			// alertengine:for:<ruleID>:<fingerprint>
+			rest := strings.TrimPrefix(k, "alertengine:for:")
+			if i := strings.Index(rest, ":"); i > 0 {
+				out[rest[:i]] = true
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return out, nil
+		}
+	}
+}
+
+// SeriesOf 某条规则当前所有有状态的 series（含不在活跃集合里的遗留 key）。
+func (s *StateStore) SeriesOf(ctx context.Context, ruleID string) ([]string, error) {
+	var cursor uint64
+	var out []string
+	prefix := "alertengine:for:" + ruleID + ":"
+	for {
+		keys, next, err := s.rdb.Scan(ctx, cursor, prefix+"*", 500).Result()
+		if err != nil {
+			return nil, fmt.Errorf("扫描规则状态失败 rule=%s: %w", ruleID, err)
+		}
+		for _, k := range keys {
+			out = append(out, strings.TrimPrefix(k, prefix))
+		}
+		cursor = next
+		if cursor == 0 {
+			return out, nil
+		}
+	}
+}
+
 // ActiveSeries 该规则当前活跃的 series 指纹集合。
 //
 // 为什么需要这个集合：resolve 的判据是「上一轮有、这一轮没有」。Redis 里

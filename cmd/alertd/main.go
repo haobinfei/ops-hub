@@ -117,7 +117,45 @@ func main() {
 	eng.Reload(rules)
 	log.Printf("分片 %d/%d，评估间隔 %s", eng.Shard.Index, total, interval)
 
+	// 启动对账：先让页面和状态对齐，再开始产生新状态。
+	reconcile := func(when string) {
+		st, err := alertengine.Reconcile(ctx, pool, eng.State, eng.Sink, eng.Shard)
+		if err != nil {
+			log.Printf("%s对账失败（不影响评估）: %v", when, err)
+			return
+		}
+		if st.Fixed() > 0 {
+			log.Printf("%s对账：补 resolved %d 条（幽灵告警）、重置重新评估 %d 条（漏报）",
+				when, st.Resolved, st.Reset)
+		}
+	}
+	reconcile("启动")
+
 	go eng.Run(ctx)
+
+	// 定时对账：运行期间两边也会漂（Redis 淘汰、写库失败、规则改名）。
+	// 默认 5 分钟；RECONCILE_INTERVAL 可覆盖，设 0 关闭。
+	go func() {
+		iv := 5 * time.Minute
+		if v := os.Getenv("RECONCILE_INTERVAL"); v != "" {
+			if d, err := time.ParseDuration(v); err == nil {
+				iv = d
+			}
+		}
+		if iv <= 0 {
+			return
+		}
+		t := time.NewTicker(iv)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				reconcile("定时")
+			}
+		}
+	}()
 
 	// 规则热加载：ConfigMap 更新后 kubelet 同步挂载点约 60 秒，
 	// 这里每 60 秒重读一次目录，改规则不需要重启 Pod。
