@@ -351,3 +351,15 @@ tr.picked td,tr.picked:hover td{background:var(--accent-soft)}
   .stats{grid-template-columns:repeat(2,1fr)}
   .page{padding:16px}
 }
+
+/* 工具栏筛选条：从一组值里选一个来过滤列表。
+   比 tab 好在两点：团队多了不会撑爆一行；「全部」能放最前面（tab 里它总是垫底） */
+.filterbar{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.filterbar .lbl{font-size:11.5px;color:var(--text-3)}
+.filterbar select{
+  padding:5px 9px;font-size:12.5px;font-family:inherit;
+  border:1px solid var(--border-2);border-radius:7px;outline:none;
+  background:var(--surface);color:var(--text);cursor:pointer;min-width:160px;
+}
+.filterbar select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.filterbar .cnt{font-size:11.5px;color:var(--text-3)}

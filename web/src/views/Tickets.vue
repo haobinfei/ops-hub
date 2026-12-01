@@ -230,13 +230,16 @@ watch(
       </button>
     </PageHead>
 
-    <!-- 团队切换：默认「我的团队」，值班只看自己的活。列出所有可见团队，属于我的标 ·我 -->
-    <div class="tabs" style="margin-bottom:8px" v-if="allGroups.length">
-      <span class="tiny" style="padding:6px 0;color:var(--text-3)">团队</span>
-      <span v-for="t in allGroups" :key="t" class="tab" :class="{ on: teamFilter === t }" @click="teamFilter = t">
-        {{ t }}<span v-if="myTeams.includes(t)" class="tiny" style="margin-left:3px;opacity:.7">·我</span>
-      </span>
-      <span class="tab" :class="{ on: teamFilter === '' }" @click="teamFilter = ''">全部</span>
+    <!-- 团队筛选：默认「我的团队」，值班只看自己的活。用下拉而不是 tab ——
+         团队多了 tab 会撑爆一行，而且「全部」总是垫在最右，不合阅读顺序。 -->
+    <div class="filterbar" v-if="allGroups.length">
+      <span class="lbl">团队</span>
+      <select v-model="teamFilter">
+        <option value="">全部</option>
+        <option v-for="t in allGroups" :key="t" :value="t">
+          {{ t }}{{ myTeams.includes(t) ? '（我）' : '' }}
+        </option>
+      </select>
     </div>
 
     <div class="tabs" style="margin-bottom:12px">

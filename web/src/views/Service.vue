@@ -74,10 +74,13 @@ onMounted(load);
       <button class="btn ghost" :class="{ 'is-off': !can('asset:write') }" @click="guard('asset:write', '归属变更')">变更归属</button>
     </PageHead>
 
-    <div class="tabs" style="margin-bottom:10px" v-if="teams.length">
-      <span class="tiny" style="padding:6px 0;color:var(--text-3)">团队</span>
-      <span v-for="t in teams" :key="t" class="tab" :class="{ on: teamFilter === t }" @click="teamFilter = t">{{ t }}</span>
-      <span class="tab" :class="{ on: teamFilter === '' }" @click="teamFilter = ''">全部</span>
+    <div class="filterbar" v-if="teams.length">
+      <span class="lbl">团队</span>
+      <select v-model="teamFilter">
+        <option value="">全部</option>
+        <option v-for="t in teams" :key="t" :value="t">{{ t }}</option>
+      </select>
+      <span class="cnt">共 {{ shown.length }} 个应用</span>
     </div>
 
     <div class="card">
