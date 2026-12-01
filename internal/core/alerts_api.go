@@ -62,13 +62,17 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		active, err := s.listActiveAlerts(r, allowed)
+		// 全局权限（含 admin）不按团队过滤：告警的 team_name 来自规则配置，
+		// 一旦配成 groups 表里不存在的值（比如空、或写了不存在的团队），
+		// team_name = ANY(allowed) 就永远匹配不上 —— 服务页的统计（不过滤）
+		// 会显示「有 2 条在响」，告警页却一条都没有，而且没有任何提示。
+		active, err := s.listActiveAlerts(r, allowed, id.Can(authz.AlertRead))
 		if err != nil {
 			log.Printf("查询活跃告警失败: %v", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		recent, err := s.listRecentEvents(r, allowed)
+		recent, err := s.listRecentEvents(r, allowed, id.Can(authz.AlertRead))
 		if err != nil {
 			log.Printf("查询事件流失败: %v", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
@@ -85,9 +89,17 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 
 // listActiveAlerts 取每个 fingerprint 的最新一条事件，只保留还是 firing 的。
 // DISTINCT ON 是 Postgres 的写法：按 fingerprint 分组、组内按时间倒序取第一条。
-func (s *Server) listActiveAlerts(r *http.Request, allowed []string) ([]AlertView, error) {
-	if len(allowed) == 0 {
+func (s *Server) listActiveAlerts(r *http.Request, allowed []string, global bool) ([]AlertView, error) {
+	// 没有全局权限、又没有任何可见团队时直接返回空（否则下面的 ANY($1) 会全表匹配）
+	if !global && len(allowed) == 0 {
 		return []AlertView{}, nil
+	}
+	// 全局权限不加团队条件 —— 见 handleListAlerts 里的注释
+	filter := "WHERE team_name = ANY($1)"
+	args := []any{allowed}
+	if global {
+		filter = ""
+		args = nil
 	}
 	rows, err := s.pool().Query(r.Context(), `
 		SELECT fingerprint, rule_name, team_name, value, target, labels, at,
@@ -98,11 +110,11 @@ func (s *Server) listActiveAlerts(r *http.Request, allowed []string) ([]AlertVie
 			       labels, to_char(at, 'YYYY-MM-DD HH24:MI:SS') AS at,
 			       app_id, app_service, app_owner, app_tier, rule_id
 			FROM core_alert_events
-			WHERE team_name = ANY($1)
+			`+filter+`
 			ORDER BY fingerprint, at DESC
 		) latest
 		WHERE status = 'firing'
-		ORDER BY at DESC`, allowed)
+		ORDER BY at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -130,16 +142,22 @@ func (s *Server) listActiveAlerts(r *http.Request, allowed []string) ([]AlertVie
 	return out, nil
 }
 
-func (s *Server) listRecentEvents(r *http.Request, allowed []string) ([]AlertEventView, error) {
-	if len(allowed) == 0 {
+func (s *Server) listRecentEvents(r *http.Request, allowed []string, global bool) ([]AlertEventView, error) {
+	if !global && len(allowed) == 0 {
 		return []AlertEventView{}, nil
+	}
+	filter := "WHERE team_name = ANY($1)"
+	var args []any = []any{allowed}
+	if global {
+		filter = ""
+		args = nil
 	}
 	rows, err := s.pool().Query(r.Context(), `
 		SELECT fingerprint, rule_name, rule_id, team_name, status, value, coalesce(target,''),
 		       to_char(at, 'YYYY-MM-DD HH24:MI:SS'), app_id, app_service
 		FROM core_alert_events
-		WHERE team_name = ANY($1)
-		ORDER BY at DESC LIMIT 50`, allowed)
+		`+filter+`
+		ORDER BY at DESC LIMIT 50`, args...)
 	if err != nil {
 		return nil, err
 	}
