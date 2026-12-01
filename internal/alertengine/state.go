@@ -339,7 +339,10 @@ func (s *StateStore) ActiveStates(ctx context.Context, limit int) ([]ActiveState
 					ActiveAt: msToTime(m["active_at"]),
 					LastEval: msToTime(m["last_eval"]),
 				})
-				if len(out) >= limit {
+				// limit <= 0 表示不限。原来写成 len(out) >= limit，传 0 时
+				// 第一次就成立、直接返回空列表 —— 对账传 0 想拿全量，
+				// 结果一条都扫不到，反向对账静默失效。
+				if limit > 0 && len(out) >= limit {
 					return out, nil
 				}
 			}

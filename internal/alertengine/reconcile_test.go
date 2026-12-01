@@ -160,3 +160,25 @@ func TestExistsReflectsState(t *testing.T) {
 		t.Error("超过 24h TTL 后应该已经不存在 —— 这正是对账要捡的场景")
 	}
 }
+
+// limit=0 必须表示「不限」。
+// 曾经写成 len(out) >= limit，传 0 时恒成立，直接返回空列表 ——
+// 对账拿 0 想扫全量状态，结果一条都看不到，反向对账完全失效且不报错。
+func TestActiveStatesZeroLimitMeansAll(t *testing.T) {
+	e, _, _ := newTestEngine(t)
+	ctx := context.Background()
+
+	for _, r := range []struct{ id, fp string }{{"ruleA", "fp1"}, {"ruleB", "fp2"}} {
+		if err := e.State.SeedFiring(ctx, r.id, r.fp, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	states, err := e.State.ActiveStates(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 2 {
+		t.Fatalf("limit=0 应该返回全部 2 条，实际 %d 条", len(states))
+	}
+}
