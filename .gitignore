@@ -18,3 +18,6 @@ agent/target/
 # agent 二进制在 CI 里下载到这里再打进 web 镜像，不进 git
 web/public/agent/*
 !web/public/agent/.gitkeep
+
+# 本地会话笔记，不进仓库
+.workbuddy/

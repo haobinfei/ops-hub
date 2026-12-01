@@ -9,6 +9,8 @@ description = "ops-hub 服务器 agent：采集主机信息并注册到平台"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 自更新校验：纯 Rust 实现，不引入 openssl
+sha2 = "0.10"
 
 [profile.release]
 opt-level = "z"

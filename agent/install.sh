@@ -139,11 +139,16 @@ EnvironmentFile=$ENV_FILE
 ExecStart=$BIN
 Restart=always
 RestartSec=10
-# 只读根文件系统也能跑：agent 不写任何本地状态
+# 沙箱：根文件系统只读，但 agent 要能写两个地方 ——
+#   /usr/local/bin          自更新时替换自己的二进制
+#   /var/lib/ops-hub-agent  更新状态（pending / blocked，见 update.rs）
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 NoNewPrivileges=true
+StateDirectory=ops-hub-agent
+StateDirectoryMode=0750
+ReadWritePaths=/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target

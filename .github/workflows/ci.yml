@@ -199,6 +199,11 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-binaries
+          path: dist
+
       - id: tag
         run: |
           set -eu
@@ -217,6 +222,14 @@ jobs:
           sed -i "s|ops-hub-auth:.*|ops-hub-auth:${tag}|" "$f"
           sed -i "s|ops-hub-core:.*|ops-hub-core:${tag}|" "$f"
           sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
+
+          # agent 自更新靠 sha256 比对，**必须分架构**：
+          # amd64 和 arm64 是两个不同的二进制，hash 完全不同。
+          a=$(sha256sum dist/ops-hub-agent-linux-amd64 | cut -d' ' -f1)
+          r=$(sha256sum dist/ops-hub-agent-linux-arm64 | cut -d' ' -f1)
+          sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
+          sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
+          echo "agent sha256: amd64=$a arm64=$r"
 
           if git diff --quiet -- "$f"; then
             echo "values.yaml 已指向 ${tag}，无需提交"

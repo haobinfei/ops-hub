@@ -81,6 +81,15 @@ spec:
             - name: AGENT_INTERNAL_URL
               value: {{ . | quote }}
             {{- end }}
+            # agent 自更新。默认关 —— 这个开关一开，所有 agent 会在几分钟内
+            # 换成新版本，出问题就是全集群级别，所以要显式打开。
+            - name: AGENT_AUTOUPDATE
+              value: {{ .Values.opsHub.core.agentAutoUpdate | default false | quote }}
+            # 各架构二进制的 sha256（CI 构建时算好回写，见 bump-chart job）
+            - name: AGENT_SHA256_AMD64
+              value: {{ .Values.opsHub.core.agentSha256Amd64 | default "" | quote }}
+            - name: AGENT_SHA256_ARM64
+              value: {{ .Values.opsHub.core.agentSha256Arm64 | default "" | quote }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 2

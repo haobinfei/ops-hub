@@ -13,7 +13,9 @@
 //   - 配置读环境变量（systemd Environment），也支持命令行覆盖（调试用）
 //   - 上报失败只打日志、不退出 —— 网络抖动不该让服务反复重启
 
-use serde::Serialize;
+mod update;
+
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::UdpSocket;
@@ -172,6 +174,11 @@ fn local_ip(server: &str) -> String {
     String::new()
 }
 
+/// 日志里只打 short sha 的前 12 位，别把整串塞满一行。
+fn short(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
+}
+
 fn collect(server: &str) -> Register {
     // 允许运维在机器上放一个标签文件，覆盖/补充自报标签
     let mut labels = BTreeMap::new();
@@ -201,7 +208,24 @@ fn collect(server: &str) -> Register {
     }
 }
 
-fn report(cfg: &Config, info: &Register) -> Result<(), String> {
+/// 平台下发的更新指令。sha256 是按本机架构选好的那一个。
+#[derive(Deserialize, Default)]
+struct UpdateInfo {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(Deserialize, Default)]
+struct RegisterResp {
+    #[serde(default)]
+    update: Option<UpdateInfo>,
+}
+
+fn report(cfg: &Config, info: &Register) -> Result<RegisterResp, String> {
     let url = format!("{}/api/v1/agents/register", cfg.server);
     let resp = ureq::post(&url)
         .set("Content-Type", "application/json")
@@ -210,7 +234,7 @@ fn report(cfg: &Config, info: &Register) -> Result<(), String> {
         .send_json(info);
 
     match resp {
-        Ok(r) if r.status() == 200 => Ok(()),
+        Ok(r) if r.status() == 200 => Ok(r.into_json::<RegisterResp>().unwrap_or_default()),
         Ok(r) => Err(format!("平台返回 {}", r.status())),
         Err(ureq::Error::Status(code, r)) => {
             let body = r.into_string().unwrap_or_default();
@@ -236,18 +260,48 @@ fn main() {
         read_trim("/proc/sys/kernel/hostname")
     );
 
+    // 自更新状态：pending 表示「刚换上的版本还没上报成功确认过」，
+    // 连续失败到阈值就回滚（见 update::rollback）。
+    let mut st = update::State::load();
+    let self_sha = update::sha256_of(&update::self_path()).unwrap_or_default();
+    st.drop_stale_pending(&self_sha);
+    if st.has_pending() {
+        eprintln!("新版本 {} 待确认：上报成功后即生效", self_sha.get(..12).unwrap_or(&self_sha));
+    }
+
     let mut ok_before = false;
     let mut fails: u32 = 0;
     loop {
         let info = collect(&cfg.server);
         match report(&cfg, &info) {
-            Ok(()) => {
+            Ok(resp) => {
                 // 只在「失败→成功」的翻转点打，正常心跳不刷屏
                 if !ok_before {
                     eprintln!("已注册/心跳成功：{} ({})", info.hostname, info.ip);
                 }
                 ok_before = true;
                 fails = 0;
+
+                // 上报成功 = 这个版本是活的，确认掉 pending
+                st.confirm();
+
+                // 检查更新
+                if let Some(u) = resp.update {
+                    let want = u.sha256.trim();
+                    if u.enabled && !want.is_empty() && want != self_sha && !st.is_blocked(want) {
+                        eprintln!("发现新版本 {}（当前 {}），准备更新", short(want), short(&self_sha));
+                        // 错开各机器的更新时刻，避免同时重启
+                        sleep(Duration::from_secs(update::stagger_delay()));
+                        match update::apply(&u.url, want) {
+                            Ok(()) => {
+                                st.mark_pending(want);
+                                eprintln!("更新完成，退出让 systemd 拉起新版本");
+                                exit(0);
+                            }
+                            Err(e) => eprintln!("更新失败，保持当前版本: {e}"),
+                        }
+                    }
+                }
             }
             Err(e) => {
                 fails += 1;
@@ -256,6 +310,12 @@ fn main() {
                     eprintln!("上报失败（连续 {fails} 次）: {e}");
                 }
                 ok_before = false;
+
+                // 新版本换上来后一直上报不成功 —— 大概率是它坏了，退回旧版。
+                // 这里退出，systemd 用 .prev 重新拉起。
+                if fails >= update::ROLLBACK_AFTER_FAILS && st.has_pending() {
+                    update::rollback(&mut st, &self_sha, &format!("连续 {fails} 次上报失败"));
+                }
             }
         }
         sleep(Duration::from_secs(cfg.interval));

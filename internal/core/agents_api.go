@@ -12,6 +12,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -21,6 +22,12 @@ import (
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 )
+
+// updateEnabled 自更新总开关。默认关 —— 这是能把全部机器一次搞坏的开关，
+// 要显式打开（AGENT_AUTOUPDATE=true）才生效。
+func updateEnabled() bool {
+	return strings.TrimSpace(os.Getenv("AGENT_AUTOUPDATE")) == "true"
+}
 
 // agentOfflineAfter 多久没心跳算离线。agent 默认 60s 上报一次，给 3 倍余量。
 const agentOfflineAfter = 3 * time.Minute
@@ -97,7 +104,34 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "保存失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hostname": host})
+	// 自更新：把「当前发布的二进制」的 sha256 下发，agent 自己比对决定要不要换。
+	//
+	// **必须按架构分**：amd64 和 arm64 是两个不同的二进制，sha256 完全不同。
+	// agent 上报的 arch 是 Rust 的 consts::ARCH（x86_64 / aarch64），
+	// 而产物文件名用的是 Go 风格（amd64 / arm64），这里做一次映射。
+	upd := map[string]any{"enabled": false}
+	if updateEnabled() {
+		arch, sha := "", ""
+		switch strings.ToLower(req.Arch) {
+		case "x86_64", "amd64":
+			arch, sha = "amd64", strings.TrimSpace(os.Getenv("AGENT_SHA256_AMD64"))
+		case "aarch64", "arm64":
+			arch, sha = "arm64", strings.TrimSpace(os.Getenv("AGENT_SHA256_ARM64"))
+		}
+		if arch != "" && sha != "" {
+			scheme := "https"
+			if h := r.Host; strings.HasPrefix(h, "localhost") || strings.HasPrefix(h, "127.0.0.1") {
+				scheme = "http"
+			}
+			upd = map[string]any{
+				"enabled": true,
+				"sha256":  sha,
+				"url":     fmt.Sprintf("%s://%s/agent/ops-hub-agent-linux-%s", scheme, r.Host, arch),
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hostname": host, "update": upd})
 }
 
 // listAgents 读所有上报过的机器。

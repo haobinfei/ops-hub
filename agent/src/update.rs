@@ -1,0 +1,220 @@
+// agent 自更新。
+//
+// 为什么需要：agent 装在每台机器上，有 bug 或要加采集项时，总不能让运维逐台
+// 重新跑安装脚本。让 agent 自己换掉自己。
+//
+// 关键技术点（都是踩过或想清楚才敢写的）：
+//
+// 1. Linux 允许覆盖**正在运行**的可执行文件。进程持有 inode，rename 之后
+//    旧进程继续用旧 inode，新进程用新的。所以更新不需要停机，也不存在
+//    "替换到一半文件被占用"。
+//
+// 2. 临时文件必须放在**同一目录**。跨文件系统 rename 会 EXDEV 失败，
+//    而 /tmp 和 /usr/local/bin 经常不是同一个 fs。
+//
+// 3. 新版本可能起不来（协议不兼容、逻辑 bug）。必须能自动退回旧版本，
+//    否则一次坏发布就让全部机器失联。回滚策略见 maybe_rollback()。
+//
+// 4. 回滚之后不能又被更新成同一个坏版本 —— 否则无限循环。用 blocked 记住它。
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::exit;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 连续上报失败多少次才判定"新版本坏了"并回滚。
+/// 60s 一次心跳，5 次约 5 分钟 —— 足够区分"网络抖动"和"真坏了"。
+pub const ROLLBACK_AFTER_FAILS: u32 = 5;
+
+/// 下载体积上限，防止被喂一个大文件打爆磁盘。
+const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    /// 刚换上的版本 sha，还没上报成功确认过。上报成功即清空。
+    #[serde(default)]
+    pending: Option<String>,
+    /// 回滚过的版本 sha，永不再试（防止"更新→失败→回滚→又更新"的死循环）。
+    #[serde(default)]
+    blocked: Option<String>,
+    /// 累计尝试次数，只用于日志。
+    #[serde(default)]
+    attempts: u32,
+}
+
+fn state_path() -> PathBuf {
+    // systemd 的 StateDirectory=ops-hub-agent 会建好这个目录并给足权限
+    PathBuf::from("/var/lib/ops-hub-agent/state.json")
+}
+
+impl State {
+    pub fn load() -> State {
+        fs::read_to_string(state_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let p = state_path();
+        if let Some(dir) = p.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if let Ok(s) = serde_json::to_string(self) {
+            let _ = fs::write(&p, s);
+        }
+    }
+
+    pub fn is_blocked(&self, sha: &str) -> bool {
+        self.blocked.as_deref() == Some(sha)
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// 上报成功 = 新版本活着 = 确认。清掉 pending。
+    pub fn confirm(&mut self) {
+        if self.pending.take().is_some() {
+            self.save();
+        }
+    }
+
+    /// pending 记的不是当前跑的版本（有人手动换过二进制），清掉。
+    pub fn drop_stale_pending(&mut self, my_sha: &str) {
+        if let Some(p) = &self.pending {
+            if p != my_sha {
+                self.pending = None;
+                self.save();
+            }
+        }
+    }
+
+    pub fn mark_pending(&mut self, sha: &str) {
+        self.pending = Some(sha.to_string());
+        self.attempts += 1;
+        self.save();
+    }
+
+    fn block(&mut self, sha: &str) {
+        self.blocked = Some(sha.to_string());
+        self.pending = None;
+        self.save();
+    }
+}
+
+/// 当前运行的二进制路径。走 /proc/self/exe 而不是写死路径，
+/// 这样装在别处（或手工指定）也能正确自更新。
+pub fn self_path() -> PathBuf {
+    fs::read_link("/proc/self/exe").unwrap_or_else(|_| PathBuf::from("/usr/local/bin/ops-hub-agent"))
+}
+
+/// 算文件 sha256（小写 hex）。
+pub fn sha256_of(path: &PathBuf) -> Option<String> {
+    let mut f = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    if buf.is_empty() {
+        return None;
+    }
+    let mut h = Sha256::new();
+    h.update(&buf);
+    Some(format!("{:x}", h.finalize()))
+}
+
+/// 下载、校验、替换。
+///
+/// 替换是三步：写临时文件 → 备份当前为 .prev → rename 覆盖。
+/// rename 在同一文件系统内是原子的，所以不存在"新版半截文件正在被 exec"。
+pub fn apply(url: &str, expect_sha: &str) -> Result<(), String> {
+    let cur = self_path();
+
+    let resp = ureq::get(url)
+        .timeout(std::time::Duration::from_secs(60))
+        .call()
+        .map_err(|e| format!("下载失败: {e}"))?;
+
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(MAX_DOWNLOAD)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取失败: {e}"))?;
+
+    // 校验：防止拿到半截文件、HTML 错误页、或者被中间人替换
+    let mut h = Sha256::new();
+    h.update(&buf);
+    let got = format!("{:x}", h.finalize());
+    if got != expect_sha {
+        return Err(format!("sha256 不匹配（服务端 {expect_sha}，实际 {got}）"));
+    }
+
+    // 临时文件放同目录，保证 rename 不跨文件系统
+    let tmp = cur.with_file_name(".ops-hub-agent.new");
+    fs::write(&tmp, &buf).map_err(|e| format!("写临时文件失败（权限？）: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+    }
+
+    // 备份当前版本，供回滚
+    let prev = PathBuf::from(format!("{}.prev", cur.display()));
+    fs::copy(&cur, &prev).map_err(|e| format!("备份旧版本失败: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&prev, fs::Permissions::from_mode(0o755));
+    }
+
+    fs::rename(&tmp, &cur).map_err(|e| format!("替换失败: {e}"))?;
+    Ok(())
+}
+
+/// 回滚到 .prev，并把坏版本记进 blocked。
+///
+/// 返回后调用方应 exit(0) —— 让 systemd 用旧版本重新拉起。
+pub fn rollback(st: &mut State, bad_sha: &str, reason: &str) {
+    let cur = self_path();
+    let prev = PathBuf::from(format!("{}.prev", cur.display()));
+
+    eprintln!("检测到新版本不可用（{reason}），回滚到上一版本");
+
+    if !prev.exists() {
+        eprintln!("无法回滚：找不到 {}", prev.display());
+        // 记下坏的，至少别再来一次
+        st.block(bad_sha);
+        exit(1);
+    }
+
+    // 坏版本改名留档，方便事后排查（也避免 rename 时目标已存在）
+    let bad = PathBuf::from(format!("{}.bad", cur.display()));
+    let _ = fs::remove_file(&bad);
+    let _ = fs::rename(&cur, &bad);
+
+    match fs::rename(&prev, &cur) {
+        Ok(()) => {
+            st.block(bad_sha);
+            eprintln!("已回滚；坏版本留在 {} 供排查", bad.display());
+            exit(0); // systemd Restart=always 会用旧版本重新拉起
+        }
+        Err(e) => {
+            eprintln!("回滚失败: {e}");
+            st.block(bad_sha);
+            exit(1);
+        }
+    }
+}
+
+/// 每台机器错开更新时间的秒数（0~50）。
+///
+/// 用系统时钟的纳秒取模：同一份二进制在各机器上的值天然不同，
+/// 不需要额外随机源。上限压在上报间隔（60s）以内，避免更新期间被判离线。
+pub fn stagger_delay() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64 % 50)
+        .unwrap_or(0)
+}
