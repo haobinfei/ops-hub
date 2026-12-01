@@ -52,6 +52,8 @@ type Store struct {
 	pool *pgxpool.Pool
 	// faultTree 分类器（可选）。nil 时不做分类，fault_class/role 留默认。
 	faultTree *faulttree.Resolver
+	// silences 静默匹配器（可选）。nil 表示不判断静默。
+	silences *SilenceResolver
 }
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
@@ -59,6 +61,12 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // WithFaultTree 注入故障树分类器，让告警建单时自动填 fault_class 和 role。
 func (s *Store) WithFaultTree(r *faulttree.Resolver) *Store {
 	s.faultTree = r
+	return s
+}
+
+// WithSilences 注入静默匹配器。命中静默的 firing 事件只记事件、不建单。
+func (s *Store) WithSilences(r *SilenceResolver) *Store {
+	s.silences = r
 	return s
 }
 

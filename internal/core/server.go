@@ -61,7 +61,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	s := &Server{
 		cfg:       cfg,
 		approvals: approval.NewStore(pool),
-		tickets:   ticket.NewStore(pool).WithFaultTree(ft),
+		tickets:   ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool)),
 		vm:        newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
 		gl:        newGitlabClient(os.Getenv("GITLAB_URL"), os.Getenv("GITLAB_TOKEN")),
 		effiProject: envOr("EFFI_PROJECT_ID", "9"),
@@ -99,6 +99,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/comments", s.handleCommentTicket)
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/events", s.handleTicketEvents)
 	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
+	s.mux.HandleFunc("GET /api/v1/silences", s.handleListSilences)
+	s.mux.HandleFunc("POST /api/v1/silences", s.handleCreateSilence)
+	s.mux.HandleFunc("DELETE /api/v1/silences/{id}", s.handleDeleteSilence)
 	s.mux.HandleFunc("GET /api/v1/alerts/rules", s.handleAlertRules)
 	s.mux.HandleFunc("GET /api/v1/effi/apps", s.handleEffiApps)
 	s.mux.HandleFunc("GET /api/v1/effi/delivery", s.handleEffiDelivery)

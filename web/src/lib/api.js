@@ -83,6 +83,10 @@ export const api = {
     request(`/api/v1/tickets/${id}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
 
   listAlerts: () => request('/api/v1/alerts'),
+  listSilences: () => request('/api/v1/silences'),
+  createSilence: (payload) =>
+    request('/api/v1/silences', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSilence: (id) => request(`/api/v1/silences/${id}`, { method: 'DELETE' }),
   alertRules: () => request('/api/v1/alerts/rules'),
   effiApps: () => request('/api/v1/effi/apps'),
   effiDelivery: (days = 7) => request(`/api/v1/effi/delivery?days=${days}`),

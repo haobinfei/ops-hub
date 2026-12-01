@@ -78,8 +78,18 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		appID, appService, appOwner, appTier)
 
 	if ev.Status == "resolved" {
+		// 恢复照走：静默前建的单也要被标 resolved，否则会留一张永远在响的单。
 		return "", false, s.onResolved(ctx, ev)
 	}
+
+	// 静默检查放在建单前、事件记录后：
+	// 命中静默 → 事件已记（core_alert_events，证据不丢），但不建单。
+	if s.silences != nil {
+		if hit, reason := s.silences.Match(ctx, ev.RuleName, ev.BusiGroup, ev.Labels); hit {
+			return "", false, s.noteSilenced(ctx, ev, reason)
+		}
+	}
+
 	return s.onFiring(ctx, ev, labels, appID, appService, appTier)
 }
 
