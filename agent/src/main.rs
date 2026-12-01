@@ -165,10 +165,14 @@ fn local_ip(server: &str) -> String {
             .next()
             .unwrap_or("")
             .to_string();
+        // 端口要跟着 scheme 走：内网安装常是 http://IP（不带端口），
+        // 一律拼 443 会连到没监听的地方，拿不到 IP，上报的 ip 就是空的。
         let probe = if host.contains(':') {
             host
-        } else {
+        } else if server.starts_with("https://") {
             format!("{host}:443")
+        } else {
+            format!("{host}:80")
         };
         if sock.connect(probe).is_ok() {
             if let Ok(addr) = sock.local_addr() {
