@@ -45,15 +45,53 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  # 服务器 agent：静态二进制，打进 web 镜像的 /agent/ 供下载。
+  # 用 musl 静态链接 —— 目标机不需要装任何运行时，curl 下来就能跑。
+  agent:
+    name: agent · rust build（amd64 / arm64）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu
+      - name: 装交叉编译工具链
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools gcc-aarch64-linux-gnu
+      - name: 编译
+        working-directory: agent
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl
+          cargo build --release --target aarch64-unknown-linux-gnu
+      - name: 收集产物
+        run: |
+          mkdir -p dist
+          cp agent/target/x86_64-unknown-linux-musl/release/ops-hub-agent dist/ops-hub-agent-linux-amd64
+          cp agent/target/aarch64-unknown-linux-gnu/release/ops-hub-agent dist/ops-hub-agent-linux-arm64
+          cp agent/install.sh dist/install.sh
+          chmod +x dist/*
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-binaries
+          path: dist/
+
   image:
     name: image · buildx → ACR（alertd / auth / core / web）
     runs-on: ubuntu-latest
-    needs: [go, web]
+    needs: [go, web, agent]
     if: github.event_name == 'push'
     outputs:
       pushed: ${{ steps.guard.outputs.ready }}
     steps:
       - uses: actions/checkout@v7
+
+      # agent 二进制会被 COPY 进 web 镜像（web/public/agent/ → dist/agent/）
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-binaries
+          path: web/public/agent
 
       # 没配凭据时只告警、不失败：私有→公开切换期不应该让 main 变红。
       - id: guard

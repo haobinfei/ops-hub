@@ -1,0 +1,2 @@
+# 这里放 CI 编译好的 agent 二进制（web/public/agent/ → dist/agent/）。
+# 目录必须存在，否则 docker build 的 COPY 会失败。

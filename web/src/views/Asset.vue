@@ -80,10 +80,34 @@ async function removeServer(n) {
   }
 }
 
+// ---------- agent 安装命令 ----------
+const installCmd = ref(null);
+
+async function showInstall() {
+  try {
+    const d = await api.agentInstallCommand();
+    installCmd.value = d;
+  } catch (e) {
+    toast(e.message || '获取安装命令失败', 'bad');
+  }
+}
+
+async function copyCmd() {
+  const text = installCmd.value?.command || '';
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制');
+  } catch {
+    toast('复制失败，请手动选中复制', 'bad');
+  }
+}
+
 // 服务器状态：不在集群 / 未就绪 / Ready
 function serverState(n) {
-  if (!n.managed) return { cls: 'idle', label: '不在集群' };
-  return n.ready ? { cls: 'ok', label: 'Ready' } : { cls: 'bad', label: 'NotReady' };
+  if (n.managed) return n.ready ? { cls: 'ok', label: 'Ready' } : { cls: 'bad', label: 'NotReady' };
+  if (n.agent) return { cls: 'ok', label: 'agent 上报' };
+  return { cls: 'idle', label: '不在集群' };
 }
 
 // 字节数统一成 GB
@@ -149,6 +173,9 @@ onMounted(load);
       <template v-if="page.k === 'list'">
         <button class="btn ghost" :class="{ 'is-off': !can('asset:export') }" @click="exportCSV">导出</button>
         <button class="btn ghost" :class="{ 'is-off': !can('asset:write') }" @click="guard('asset:write', '归属变更')">变更归属</button>
+      </template>
+      <template v-else-if="page.k === 'nodes' && can('asset:write')">
+        <button class="btn ghost" @click="showInstall">安装 agent</button>
       </template>
     </PageHead>
 
@@ -279,6 +306,7 @@ onMounted(load);
               <th style="width:80px">CPU</th>
               <th style="width:130px">内存</th>
               <th style="width:70px">Pod</th>
+              <th style="width:110px">agent</th>
               <th style="width:70px"></th>
             </tr>
           </thead>
@@ -305,6 +333,12 @@ onMounted(load);
                 <template v-else>—</template>
               </td>
               <td class="mono">{{ n.pods || '—' }}</td>
+              <td>
+                <span v-if="n.agent" class="pill" :class="n.agent_online ? 'ok' : 'bad'">
+                  {{ n.agent_online ? '在线' : '离线' }}
+                </span>
+                <span v-else class="dim">—</span>
+              </td>
               <td style="text-align:right;white-space:nowrap">
                 <template v-if="can('asset:write')">
                   <button class="btn ghost sm" @click="openServer(n)">{{ n.registered ? '编辑' : '登记' }}</button>
@@ -314,14 +348,15 @@ onMounted(load);
               </td>
             </tr>
             <tr v-if="!nodes.length && !loading">
-              <td colspan="10"><div class="empty">没有服务器数据。</div></td>
+              <td colspan="11"><div class="empty">没有服务器数据。用右上角「安装 agent」在机器上装一个，或手工登记。</div></td>
             </tr>
           </tbody>
         </table>
       </div>
       <div class="capnote" style="padding:10px 16px">
-        集群里的节点自动发现（状态/CPU/内存/Pod 实时）；
-        归属团队、负责人、机房这些需要人工登记 —— 将来不在 k8s 里的机器也一样在这里登记。
+        <b>agent 上报</b>：在机器上跑一条安装命令，机器自己把 IP/OS/CPU/内存报上来（不依赖 k8s，
+        物理机和集群外机器同样适用），每分钟一次心跳，3 分钟没心跳算离线。<br />
+        <b>人工登记</b>：归属团队、负责人、机房这些机器自己不知道，需要人补。
         <button v-if="can('asset:write')" class="btn ghost sm" style="margin-left:8px"
                 @click="serverForm = { hostname: '', ip: '', role: '', team: '', owner: '', idc: '', note: '' }">
           ＋ 手工登记
@@ -330,6 +365,34 @@ onMounted(load);
     </template>
     </template>
     <TodoPanel v-else :page="page" />
+
+    <!-- 安装 agent 弹窗 -->
+    <div v-if="installCmd" class="modal-bg" @click.self="installCmd = null">
+      <div class="modal" style="max-width:720px">
+        <h3>安装服务器 agent</h3>
+        <div class="mb">
+          <div v-if="!installCmd.token_configured" class="pill bad" style="margin-bottom:10px">
+            服务端没有配置 AGENT_TOKEN，安装命令不可用
+          </div>
+          <template v-else>
+            <p class="tiny" style="margin-bottom:8px">
+              在目标机器上以 root 执行（会自动下载二进制、装 systemd 服务并注册）：
+            </p>
+            <pre class="mono" style="background:var(--bg-2,#FAF9F7);padding:12px;border-radius:8px;
+                 font-size:11.5px;white-space:pre-wrap;word-break:break-all;margin:0">{{ installCmd.command }}</pre>
+            <p class="tiny" style="margin-top:10px">
+              平台地址：<span class="mono">{{ installCmd.server }}</span><br />
+              装完后机器会出现在下面的列表里（约 1 分钟内）。<br />
+              需要额外标签（机房/角色）可以在机器上编辑 <span class="mono">/etc/ops-hub-agent.labels</span>。
+            </p>
+          </template>
+        </div>
+        <div class="mf">
+          <button class="btn ghost sm" @click="installCmd = null">关闭</button>
+          <button v-if="installCmd.token_configured" class="btn sm" @click="copyCmd">复制命令</button>
+        </div>
+      </div>
+    </div>
 
     <!-- 服务器登记弹窗 -->
     <div v-if="serverForm" class="modal-bg" @click.self="serverForm = null">

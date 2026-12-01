@@ -93,6 +93,8 @@ export const api = {
   listNodes: () => request('/api/v1/assets/nodes'),
   upsertServer: (hostname, payload) =>
     request(`/api/v1/assets/servers/${encodeURIComponent(hostname)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  agentInstallCommand: () => request('/api/v1/agents/install-command'),
+  listAgents: () => request('/api/v1/agents'),
   deleteServer: (hostname) =>
     request(`/api/v1/assets/servers/${encodeURIComponent(hostname)}`, { method: 'DELETE' }),
   effiApps: () => request('/api/v1/effi/apps'),

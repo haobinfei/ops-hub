@@ -1,0 +1,251 @@
+// ops-hub 服务器 agent
+//
+// 只做一件事：把这台机器的身份和规格报给平台，然后定期心跳。
+// 不做监控采集（那是 node_exporter 的活），不执行命令（那是另一回事）。
+//
+// 为什么要 agent 而不是让平台主动发现：catalog 靠 k8s 标签，只能覆盖集群内的
+// 对象；物理机、VM、集群外的机器永远不会出现在 kube_node_info 里。agent 由
+// 机器自己上报，不依赖平台能不能"看到"它。
+//
+// 设计取向：
+//   - 静态二进制（musl），拷上去就能跑，不装运行时
+//   - 依赖只有 ureq + serde，编译产物小、审计简单
+//   - 配置读环境变量（systemd Environment），也支持命令行覆盖（调试用）
+//   - 上报失败只打日志、不退出 —— 网络抖动不该让服务反复重启
+
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::UdpSocket;
+use std::process::exit;
+use std::thread::sleep;
+use std::time::Duration;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const DEFAULT_INTERVAL: u64 = 60;
+
+#[derive(Debug)]
+struct Config {
+    server: String,
+    token: String,
+    interval: u64,
+}
+
+impl Config {
+    /// 从环境变量 + 命令行读配置。命令行优先（方便临时调试）。
+    fn load() -> Result<Config, String> {
+        let mut server = std::env::var("OPS_HUB_SERVER").unwrap_or_default();
+        let mut token = std::env::var("OPS_HUB_TOKEN").unwrap_or_default();
+        let mut interval = std::env::var("OPS_HUB_INTERVAL")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_INTERVAL);
+
+        let args: Vec<String> = std::env::args().collect();
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--server" if i + 1 < args.len() => {
+                    server = args[i + 1].clone();
+                    i += 2;
+                }
+                "--token" if i + 1 < args.len() => {
+                    token = args[i + 1].clone();
+                    i += 2;
+                }
+                "--interval" if i + 1 < args.len() => {
+                    interval = args[i + 1].parse().unwrap_or(DEFAULT_INTERVAL);
+                    i += 2;
+                }
+                "--version" | "-V" => {
+                    println!("ops-hub-agent {VERSION}");
+                    exit(0);
+                }
+                "--help" | "-h" => {
+                    println!(
+                        "ops-hub-agent {VERSION}\n\n\
+                         用法: ops-hub-agent [--server URL] [--token TOKEN] [--interval 秒]\n\
+                         环境变量: OPS_HUB_SERVER / OPS_HUB_TOKEN / OPS_HUB_INTERVAL"
+                    );
+                    exit(0);
+                }
+                other => {
+                    return Err(format!("未知参数: {other}（--help 看用法）"));
+                }
+            }
+        }
+
+        let server = server.trim().trim_end_matches('/').to_string();
+        if server.is_empty() {
+            return Err("缺少 --server（或环境变量 OPS_HUB_SERVER）".into());
+        }
+        if token.is_empty() {
+            return Err("缺少 --token（或环境变量 OPS_HUB_TOKEN）".into());
+        }
+        Ok(Config { server, token, interval: interval.max(10) })
+    }
+}
+
+#[derive(Serialize)]
+struct Register {
+    hostname: String,
+    ip: String,
+    os: String,
+    kernel: String,
+    arch: String,
+    cpu_cores: u32,
+    mem_bytes: u64,
+    labels: BTreeMap<String, String>,
+    agent_version: String,
+}
+
+/// 读一个小文本文件并去掉首尾空白。
+fn read_trim(path: &str) -> String {
+    fs::read_to_string(path)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// 从 /etc/os-release 取 PRETTY_NAME。
+fn os_name() -> String {
+    let raw = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    for line in raw.lines() {
+        if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
+            return v.trim_matches('"').to_string();
+        }
+    }
+    String::new()
+}
+
+/// 从 /proc/meminfo 取 MemTotal（KB → 字节）。
+fn mem_total() -> u64 {
+    let raw = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
+                return kb * 1024;
+            }
+        }
+    }
+    0
+}
+
+/// 数 /proc/cpuinfo 里 processor 行。
+fn cpu_cores() -> u32 {
+    let raw = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    raw.lines().filter(|l| l.starts_with("processor")).count() as u32
+}
+
+/// 拿本机出口 IP：UDP connect 只查路由表、不发包，
+/// 比解析 `ip addr` 稳（不用 shell，也不用假设哪块网卡是主用的）。
+fn local_ip(server: &str) -> String {
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        let host = server
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let probe = if host.contains(':') {
+            host
+        } else {
+            format!("{host}:443")
+        };
+        if sock.connect(probe).is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn collect(server: &str) -> Register {
+    // 允许运维在机器上放一个标签文件，覆盖/补充自报标签
+    let mut labels = BTreeMap::new();
+    if let Ok(raw) = fs::read_to_string("/etc/ops-hub-agent.labels") {
+        for line in raw.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                labels.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+
+    Register {
+        hostname: read_trim("/proc/sys/kernel/hostname"),
+        ip: local_ip(server),
+        os: os_name(),
+        kernel: read_trim("/proc/sys/kernel/osrelease"),
+        arch: std::env::consts::ARCH.to_string(),
+        cpu_cores: cpu_cores(),
+        mem_bytes: mem_total(),
+        labels,
+        agent_version: VERSION.to_string(),
+    }
+}
+
+fn report(cfg: &Config, info: &Register) -> Result<(), String> {
+    let url = format!("{}/api/v1/agents/register", cfg.server);
+    let resp = ureq::post(&url)
+        .set("Content-Type", "application/json")
+        .set("X-Agent-Token", &cfg.token)
+        .timeout(Duration::from_secs(15))
+        .send_json(info);
+
+    match resp {
+        Ok(r) if r.status() == 200 => Ok(()),
+        Ok(r) => Err(format!("平台返回 {}", r.status())),
+        Err(ureq::Error::Status(code, r)) => {
+            let body = r.into_string().unwrap_or_default();
+            Err(format!("平台返回 {code}: {body}"))
+        }
+        Err(e) => Err(format!("请求失败: {e}")),
+    }
+}
+
+fn main() {
+    let cfg = match Config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("配置错误: {e}");
+            exit(2);
+        }
+    };
+
+    eprintln!(
+        "ops-hub-agent {VERSION} 启动：server={} interval={}s hostname={}",
+        cfg.server,
+        cfg.interval,
+        read_trim("/proc/sys/kernel/hostname")
+    );
+
+    let mut ok_before = false;
+    let mut fails: u32 = 0;
+    loop {
+        let info = collect(&cfg.server);
+        match report(&cfg, &info) {
+            Ok(()) => {
+                // 只在「失败→成功」的翻转点打，正常心跳不刷屏
+                if !ok_before {
+                    eprintln!("已注册/心跳成功：{} ({})", info.hostname, info.ip);
+                }
+                ok_before = true;
+                fails = 0;
+            }
+            Err(e) => {
+                fails += 1;
+                // 首次失败立刻打；持续失败每 10 次（约 10 分钟）提醒一次
+                if ok_before || fails % 10 == 1 {
+                    eprintln!("上报失败（连续 {fails} 次）: {e}");
+                }
+                ok_before = false;
+            }
+        }
+        sleep(Duration::from_secs(cfg.interval));
+    }
+}

@@ -108,6 +108,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/assets/nodes", s.handleListNodes)
 	s.mux.HandleFunc("PUT /api/v1/assets/servers/{hostname}", s.handleUpsertServer)
 	s.mux.HandleFunc("DELETE /api/v1/assets/servers/{hostname}", s.handleDeleteServer)
+
+	// agent 注册（token 认证，不走用户会话）；列表与删除走正常权限
+	s.mux.HandleFunc("POST /api/v1/agents/register", s.handleAgentRegister)
+	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
+	s.mux.HandleFunc("GET /api/v1/agents/install-command", s.handleAgentInstallCommand)
+	s.mux.HandleFunc("DELETE /api/v1/agents/{hostname}", s.handleDeleteAgent)
 	s.mux.HandleFunc("GET /api/v1/effi/apps", s.handleEffiApps)
 	s.mux.HandleFunc("GET /api/v1/effi/delivery", s.handleEffiDelivery)
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)

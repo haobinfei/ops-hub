@@ -55,6 +55,19 @@ spec:
                   name: {{ .Values.opsHub.auth.adminSecret }}
                   key: GITLAB_TOKEN
                   optional: true
+            # agent 注册用的全局 token。留空时 core 会拒绝一切注册（安全默认）。
+            # 优先取 values（临时用），否则从 Secret 读（推荐，不落在 git 里）。
+            {{- if .Values.opsHub.core.agentToken }}
+            - name: AGENT_TOKEN
+              value: {{ .Values.opsHub.core.agentToken | quote }}
+            {{- else }}
+            - name: AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: AGENT_TOKEN
+                  optional: true
+            {{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 2

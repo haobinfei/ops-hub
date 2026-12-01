@@ -41,6 +41,8 @@ opsHub:
 
   core:
     replicas: 1
+    # agent 注册 token。留空 = 从 Secret 的 AGENT_TOKEN 读；两者都没有则拒绝注册。
+    agentToken: ""
     resources:
       requests: { cpu: 30m, memory: 48Mi }
       limits: { cpu: 500m, memory: 256Mi }

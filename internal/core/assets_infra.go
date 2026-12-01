@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 )
@@ -51,6 +52,14 @@ type Node struct {
 	MemUsed    float64  `json:"mem_used"`
 	Pods       float64  `json:"pods"`
 	Conditions []string `json:"conditions"`
+	// agent 上报（机器自报的事实）
+	Agent         bool       `json:"agent"`
+	AgentOnline   bool       `json:"agent_online"`
+	OS            string     `json:"os"`
+	Kernel        string     `json:"kernel"`
+	Arch          string     `json:"arch"`
+	AgentVersion  string     `json:"agent_version"`
+	AgentLastSeen *time.Time `json:"agent_last_seen,omitempty"`
 	// 台账（人工登记）
 	Registered bool   `json:"registered"`
 	IP         string `json:"ip"`
@@ -293,6 +302,35 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 		for _, x := range v {
 			if nd := byName[x.Metric["node"]]; nd != nil {
 				nd.Pods = x.Value
+			}
+		}
+	}
+
+	// 合并 agent 上报：机器自报 OS/CPU/内存；只在 agent 里有的也是一台真实机器
+	if agents, err := s.listAgents(ctx); err != nil {
+		log.Printf("查询 agent 上报失败: %v", err)
+	} else {
+		for i := range agents {
+			a := &agents[i]
+			nd, ok := byName[a.Hostname]
+			if !ok {
+				nd = &Node{Name: a.Hostname} // 不在 k8s 里，靠 agent 上报
+				byName[a.Hostname] = nd
+			}
+			nd.Agent = true
+			nd.AgentOnline = a.Online
+			nd.OS, nd.Kernel, nd.Arch, nd.AgentVersion = a.OS, a.Kernel, a.Arch, a.AgentVersion
+			seen := a.LastSeen
+			nd.AgentLastSeen = &seen
+			// k8s 的容量更权威，没有时才用 agent 报的
+			if nd.CPUCores == 0 && a.CPUCores > 0 {
+				nd.CPUCores = float64(a.CPUCores)
+			}
+			if nd.MemBytes == 0 && a.MemBytes > 0 {
+				nd.MemBytes = float64(a.MemBytes)
+			}
+			if nd.IP == "" {
+				nd.IP = a.IP
 			}
 		}
 	}

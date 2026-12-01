@@ -1,0 +1,10 @@
+# 交叉编译配置。
+#
+# amd64 用 musl：完全静态，拷到任何发行版都能跑（不依赖 glibc/openssl）。
+# arm64 用 gnu：apt 环境里没有 aarch64 的 musl 工具链（aarch64-linux-musl-gcc
+#   不在源里），而 aarch64-unknown-linux-gnu 只要求 glibc ≥ 2.17，现代发行版都满足。
+[target.x86_64-unknown-linux-musl]
+linker = "musl-gcc"
+
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"

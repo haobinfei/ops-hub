@@ -1,0 +1,18 @@
+[package]
+name = "ops-hub-agent"
+version = "0.1.0"
+edition = "2021"
+description = "ops-hub 服务器 agent：采集主机信息并注册到平台"
+
+[dependencies]
+# 纯 Rust TLS（rustls），不依赖系统 openssl —— 静态二进制能跨发行版直接跑
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -11,3 +11,10 @@ web/dist/
 
 # macOS
 .DS_Store
+
+# Rust agent：只忽略构建产物。Cargo.lock 要进 git —— 二进制项目靠它保证可重现构建
+agent/target/
+
+# agent 二进制在 CI 里下载到这里再打进 web 镜像，不进 git
+web/public/agent/*
+!web/public/agent/.gitkeep
