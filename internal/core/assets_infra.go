@@ -18,15 +18,9 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 )
 
-// middlewareKinds 中间件命名空间 → 种类。集中一处，新增一种加一行即可。
-//
-// postgres：平台共享 PG（68-postgresql.yaml）
-// datastore：serving 的 PG HA（84-test-datastore.yaml）
-var middlewareKinds = map[string]string{
-	"postgres":  "postgresql",
-	"datastore": "postgresql",
-	"redis":     "redis",
-}
+// 中间件实例的识别以 exporter 指标（pg_up / redis_up）为权威来源，
+// 不再按 namespace 扫 pod —— postgres ns 里还有 nats、pg-exporter 等，
+// 按 ns 扫会把它们误认成 PG（实测踩过）。ns 只用来补团队归属。
 
 // Middleware 一个中间件实例。
 type Middleware struct {
@@ -73,36 +67,63 @@ func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 	nsTeam, _ := s.namespaceTeams(ctx)
+	// pod 名 → namespace，用来给 exporter 的实例补归属。
+	// 不按 namespace 扫 pod 当实例清单 —— postgres ns 里还有 nats、exporter 等，
+	// 那样会把它们误当成 PG（实测踩过：nats-0 被识别成 postgresql）。
+	podNS := map[string]string{}
+	if pods, err := s.vm.query(ctx, `count by (namespace, pod) (kube_pod_info)`); err == nil {
+		for _, x := range pods {
+			if pod := x.Metric["pod"]; pod != "" {
+				podNS[pod] = x.Metric["namespace"]
+			}
+		}
+	}
 
-	// 1) 实例清单：按已知的中间件命名空间扫 pod
+	// 实例清单以 exporter 指标为权威：pg_up / redis_up 报的才是真的中间件实例。
 	byKey := map[string]*Middleware{}
-	pods, err := s.vm.query(ctx, `count by (namespace, pod) (kube_pod_info)`)
-	if err != nil {
-		return nil, err
-	}
-	for _, x := range pods {
-		ns := x.Metric["namespace"]
-		kind, ok := middlewareKinds[ns]
-		if !ok {
-			continue
+	collect := func(metric, kind string) error {
+		samples, err := s.vm.query(ctx, metric)
+		if err != nil {
+			return err
 		}
-		pod := x.Metric["pod"]
-		byKey[ns+"/"+pod] = &Middleware{
-			Kind: kind, Name: pod, Namespace: ns, Team: nsTeam[ns],
+		for _, x := range samples {
+			inst := strings.TrimSpace(x.Metric["instance"])
+			if inst == "" {
+				inst = strings.TrimSpace(x.Metric["pod"])
+			}
+			if inst == "" {
+				continue
+			}
+			key := kind + "/" + inst
+			if _, ok := byKey[key]; ok {
+				continue
+			}
+			m := &Middleware{Kind: kind, Name: inst, Up: x.Value >= 1}
+			// 用 instance 里的 pod 名反查 namespace → team
+			for pod, ns := range podNS {
+				if strings.Contains(inst, pod) {
+					m.Namespace = ns
+					m.Team = nsTeam[ns]
+					m.Name = pod // 显示 pod 名比 ip:port 好认
+					break
+				}
+			}
+			byKey[key] = m
 		}
+		return nil
 	}
-	// 2) 在线状态：pg_up / redis_up。同时做兜底 —— exporter 有实例但 pod 没扫到
-	//    （中间件跑在 k8s 外、或 pod 名与 instance 对不上）时，按 instance 建一条，
-	//    否则这些实例会从台账里彻底消失，比「归属未知」更糟。
-	if err := s.fillUp(ctx, byKey); err != nil {
-		log.Printf("查询中间件在线状态失败（降级为未知）: %v", err)
+	if err := collect("pg_up", "postgresql"); err != nil {
+		log.Printf("查询 pg_up 失败: %v", err)
+	}
+	if err := collect("redis_up", "redis"); err != nil {
+		log.Printf("查询 redis_up 失败: %v", err)
 	}
 
 	if len(byKey) == 0 {
 		return []Middleware{}, nil
 	}
 
-	// 3) 各自的关键指标
+	// 关键指标（PG 按 instance 回填，Redis 同）
 	s.fillPGMetrics(ctx, byKey)
 	s.fillRedisMetrics(ctx, byKey)
 
@@ -117,43 +138,6 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
-}
-
-// fillUp 把 pg_up / redis_up 的结果按「instance 前缀包含 pod 名」回填到实例上。
-// exporter 的 instance 通常是 "<pod-ip>:9187" 或 "<pod>.<svc>:9187"，
-// 用 pod 名做包含匹配最稳（比解析 IP 可靠）。
-func (s *Server) fillUp(ctx context.Context, byKey map[string]*Middleware) error {
-	for _, metric := range []string{"pg_up", "redis_up"} {
-		samples, err := s.vm.query(ctx, metric)
-		if err != nil {
-			continue // 一种查不到不影响另一种
-		}
-		kind := "postgresql"
-		if metric == "redis_up" {
-			kind = "redis"
-		}
-		for _, x := range samples {
-			inst := x.Metric["instance"]
-			if inst == "" {
-				inst = x.Metric["pod"]
-			}
-			matched := false
-			for _, m := range byKey {
-				if strings.Contains(inst, m.Name) {
-					m.Up = x.Value >= 1
-					matched = true
-				}
-			}
-			// 兜底：exporter 报了这个实例但没对应 pod，单独建一条
-			if !matched && inst != "" {
-				key := "ext/" + inst
-				if _, ok := byKey[key]; !ok {
-					byKey[key] = &Middleware{Kind: kind, Name: inst, Up: x.Value >= 1}
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func (s *Server) fillPGMetrics(ctx context.Context, byKey map[string]*Middleware) {
