@@ -89,6 +89,8 @@ export const api = {
   deleteSilence: (id) => request(`/api/v1/silences/${id}`, { method: 'DELETE' }),
   alertRules: () => request('/api/v1/alerts/rules'),
   listAssets: () => request('/api/v1/assets'),
+  listMiddleware: () => request('/api/v1/assets/middleware'),
+  listNodes: () => request('/api/v1/assets/nodes'),
   effiApps: () => request('/api/v1/effi/apps'),
   effiDelivery: (days = 7) => request(`/api/v1/effi/delivery?days=${days}`),
 

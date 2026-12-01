@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import SubNav from '../components/SubNav.vue';
@@ -17,17 +17,39 @@ const teams = ref([]);
 const teamFilter = ref('');
 const loading = ref(false);
 
+const middleware = ref([]);
+const nodes = ref([]);
+
+// 按子页懒加载：切到哪页查哪页，服务台账的团队筛选不影响另两页
 async function load() {
   loading.value = true;
   try {
-    const d = await api.listAssets();
-    apps.value = d.apps || [];
-    teams.value = d.teams || [];
+    if (page.value.k === 'list') {
+      const d = await api.listAssets();
+      apps.value = d.apps || [];
+      teams.value = d.teams || [];
+    } else if (page.value.k === 'middleware') {
+      const d = await api.listMiddleware();
+      middleware.value = d.middleware || [];
+    } else if (page.value.k === 'nodes') {
+      const d = await api.listNodes();
+      nodes.value = d.nodes || [];
+    }
   } catch (e) {
-    toast(e.message || '加载资产失败', 'bad');
+    toast(e.message || '加载失败', 'bad');
   } finally {
     loading.value = false;
   }
+}
+
+watch(() => page.value.k, load);
+
+// 字节数统一成 GB
+const gb = (b) => (b ? (b / 1024 / 1024 / 1024).toFixed(1) + ' GB' : '—');
+// 内存占用百分比
+function memPct(n) {
+  if (!n.mem_bytes || !n.mem_used) return 0;
+  return Math.round((n.mem_used / n.mem_bytes) * 100);
 }
 
 const shown = computed(() =>
@@ -91,6 +113,8 @@ onMounted(load);
     <SubNav site="asset" :pages="pages" :current="page.k" />
 
     <template v-if="page.done">
+    <!-- 服务台账 -->
+    <template v-if="page.k === 'list'">
       <!-- 团队筛选 -->
       <div class="tabs" style="margin-bottom:10px" v-if="teams.length">
         <span class="tiny" style="padding:6px 0;color:var(--text-3)">团队</span>
@@ -148,6 +172,99 @@ onMounted(load);
         应用清单来自集群里的 <span class="mono">platform.io/*</span> 标签（catalog）；
         团队归属来自 namespace 归属；告警/工单数是当前实时状态。
       </p>
+    </template>
+
+    <!-- 中间件 -->
+    <template v-else-if="page.k === 'middleware'">
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>实例</th>
+              <th style="width:100px">种类</th>
+              <th style="width:110px">归属团队</th>
+              <th style="width:90px">命名空间</th>
+              <th style="width:90px">状态</th>
+              <th>关键指标</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="m in middleware" :key="m.namespace + '/' + m.name">
+              <td><div class="cell-main mono">{{ m.name }}</div></td>
+              <td class="dim">{{ m.kind === 'postgresql' ? 'PostgreSQL' : 'Redis' }}</td>
+              <td class="dim">
+                <span v-if="m.team" class="pill idle">{{ m.team }}</span>
+                <span v-else class="tiny">未归属</span>
+              </td>
+              <td class="dim mono" style="font-size:11.5px">{{ m.namespace }}</td>
+              <td><span class="pill" :class="m.up ? 'ok' : 'bad'">{{ m.up ? '在线' : '不可用' }}</span></td>
+              <td class="dim" style="font-size:12px">
+                <template v-if="m.kind === 'postgresql'">
+                  数据量 {{ gb(m.size_bytes) }}
+                  <template v-if="m.max_conns"> · 连接 {{ m.conns }}/{{ m.max_conns }}</template>
+                  <template v-else-if="m.conns"> · 连接 {{ m.conns }}</template>
+                </template>
+                <template v-else>
+                  内存 {{ gb(m.mem_bytes) }}
+                  <template v-if="m.keys"> · {{ m.keys }} 键</template>
+                </template>
+              </td>
+            </tr>
+            <tr v-if="!middleware.length && !loading">
+              <td colspan="6"><div class="empty">没有发现中间件实例。识别依据是命名空间（postgres / redis）。</div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="tiny" style="margin-top:10px">
+        中间件按命名空间识别（<span class="mono">postgres</span> / <span class="mono">redis</span>），
+        状态与指标来自各自的 exporter（pg_up / redis_up）。
+      </p>
+    </template>
+
+    <!-- 节点 -->
+    <template v-else-if="page.k === 'nodes'">
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>节点</th>
+              <th style="width:90px">状态</th>
+              <th style="width:80px">CPU</th>
+              <th style="width:110px">内存</th>
+              <th style="width:80px">Pod 数</th>
+              <th>压力条件</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="n in nodes" :key="n.name">
+              <td><div class="cell-main mono">{{ n.name }}</div></td>
+              <td><span class="pill" :class="n.ready ? 'ok' : 'bad'">{{ n.ready ? 'Ready' : 'NotReady' }}</span></td>
+              <td class="mono">{{ n.cpu_cores ? n.cpu_cores + ' 核' : '—' }}</td>
+              <td class="mono">
+                <template v-if="n.mem_bytes">
+                  {{ gb(n.mem_used) }} / {{ gb(n.mem_bytes) }}
+                  <span class="tiny" :class="{ 'is-off': memPct(n) >= 85 }">（{{ memPct(n) }}%）</span>
+                </template>
+                <template v-else>—</template>
+              </td>
+              <td class="mono">{{ n.pods || '—' }}</td>
+              <td>
+                <span v-for="c in n.conditions" :key="c" class="pill warn" style="margin-right:4px">{{ c }}</span>
+                <span v-if="!n.conditions.length" class="dim">—</span>
+              </td>
+            </tr>
+            <tr v-if="!nodes.length && !loading">
+              <td colspan="6"><div class="empty">没有节点数据。</div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="tiny" style="margin-top:10px">
+        节点状态来自 <span class="mono">kube_node_status_condition</span>；
+        内存用量来自 node_exporter 的 MemTotal - MemAvailable。
+      </p>
+    </template>
     </template>
     <TodoPanel v-else :page="page" />
   </div>
