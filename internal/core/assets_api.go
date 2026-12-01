@@ -237,15 +237,19 @@ func (s *Server) fillCounts(ctx context.Context, byID map[string]*Asset) error {
 
 	// 在响告警：取每个 app 最近一条事件的状态，firing 才计数。
 	// 用 DISTINCT ON 拿最新状态，避免历史 firing 残留被重复计。
+	// ⚠️ 顺序不能反：先取「每个 fingerprint 的最新一条」，再筛 firing。
+	// 原来把 app_id <> '' 写在子查询里，等于先过滤再取最新 —— 如果最新那条
+	// （比如 resolved 事件）的 app_id 为空就会被跳过，转而取到更早的 firing，
+	// 统计数字虚高。告警页用的是正确顺序，两边因此对不上（服务页显示有告警、
+	// 告警页一条都没有）。
 	rows, err = s.db.Query(ctx, `
 		SELECT app_id, count(*)
 		FROM (
 			SELECT DISTINCT ON (fingerprint) app_id, status
 			FROM core_alert_events
-			WHERE app_id <> ''
 			ORDER BY fingerprint, at DESC
 		) latest
-		WHERE status = 'firing'
+		WHERE status = 'firing' AND app_id <> ''
 		GROUP BY app_id`)
 	if err != nil {
 		return err
