@@ -48,12 +48,7 @@ type Rule struct {
 }
 
 type ruleFile struct {
-	// TeamName 是规范字段名。BusiGroup 是 0023 之前的老名字，
-	// 保留一个版本用来过渡：规则文件在**另一个仓库**（gitops 的 alerting/rules/），
-	// 两边不可能同时上线 —— 只认新名会让线上规则在发布窗口里全部解析失败，
-	// 告警直接静默。等 gitops 的规则都改完再删这个字段。
 	TeamName   string `yaml:"team"`
-	BusiGroup  string `yaml:"busi_group"`
 	Cluster    string `yaml:"cluster"`
 	Datasource string `yaml:"datasource"`
 	Rules      []struct {
@@ -154,9 +149,6 @@ func LoadRules(dir string) ([]Rule, error) {
 				enabled = *r.Enabled
 			}
 			group := strings.TrimSpace(f.TeamName)
-			if group == "" {
-				group = strings.TrimSpace(f.BusiGroup) // 旧字段名，见 ruleFile 注释
-			}
 			if group == "" {
 				return nil, fmt.Errorf("%s：缺 team（告警要归到哪个团队建单）", name)
 			}
