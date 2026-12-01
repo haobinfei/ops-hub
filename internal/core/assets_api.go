@@ -1,0 +1,247 @@
+package core
+
+// 资产域：应用清单 + 归属 + 健康状态。
+//
+// 与效能域的分工：
+//   - 效能看「资源用得怎么样」（申请 vs 实际、浪费）
+//   - 资产看「有哪些东西、归谁、现在有没有毛病」
+//
+// 数据拼装：
+//   catalog 身份（app_id/owner/tier）  → VM 的 kube_deployment_labels（platform.io/* 标签）
+//   团队归属                            → core_busi_group_ns（namespace → team_name）
+//   在响告警 / 未关闭工单                → core_alert_events / core_tickets
+//
+// 查不到 catalog 身份的对象不编造 —— 它们进「未纳管」计数，不能从页面上消失。
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"sort"
+
+	"github.com/haobinfei/ops-hub/internal/core/authz"
+)
+
+// Asset 一个应用的资产视图。
+type Asset struct {
+	AppID      string   `json:"app_id"`
+	Owner      string   `json:"owner"`
+	Tier       string   `json:"tier"`
+	Namespaces []string `json:"namespaces"`
+	Teams      []string `json:"teams"`
+	// 副本：期望 vs 可用。不等说明这个应用现在不健康。
+	ReplicasDesired   float64 `json:"replicas_desired"`
+	ReplicasAvailable float64 `json:"replicas_available"`
+	FiringAlerts      int     `json:"firing_alerts"`
+	OpenTickets       int     `json:"open_tickets"`
+	// Cataloged 是否带 catalog 身份（没带的算「未纳管」）
+	Cataloged bool `json:"cataloged"`
+}
+
+func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.AssetRead) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.AssetRead)
+			return
+		}
+		assets, err := s.collectAssets(r.Context())
+		if err != nil {
+			log.Printf("查询资产失败: %v", err)
+			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
+			return
+		}
+
+		// 团队选项：给前端做筛选，只列真实出现过的团队
+		teamSet := map[string]bool{}
+		for _, a := range assets {
+			for _, t := range a.Teams {
+				teamSet[t] = true
+			}
+		}
+		teams := make([]string, 0, len(teamSet))
+		for t := range teamSet {
+			teams = append(teams, t)
+		}
+		sort.Strings(teams)
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"apps":  assets,
+			"teams": teams,
+		})
+	})(w, r)
+}
+
+func (s *Server) collectAssets(ctx context.Context) ([]Asset, error) {
+	byID := map[string]*Asset{}
+	ensure := func(id string) *Asset {
+		a, ok := byID[id]
+		if !ok {
+			a = &Asset{AppID: id}
+			byID[id] = a
+		}
+		return a
+	}
+
+	// 1) catalog 身份 + namespace 分布
+	// 只取打了 app-id 的 deployment：没打标签的不是"资产"，进未纳管
+	ids, err := s.vm.query(ctx, `count by (label_platform_io_app_id, label_platform_io_owner, label_platform_io_tier, namespace) (kube_deployment_labels{label_platform_io_app_id!=""})`)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range ids {
+		app := x.Metric["label_platform_io_app_id"]
+		if app == "" {
+			continue
+		}
+		a := ensure(app)
+		a.Cataloged = true
+		if o := x.Metric["label_platform_io_owner"]; o != "" {
+			a.Owner = o
+		}
+		if t := x.Metric["label_platform_io_tier"]; t != "" {
+			a.Tier = t
+		}
+		if ns := x.Metric["namespace"]; ns != "" {
+			a.Namespaces = appendUnique(a.Namespaces, ns)
+		}
+	}
+
+	if len(byID) == 0 {
+		return []Asset{}, nil
+	}
+
+	// 2) 副本：期望 vs 可用
+	if err := s.fillReplicas(ctx, byID); err != nil {
+		log.Printf("查询副本状态失败（降级为空）: %v", err)
+	}
+
+	// 3) 团队归属：namespace → team
+	nsTeam, err := s.namespaceTeams(ctx)
+	if err != nil {
+		log.Printf("查询 namespace 归属失败（降级为空）: %v", err)
+	} else {
+		for _, a := range byID {
+			for _, ns := range a.Namespaces {
+				if t, ok := nsTeam[ns]; ok {
+					a.Teams = appendUnique(a.Teams, t)
+				}
+			}
+		}
+	}
+
+	// 4) 在响告警 / 未关闭工单数
+	if err := s.fillCounts(ctx, byID); err != nil {
+		log.Printf("查询告警/工单数失败（降级为 0）: %v", err)
+	}
+
+	out := make([]Asset, 0, len(byID))
+	for _, a := range byID {
+		sort.Strings(a.Namespaces)
+		sort.Strings(a.Teams)
+		out = append(out, *a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].AppID < out[j].AppID })
+	return out, nil
+}
+
+// fillReplicas 补齐副本数。两条指标分开查：可用数在 status 里，期望数在 spec 里。
+func (s *Server) fillReplicas(ctx context.Context, byID map[string]*Asset) error {
+	avail, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (kube_deployment_status_replicas_available{label_platform_io_app_id!=""})`)
+	if err != nil {
+		return err
+	}
+	for _, x := range avail {
+		if a := byID[x.Metric["label_platform_io_app_id"]]; a != nil {
+			a.ReplicasAvailable += x.Value
+		}
+	}
+	desired, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (kube_deployment_spec_replicas{label_platform_io_app_id!=""})`)
+	if err != nil {
+		return err
+	}
+	for _, x := range desired {
+		if a := byID[x.Metric["label_platform_io_app_id"]]; a != nil {
+			a.ReplicasDesired += x.Value
+		}
+	}
+	return nil
+}
+
+// namespaceTeams 查 namespace → 团队名。
+func (s *Server) namespaceTeams(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.Query(ctx, `SELECT namespace, team_name FROM core_busi_group_ns`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var ns, team string
+		if err := rows.Scan(&ns, &team); err != nil {
+			return nil, err
+		}
+		out[ns] = team
+	}
+	return out, rows.Err()
+}
+
+// fillCounts 补在响告警数与未关闭工单数（都按 app_id 聚合）。
+func (s *Server) fillCounts(ctx context.Context, byID map[string]*Asset) error {
+	rows, err := s.db.Query(ctx, `
+		SELECT app_id, count(*)
+		FROM core_tickets
+		WHERE status <> 'closed' AND app_id <> ''
+		GROUP BY app_id`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var app string
+		var n int
+		if err := rows.Scan(&app, &n); err != nil {
+			rows.Close()
+			return err
+		}
+		if a := byID[app]; a != nil {
+			a.OpenTickets = n
+		}
+	}
+	rows.Close()
+
+	// 在响告警：取每个 app 最近一条事件的状态，firing 才计数。
+	// 用 DISTINCT ON 拿最新状态，避免历史 firing 残留被重复计。
+	rows, err = s.db.Query(ctx, `
+		SELECT app_id, count(*)
+		FROM (
+			SELECT DISTINCT ON (fingerprint) app_id, status
+			FROM core_alert_events
+			WHERE app_id <> ''
+			ORDER BY fingerprint, at DESC
+		) latest
+		WHERE status = 'firing'
+		GROUP BY app_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var app string
+		var n int
+		if err := rows.Scan(&app, &n); err != nil {
+			return err
+		}
+		if a := byID[app]; a != nil {
+			a.FiringAlerts = n
+		}
+	}
+	return rows.Err()
+}
+
+func appendUnique(xs []string, v string) []string {
+	for _, x := range xs {
+		if x == v {
+			return xs
+		}
+	}
+	return append(xs, v)
+}
