@@ -46,18 +46,25 @@ agent 主动来拿任务、执行、回传。执行留在目标机所在机房�
               └────────┼────────────────────┼────────────────┘
                        │ 回传日志/退出码      │ ① 出站 long-poll 取任务
                        │                    ▼
-              ┌────────┴───────── 服务器 (ops-hub-agent) ─────┐
+              ┌────────┴──── 服务器 (ops-hub-agent, 强沙箱) ──┐
               │  心跳线程（30s，独立于执行）                   │
-              │  poll 线程 ──▶ 执行器（内置模块 / shell）      │
+              │  poll 线程 ──unix socket──▶ ops-hub-runner    │
               └───────────────────────────────────────────────┘
+                                     │
+                                     ▼
+                          执行器（module / shell）
+                          每个作业一个 transient unit
 ```
 
-三条硬约束：
+四条硬约束：
 
 1. **平台永远不发起对被管机器的连接**。没有 SSH、没有反向端口、没有跳板机。
 2. **心跳线程与执行线程必须分开**。长作业跑 10 分钟期间心跳不能停，否则 3 分钟判离线 →
    任务被重派 → 同一台机器重复执行（这是这套设计最容易踩的雷）。
 3. **一个目标一条 task**。不把"批量成功/失败"压成一个状态，否则失败后无法单机重跑。
+4. **执行进程与上报进程分开**。agent 在只读沙箱里只负责网络和调度，执行交给无网的
+   runner（见 §8.3）。这不是洁癖：现在的 unit 是 `ProtectSystem=strict`，作业在上面
+   连 `/etc` 都写不进去。
 
 ---
 
@@ -356,23 +363,32 @@ WHERE a.agent_id = t.agent_id
 
 ## 6. agent 改造
 
-现在的 `agent/src/main.rs` 是单线程 `loop { collect; report; sleep }`。要改成三线程，
-依赖仍然只有 `ureq + serde`（不引入 async runtime，静态二进制体积是卖点）。
+现在的 `agent/src/main.rs` 是单线程 `loop { collect; report; sleep }`。要做成**两个进程**：
+agent 只留网络和调度，执行在 runner 里（理由见 §8.3）。依赖仍然只有 `ureq + serde`
+（不引入 async runtime，静态二进制体积是卖点）。
 
 ### 6.1 线程模型
 
 ```
-main
+ops-hub-agent（有网、只读沙箱）
  ├── heartbeat 线程   每 30s：主机信息 + 运行中 task_id（续租）
- ├── poll 线程        循环：POST /poll?wait=25 → 拿到任务就丢给执行池
+ ├── poll 线程        循环：POST /poll?wait=25 → 拿到任务交给 runner
  └── reporter 线程     从有界队列取日志块，批量 flush（200ms 或 4KB 触发）
+
+ops-hub-runner（无网、可写、可 setuid）
+ └── 每作业一个 systemd-run transient unit，stdout/stderr 由 agent 从
+     journal 或 pipe 读走
 ```
 
-**为什么心跳必须独立**：执行线程阻塞在作业上时，心跳若同线程就停了。3 分钟判离线 →
+两个进程之间只有一个 unix socket，消息就是 `{task_id, executor, params}`。**agent 不传
+shell 字符串**——传的是结构化的执行器调用，runner 侧按名字查已编译的模块，查不到就拒绝。
+这样即使 agent 被完全控制，能下发的也只是"作业库里存在的那几个模块"。
+
+**为什么心跳必须独立**：执行阻塞在作业上时，心跳若同线程就停了。3 分钟判离线 →
 任务被 reaper 重派 → 同一台机器可能同时跑两遍同一个作业。这不是理论风险，是所有
 "agent 改造成执行器"的项目都会踩的坑。
 
-执行池大小 = `max_parallel`（默认 1，写进注册信息）。同一台机器默认一次只跑一个作业，
+并发上限 = `max_parallel`（默认 1，写进注册信息）。同一台机器默认一次只跑一个作业，
 这是作业域的约束，不是性能问题——两个作业同时改同一台机器，出问题是必然的。
 
 ### 6.2 防重复执行的三层
@@ -489,16 +505,65 @@ queued ──取走──▶ leased ──agent 开始──▶ running ──�
 
 ### 8.2 执行身份
 
-现在 agent 由 systemd 以 root 运行。分三档：
+**不能用 `sudo`。** 现在的 unit 带 `NoNewPrivileges=true`，它会禁用一切 setuid 提权路径，
+sudo / su 都会直接失效。降权必须靠 fork 前调 `setuid()`（Rust 里 `Command::uid()`）：
+runner 本身以 root 起，执行时按模块声明切到 `opshub`，不需要 sudoers 文件——少一个
+可被滥用的 suid 面。
 
-- `module` 且 `needs_root=false` → fork 后 `setuid` 到 `opshub`（专用用户）
+分三档：
+
+- `module` 且 `needs_root=false` → `setuid(opshub)`
 - `module` 且 `needs_root=true` → root（模块是编译进来的，风险可评估）
-- `shell` → **一律降权到 `opshub`**，需要 root 的走 sudoers 白名单
+- `shell` → **一律 `setuid(opshub)`**，没有例外
 
 不给 `shell` 留 root，是因为那是"平台下发任意 root 命令"，跟 SSH 的风险一模一样，
 只是换了条通道，还少了 sshd 的审计日志。
 
-### 8.3 dry-run 是默认值
+### 8.3 沙箱：执行必须与上报分进程
+
+**现有 unit 的沙箱是按"只上报"设计的，执行作业在上面跑不通。** 而且限制会**全部继承**——
+systemd 沙箱作用于整个 service cgroup，agent fork 的子进程在同一个 mount namespace 里，
+开子进程绕不过去。
+
+| 限制项 | 影响 |
+|---|---|
+| `ProtectSystem=strict` | 根 fs 只读（只额外放行 `/usr/local/bin`）：改 `/etc`、写 `/var/log`、写数据库目录 → `EROFS` |
+| `ProtectHome=true` | `/home`、`/root` 空目录：读不到 `/root/.my.cnf` 之类 |
+| `PrivateTmp=true` | `/tmp` 私有且退出即销毁：产物别人看不到，检查 `/tmp` 的作业会误判 |
+| `NoNewPrivileges=true` | `sudo` / `su` 失效（见 §8.2） |
+
+**注意这是"部分能跑"，比直接拒绝更危险**：`systemctl restart nginx` 能成功（只跟 PID 1
+通信，不碰文件系统），紧接着 `echo > /etc/nginx/nginx.conf` 就 EROFS。看起来通了，跑到
+一半断。
+
+**解法不是放宽 unit**（agent 是整机唯一有对外网络面的进程，必须最小权限），而是拆进程：
+
+```
+ops-hub-agent.service   强沙箱：有网、只读、不执行
+   │ unix socket /run/ops-hub-agent/exec.sock（0660  root:opshub，SO_PEERCRED 校验）
+   ▼
+ops-hub-runner          无网（IPAddressDeny=any）、可写、可 setuid
+   └─ systemd-run --unit=opshub-job-<task_id>
+        --property=RuntimeMaxSec=...  --property=MemoryMax=...
+```
+
+四个收益都不是"顺手"级别的：
+
+1. agent 被攻破拿不到执行权——它才是被打的那个
+2. runner 禁网——即使执行的脚本被注入，也传不出去、拉不到二阶段 payload
+3. 每个作业一个 transient unit，白拿四样：独立 cgroup（限 CPU/内存）、`RuntimeMaxSec`
+   自动超时、`KillMode=control-group` 让中止能收干净整个进程组、`journalctl -u
+   opshub-job-<id>` 的结构化日志
+4. 作业崩了带不崩 agent（不同 cgroup）
+
+第 3 条意味着 §5.4 的"kill 进程组"和 §6.3 的自主日志上报**可以简化**——这些 systemd
+已经做了，而且做得比手写可靠（自建日志在 agent 崩的时候会丢，journal 不会）。
+
+**如果暂时不拆**（阶段 0 只跑 `echo` 这类无害模块），至少要给 unit 加
+`ProtectSystem=full` + 针对已知路径的 `ReadWritePaths`，并且**在模板上标明"仅限只读作业"**。
+不要出现"unit 还是 strict，但模板里允许改文件"这种组合——那只会让失败发生在运行到一半的时候。
+
+### 8.4 dry-run 是默认值
 
 发起表单里 dry-run **默认勾选**；模板可以声明 `dry_run_required=true`（高风险模板强制先
 跑一次 dry-run 才能发起真实执行）。
@@ -539,7 +604,7 @@ queued ──取走──▶ leased ──agent 开始──▶ running ──�
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| **0** | enroll 换 secret、poll/chunk/finish、reaper、agent 三线程、`echo` 模块 | 页面点一下，机器上打印出来，日志回到页面 |
+| **0** | enroll 换 secret、poll/chunk/finish、reaper、agent 双进程（agent + runner）、`echo` 模块 | 页面点一下，机器上打印出来，日志回到页面 |
 | **1** | 模板表、run/task 表、单机 `shell` 作业、日志、执行记录页接真实接口 | 一个真实作业全程可追溯 |
 | **2** | 审批接入、多目标 fan-out、batch_size 滚动、中止、单机重跑 | 10 台批跑，中途取消能收敛 |
 | **3** | 内置模块（清缓存/vacuum/重启服务）、告警页一键跳转、定时任务 | 高风险作业可以走模块形态 |
@@ -547,11 +612,16 @@ queued ──取走──▶ leased ──agent 开始──▶ running ──�
 
 阶段 0 必须先做完并压测过，再动阶段 1。**通道没打通就建业务表，等于在假设上盖楼。**
 
+阶段 0 里"双进程"不能后置到阶段 2 再拆：`echo` 模块本身无害，但一旦用 strict 沙箱跑通
+了链路，后面接第一个真作业时才发现写不了文件，等于把架构返工藏在业务开发里。
+
 ---
 
 ## 12. 待定项（需要拍板）
 
-1. **执行身份降到什么程度**：`opshub` 专用用户的 uid 固定为多少、要不要预置 sudoers 模板
+1. **执行身份降到什么程度**：`opshub` 专用用户的 uid 固定为多少（**不用 sudoers**，见 §8.2）
 2. **装机路径**：镜像预置 / 内网源 / 配置管理，哪条是主路径（决定 `install.sh` 之外还要做什么）
 3. **多机房接入点**：单 ingress 还是每机房一个（控制面单点是否可以接受）
 4. **日志保留期**：30 天够不够，超期是删还是转对象存储
+5. **runner 的装机形态**：跟 agent 同包分发（一个二进制两个 `--mode`）还是独立包。
+   建议同包：一次 install 装好两个 unit，避免"agent 升级了但 runner 还是老版本"这种版本错配

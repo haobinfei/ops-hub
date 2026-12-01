@@ -159,6 +159,29 @@ func (s *Server) handleAddBinding(w http.ResponseWriter, r *http.Request) {
 		if req.ScopeType == "global" {
 			req.ScopeID = ""
 		}
+		// 业务组范围统一存**团队名**：matchScope 拿 sc.ID 跟 TeamOfNamespace 返回的
+		// team_name 直接比，存 uuid 会永远匹配不上 —— 而且绑定照样建成功，
+		// 表现为「授权了但一点效果没有」，极难排查（实测踩过）。
+		// 这里同时接受 uuid，转成名字再存。
+		if req.ScopeType == "busi_group" {
+			teams, err := s.groups.ListTeams(r.Context())
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "读取业务组失败")
+				return
+			}
+			name := ""
+			for _, g := range teams {
+				if g.Name == req.ScopeID || g.ID == req.ScopeID {
+					name = g.Name
+					break
+				}
+			}
+			if name == "" {
+				writeErr(w, http.StatusBadRequest, "业务组不存在: "+req.ScopeID)
+				return
+			}
+			req.ScopeID = name
+		}
 		bindingID, err := s.groups.AddBinding(r.Context(), authz.Binding{
 			SubjectType: req.SubjectType, SubjectID: req.SubjectID, Role: req.Role,
 			ScopeType: req.ScopeType, ScopeID: req.ScopeID, GrantedBy: id.Email,
