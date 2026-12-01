@@ -194,7 +194,7 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
 
       <table v-if="expanded === a.app_id" style="border-top:1px solid var(--border)">
         <thead>
-          <tr><th>规则</th><th style="width:130px">对象</th><th style="width:90px">触发值</th><th style="width:150px">开始</th><th style="width:110px">业务组</th><th style="width:70px"></th></tr>
+          <tr><th>规则</th><th style="width:130px">对象</th><th style="width:90px">触发值</th><th style="width:150px">开始</th><th style="width:110px">团队</th><th style="width:70px"></th></tr>
         </thead>
         <tbody>
           <tr v-for="x in detailOf(a.app_id)" :key="x.fingerprint">
@@ -239,7 +239,7 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
     <div v-if="tab === 'rules'">
       <PageHead title="告警规则" sub="来自 gitops 的 alertd-rules ConfigMap；改规则走 PR，alertd 60 秒内热加载">
         <select v-model="groupFilter" class="tiny" style="padding:4px 8px">
-          <option value="">全部业务组</option>
+          <option value="">全部团队</option>
           <option v-for="g in [...new Set(rules.map(r => r.busi_group))]" :key="g" :value="g">{{ g }}</option>
         </select>
       </PageHead>

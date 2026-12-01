@@ -89,7 +89,7 @@ func (s *Store) teamMembers(ctx context.Context, t *Team) error {
 	return rows.Err()
 }
 
-// TeamByName 按名字查团队（team 名 = 业务组 id，如 serving）。
+// TeamByName 按名字查团队（team 名 = 团队 id，如 serving）。
 func (s *Store) TeamByName(ctx context.Context, name string) (*Team, error) {
 	var t Team
 	err := s.pool.QueryRow(ctx, `

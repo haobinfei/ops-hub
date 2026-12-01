@@ -42,7 +42,7 @@ type Asset struct {
 
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		// 门禁不能只看 id.Can(asset:read)：那是**全局**能力。只被授予某个业务组的
+		// 门禁不能只看 id.Can(asset:read)：那是**全局**能力。只被授予某个团队的
 		// 人没有全局能力，用 id.Can 会把他们一律 403 —— 而他们要的正是"看自己团队"。
 		// 所以先算可见范围，一个团队都没有才拒。（告警页也是这个写法）
 		scope, err := s.assetScopeOf(r, id)

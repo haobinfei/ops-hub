@@ -66,7 +66,7 @@ export const PAGES = {
   alert: [
     { k: 'active', n: '活跃告警', done: true },
     { k: 'rules', n: '规则', d: [
-      '规则清单：PromQL、for、阈值、所属业务组（只读，源在 alerting/rules/*.yaml）',
+      '规则清单：PromQL、for、阈值、所属团队（只读，源在 alerting/rules/*.yaml）',
       '改动一律跳 Git / MR，这里不提供编辑入口',
       '每条规则最近 7 天的触发次数与误报标记',
       '规则与 runbook 的绑定关系',
@@ -78,7 +78,7 @@ export const PAGES = {
     ]},
     { k: 'notify', n: '通知与值班', d: [
       '值班表：谁在 now、下一次交接时间',
-      '路由规则：哪个业务组走哪个渠道',
+      '路由规则：哪个团队走哪个渠道',
       '升级策略与送达成功率',
     ]},
   ],

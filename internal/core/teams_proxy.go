@@ -3,7 +3,7 @@ package core
 // 团队成员管理的代理：core 转发到 authd。
 //
 // 为什么走代理而不是 core 直接操作 groups 表：团队/成员是 authd 的职责
-// （authd 已经用它产 OIDC 的 groups claim），core 只做「业务组的资源作用域」。
+// （authd 已经用它产 OIDC 的 groups claim），core 只做「团队的资源作用域」。
 // 保持一层真相源，避免两个服务各写一套成员逻辑最后漂移。
 // 前端只访问 core，core 带着浏览器的会话 cookie 转发到 authd。
 

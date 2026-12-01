@@ -9,7 +9,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 )
 
-// handleMe 给前端用：一次拿到身份、全局能力、按业务组细分的能力。
+// handleMe 给前端用：一次拿到身份、全局能力、按团队细分的能力。
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -20,7 +20,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
-// handleAccess 是权限管理页的数据源：角色定义 + 业务组 + 绑定，一次取全。
+// handleAccess 是权限管理页的数据源：角色定义 + 团队 + 绑定，一次取全。
 func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		if !id.Can(authz.IAMManage) {
@@ -153,20 +153,20 @@ func (s *Server) handleAddBinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.ScopeType == "busi_group" && req.ScopeID == "" {
-			writeErr(w, http.StatusBadRequest, "业务组范围必须给 scope_id")
+			writeErr(w, http.StatusBadRequest, "团队范围必须给 scope_id")
 			return
 		}
 		if req.ScopeType == "global" {
 			req.ScopeID = ""
 		}
-		// 业务组范围统一存**团队名**：matchScope 拿 sc.ID 跟 TeamOfNamespace 返回的
+		// 团队范围统一存**团队名**：matchScope 拿 sc.ID 跟 TeamOfNamespace 返回的
 		// team_name 直接比，存 uuid 会永远匹配不上 —— 而且绑定照样建成功，
 		// 表现为「授权了但一点效果没有」，极难排查（实测踩过）。
 		// 这里同时接受 uuid，转成名字再存。
 		if req.ScopeType == "busi_group" {
 			teams, err := s.groups.ListTeams(r.Context())
 			if err != nil {
-				writeErr(w, http.StatusInternalServerError, "读取业务组失败")
+				writeErr(w, http.StatusInternalServerError, "读取团队失败")
 				return
 			}
 			name := ""
@@ -177,7 +177,7 @@ func (s *Server) handleAddBinding(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if name == "" {
-				writeErr(w, http.StatusBadRequest, "业务组不存在: "+req.ScopeID)
+				writeErr(w, http.StatusBadRequest, "团队不存在: "+req.ScopeID)
 				return
 			}
 			req.ScopeID = name

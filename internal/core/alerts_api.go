@@ -57,7 +57,7 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		allowed, err := s.visibleGroups(r, id, authz.AlertRead)
 		if err != nil {
-			log.Printf("计算可见业务组失败: %v", err)
+			log.Printf("计算可见团队失败: %v", err)
 			writeErr(w, http.StatusInternalServerError, "判定失败")
 			return
 		}

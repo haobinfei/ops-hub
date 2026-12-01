@@ -10,7 +10,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 )
 
-// visibleGroups 是这个人能看的业务组列表（按指定能力过滤）。
+// visibleGroups 是这个人能看的团队列表（按指定能力过滤）。
 // 有全局能力就是全部组；否则只算在这个组上被授予该能力的那几个。
 func (s *Server) visibleGroups(r *http.Request, id *Identity, cap string) ([]string, error) {
 	groups, err := s.groups.ListTeams(r.Context())
@@ -42,7 +42,7 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		allowed, err := s.visibleGroups(r, id, authz.TicketRead)
 		if err != nil {
-			log.Printf("计算可见业务组失败: %v", err)
+			log.Printf("计算可见团队失败: %v", err)
 			writeErr(w, http.StatusInternalServerError, "判定失败")
 			return
 		}

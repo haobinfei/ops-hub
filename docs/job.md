@@ -542,7 +542,7 @@ systemd 沙箱作用于整个 service cgroup，agent fork 的子进程在同一�
 ops-hub-agent.service   强沙箱：有网、只读、不执行
    │ unix socket /run/ops-hub-agent/exec.sock（0660  root:opshub，SO_PEERCRED 校验）
    ▼
-ops-hub-runner          无网（IPAddressDeny=any）、可写、可 setuid
+ops-hub-runner.service  无网（IPAddressDeny=any）、可写、可 setuid
    └─ systemd-run --unit=opshub-job-<task_id>
         --property=RuntimeMaxSec=...  --property=MemoryMax=...
 ```
@@ -558,6 +558,36 @@ ops-hub-runner          无网（IPAddressDeny=any）、可写、可 setuid
 
 第 3 条意味着 §5.4 的"kill 进程组"和 §6.3 的自主日志上报**可以简化**——这些 systemd
 已经做了，而且做得比手写可靠（自建日志在 agent 崩的时候会丢，journal 不会）。
+
+**节点上的进程形态**：平时 2 个常驻（agent + runner），跑作业时多 1 个 transient unit
+（`systemd-run` 起的，作业结束自动消失）。不是 2 个服务在跑作业，是 3 个。
+
+**拆开额外带来一个很实用的收益**：执行在独立 cgroup 里，跟 agent / runner 都不共享
+cgroup，所以**升级 agent 不会杀掉正在跑的作业**。合在一个进程里，`systemctl restart
+ops-hub-agent` 会把作业一起收掉——现场就是"升级一下 agent，跑到一半的 VACUUM 被中断"。
+客户现场升级是最常见操作，这个差别很实在。
+
+**unit 关系**（不要写成 `Requires=` 硬绑）：
+
+```ini
+# ops-hub-agent.service
+[Unit]
+Wants=ops-hub-runner.service
+After=ops-hub-runner.service
+```
+
+用 `Wants=` 不用 `Requires=`：runner 挂了不该把 agent 一起拉下去（agent 还要继续心跳，
+否则所有机器同时判离线）。反过来 runner 也不需要 `PartOf=agent`——正在跑的作业在
+transient unit 里，跟两者都不在同一个 cgroup。
+
+**分发形态：一个二进制、两个 `--mode`**（`--mode=agent` / `--mode=runner`），install 一次
+装两个 unit。分两个包会出"agent 说支持某模块、runner 不认识"的版本错配，而且这种错配
+只在执行时才暴露。
+
+**轻量替代**：作业频率很低的机器可以用 socket activation，runner 不常驻，agent 连
+`exec.sock` 时由 systemd 按需拉起（每次冷启动 +10ms，可忽略）。但如果第一批作业全是
+只读动作（查磁盘、看进程、跑 dry-run），**其实一个 agent 就够**——拆分是"要写系统"
+才需要的。按现在的作业库（清缓存、vacuum、重启服务），迟早要写，所以建议一开始就拆。
 
 **如果暂时不拆**（阶段 0 只跑 `echo` 这类无害模块），至少要给 unit 加
 `ProtectSystem=full` + 针对已知路径的 `ReadWritePaths`，并且**在模板上标明"仅限只读作业"**。

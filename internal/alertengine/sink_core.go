@@ -11,7 +11,7 @@ import (
 
 // CoreSink 把引擎事件写进 core 的工单表。
 //
-// 与 portal 版的差别：那边复用 ticket.Service.Ingest（带业务组 advisory lock），
+// 与 portal 版的差别：那边复用 ticket.Service.Ingest（带团队 advisory lock），
 // 这边靠 core_tickets 上「未关闭 + fingerprint」的唯一索引做并单，
 // 并发下同样只会有一张单。
 type CoreSink struct {

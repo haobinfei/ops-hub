@@ -224,7 +224,7 @@ watch(
 
 <template>
   <div class="page">
-    <PageHead title="工单" sub="从 portal 迁入；按业务组范围过滤，看不到的组连单子都不下发">
+    <PageHead title="工单" sub="从 portal 迁入；按团队范围过滤，看不到的组连单子都不下发">
       <button class="btn" @click="creating = { title: '', description: '', busi_group_id: teamFilter || allGroups[0] || '', severity: 'S3' }">
         新建工单
       </button>
@@ -252,7 +252,7 @@ watch(
     <div class="card">
       <table>
         <thead>
-          <tr><th style="width:140px">编号</th><th>标题</th><th style="width:70px">级别</th><th style="width:92px">状态</th><th style="width:120px">应用</th><th style="width:74px">告警</th><th style="width:110px">业务组</th><th style="width:100px">创建人</th><th style="width:130px">创建时间</th></tr>
+          <tr><th style="width:140px">编号</th><th>标题</th><th style="width:70px">级别</th><th style="width:92px">状态</th><th style="width:120px">应用</th><th style="width:74px">告警</th><th style="width:110px">团队</th><th style="width:100px">创建人</th><th style="width:130px">创建时间</th></tr>
         </thead>
         <tbody>
           <tr v-for="t in tickets" :key="t.id" style="cursor:pointer" @click="open(t.id)">
@@ -276,7 +276,7 @@ watch(
             <td class="dim mono" style="font-size:11px">{{ fmt(t.created_at) }}</td>
           </tr>
           <tr v-if="!tickets.length && !loading">
-            <td colspan="9"><div class="empty">没有工单。要么还没迁移数据，要么你能看的业务组里确实没有。</div></td>
+            <td colspan="9"><div class="empty">没有工单。要么还没迁移数据，要么你能看的团队里确实没有。</div></td>
           </tr>
         </tbody>
       </table>
@@ -436,7 +436,7 @@ watch(
         <div class="mb">
           <div class="fld"><label>标题</label><input v-model="creating.title" placeholder="一句话说清现象（至少 4 个字）" /></div>
           <div class="fld">
-            <label>业务组</label>
+            <label>团队</label>
             <select v-model="creating.busi_group_id">
               <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
             </select>
@@ -454,7 +454,7 @@ watch(
             <textarea v-model="creating.description" rows="3" placeholder="现象、影响面、已经试过什么"
                       style="width:100%;padding:7px 10px;font-family:inherit;font-size:12.5px;border:1px solid var(--border-2);border-radius:8px;resize:vertical"></textarea>
           </div>
-          <p class="tiny">只有在你具备该业务组 ticket:write 权限时才能建单。</p>
+          <p class="tiny">只有在你具备该团队 ticket:write 权限时才能建单。</p>
         </div>
         <div class="mf">
           <button class="btn ghost sm" @click="creating = null">取消</button>

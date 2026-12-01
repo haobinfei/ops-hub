@@ -66,5 +66,5 @@ groups.external_id = 外部系统的 id（飞书是 department_id）
 - **core 的绑定只能用在个人身上**（`subject_type='user'`），按人逐个授权
 - **ArgoCD 的 RBAC 靠 email 兜底**（`scopes: [groups, email, sub]`）
 
-这两条都是可以接受的临时状态，但**不要在这个状态下大规模授业务组权限**——
+这两条都是可以接受的临时状态，但**不要在这个状态下大规模授团队权限**——
 人等飞书接上之后按组授权，比现在按人配一遍再改要省得多。

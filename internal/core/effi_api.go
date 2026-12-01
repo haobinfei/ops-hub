@@ -61,7 +61,7 @@ type NsUsage struct {
 
 func (s *Server) handleEffiApps(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		// 效能是按应用看的全局视图，没有「按业务组切」的语义（app 与 group 不是一层）
+		// 效能是按应用看的全局视图，没有「按团队切」的语义（app 与 group 不是一层）
 		if !id.Can(authz.ReleaseRead) {
 			writeErr(w, http.StatusForbidden, "需要 release:read")
 			return

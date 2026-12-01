@@ -9,7 +9,7 @@
 //     不抢锁。状态在 Redis 里按 rule+fingerprint 存，不绑副本，所以重新
 //     分配不丢计时。
 //  4. 事件直接写 portal 库（复用 ticket.Ingest），不经 webhook——
-//     同一把 advisory lock、同一个事务，多副本并发写同一业务组不会各建一张单。
+//     同一把 advisory lock、同一个事务，多副本并发写同一团队不会各建一张单。
 package alertengine
 
 import (

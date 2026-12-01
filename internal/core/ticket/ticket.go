@@ -92,7 +92,7 @@ func scan(row pgx.Row) (*Ticket, error) {
 	return &t, nil
 }
 
-// List 按业务组过滤并分页。allowed 为空表示「什么组都不能看」。
+// List 按团队过滤并分页。allowed 为空表示「什么组都不能看」。
 //
 // 排序带 id 做次级键：只按 created_at 排，同一秒的多条记录在翻页时
 // 会重复或漏掉（Postgres 不保证等值行的稳定顺序）。

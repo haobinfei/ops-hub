@@ -19,7 +19,7 @@ type Binding struct {
 	GrantedAt   string `json:"granted_at"`
 }
 
-// Team 团队。业务组概念已消掉：团队（groups 表）是唯一身份，
+// Team 团队。团队概念已消掉：团队（groups 表）是唯一身份，
 // 它既管成员（group_members）又管资源作用域（core_busi_group_ns.team_name）。
 type Team struct {
 	ID          string      `json:"id"`   // groups.id 的 uuid 字符串
@@ -129,7 +129,7 @@ func (s *Store) DeleteBinding(ctx context.Context, id string) error {
 	return nil
 }
 
-// ---------- 业务组 ----------
+// ---------- 团队 ----------
 
 func (s *Store) ListTeams(ctx context.Context) ([]*Team, error) {
 	rows, err := s.pool.Query(ctx, `

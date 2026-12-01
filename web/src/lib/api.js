@@ -109,7 +109,7 @@ export const api = {
   // 审计流水：权限变更、审批决策都在这里
   listAudit: (limit = 50) => request(`/api/v1/audit?limit=${limit}`),
 
-  // 权限：角色定义（只读，来自 roles.yaml）+ 业务组 + 绑定
+  // 权限：角色定义（只读，来自 roles.yaml）+ 团队 + 绑定
   access: () => request('/api/v1/access'),
   createGroup: (payload) => request('/api/v1/busi-groups', { method: 'POST', body: JSON.stringify(payload) }),
   attachNamespace: (groupId, namespace) =>

@@ -73,7 +73,7 @@ func TestMigratedRulesParse(t *testing.T) {
 	for _, r := range rules {
 		cnt[r.BusiGroup]++
 	}
-	t.Logf("按业务组：%v", cnt)
+	t.Logf("按团队：%v", cnt)
 }
 
 // 节点池聚合规则的形态必须能被加载器接受（多行 expr + 阈值 + join）。
