@@ -51,6 +51,13 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		limit := atoiDefault(q.Get("limit"), 50)
 		offset := atoiDefault(q.Get("offset"), 0)
 
+		// 按团队过滤：只在该人可见范围内收窄，不能借它越权。
+		// team 为空 = 全部可见团队；传了值且不在可见范围 = 返回空。
+		allAllowed := allowed // 筛选前的全部可见团队，给「新建工单」下拉用
+		if team := q.Get("team"); team != "" {
+			allowed = intersect(allowed, []string{team})
+		}
+
 		list, err := s.tickets.List(r.Context(), allowed, status, limit, offset)
 		if err != nil {
 			log.Printf("查询工单失败: %v", err)
@@ -77,12 +84,29 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"tickets": list,
-			"groups":  allowed,
-			"total":   total,
-			"offset":  offset,
+			"tickets":   list,
+			"groups":    allowed,     // 当前筛选后可见的团队
+			"all_groups": allAllowed, // 全部可见团队（新建工单下拉）
+			"my_teams":  id.Groups,   // 我所属的团队（默认值给前端）
+			"total":     total,
+			"offset":    offset,
 		})
 	})(w, r)
+}
+
+// intersect 取交集，保持 a 的顺序。
+func intersect(a, b []string) []string {
+	set := make(map[string]bool, len(b))
+	for _, v := range b {
+		set[v] = true
+	}
+	out := make([]string, 0, len(a))
+	for _, v := range a {
+		if set[v] {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {

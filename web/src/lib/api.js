@@ -59,9 +59,10 @@ export const api = {
       body: JSON.stringify({ decision, comment }),
     }),
 
-  listTickets: ({ status = '', limit = 50, offset = 0 } = {}) => {
+  listTickets: ({ status = '', team = '', limit = 50, offset = 0 } = {}) => {
     const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (status) q.set('status', status);
+    if (team) q.set('team', team);
     return request('/api/v1/tickets?' + q.toString());
   },
   getTicket: (id) => request(`/api/v1/tickets/${id}`),

@@ -133,11 +133,12 @@ func (s *Server) routes() {
 // Identity 只回答「你是谁」。能不能做什么由 authz.Engine 按绑定算，
 // 不采信 authd 下发的占位 caps —— 一份真相源，避免两边各说各话。
 type Identity struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
-	Name  string `json:"name"`
-	Role  string `json:"role"`
-	Caps  []string `json:"caps"`   // 全局能力（Resolve 的结果）
+	ID     string        `json:"id"`
+	Email  string        `json:"email"`
+	Name   string        `json:"name"`
+	Role   string        `json:"role"`
+	Groups []string      `json:"groups"` // 我所属的团队名（group_members），与「有权限看」正交
+	Caps   []string      `json:"caps"`   // 全局能力（Resolve 的结果）
 	Scopes []authz.Scope `json:"scopes"` // 按团队细分的能力
 }
 
@@ -226,10 +227,11 @@ func (s *Server) identity(r *http.Request) (*Identity, error) {
 
 	var payload struct {
 		User struct {
-			ID    string `json:"id"`
-			Email string `json:"email"`
-			Name  string `json:"name"`
-			Role  string `json:"role"`
+			ID     string   `json:"id"`
+			Email  string   `json:"email"`
+			Name   string   `json:"name"`
+			Role   string   `json:"role"`
+			Groups []string `json:"groups"`
 		} `json:"user"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
@@ -238,6 +240,7 @@ func (s *Server) identity(r *http.Request) (*Identity, error) {
 	id := &Identity{
 		ID: payload.User.ID, Email: payload.User.Email,
 		Name: payload.User.Name, Role: payload.User.Role,
+		Groups: payload.User.Groups,
 	}
 	// 能力从绑定算，不取 authd 的值
 	caps, scopes, err := s.authz.Resolve(r.Context(), id.subject())

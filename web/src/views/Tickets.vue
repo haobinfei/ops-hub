@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import { api } from '../lib/api';
-import { toast } from '../lib/store';
+import { store, toast } from '../lib/store';
 
 const route = useRoute();
 const router = useRouter();
@@ -14,6 +14,11 @@ const PAGE = 50;
 const groups = ref([]);
 const loading = ref(false);
 const statusFilter = ref('');
+const teamFilter = ref('');   // '' = 全部；否则只看该团队
+const myTeams = ref([]);     // 我所属的团队
+const allGroups = ref([]);   // 全部可见团队（新建工单下拉用）
+let teamInit = false;        // 首次加载时把 teamFilter 默认设为我的第一个团队
+let suppressWatch = false;   // init 期间设 teamFilter 不重复触发 load
 const me = computed(() => store.me);
 const detail = ref(null);
 const linkedAlerts = ref([]);
@@ -37,10 +42,24 @@ const statusOf = (s) => STATUS[s] || { label: s, cls: 'idle' };
 async function load() {
   loading.value = true;
   try {
-    const d = await api.listTickets({ status: statusFilter.value, limit: PAGE, offset: 0 });
+    let d = await api.listTickets({ status: statusFilter.value, team: teamFilter.value, limit: PAGE, offset: 0 });
+    myTeams.value = d.my_teams || [];
+    // 首次进入默认落到「我的团队」——值班人打开就是自己的活。
+    // 先拿一次 my_teams（此时 team 为空），确定默认团队后再查一次，
+    // 顺序执行不递归，避免和 watch 竞争。
+    if (!teamInit) {
+      teamInit = true;
+      if (myTeams.value.length && !teamFilter.value) {
+        suppressWatch = true;
+        teamFilter.value = myTeams.value[0];
+        suppressWatch = false;
+        d = await api.listTickets({ status: statusFilter.value, team: teamFilter.value, limit: PAGE, offset: 0 });
+      }
+    }
     tickets.value = d.tickets || [];
     total.value = d.total || 0;
     groups.value = d.groups || [];
+    allGroups.value = d.all_groups || d.groups || [];
   } catch (e) {
     toast(e.message || '加载工单失败', 'bad');
   } finally {
@@ -52,7 +71,7 @@ async function load() {
 async function loadMore() {
   loading.value = true;
   try {
-    const d = await api.listTickets({ status: statusFilter.value, limit: PAGE, offset: tickets.value.length });
+    const d = await api.listTickets({ status: statusFilter.value, team: teamFilter.value, limit: PAGE, offset: tickets.value.length });
     tickets.value = tickets.value.concat(d.tickets || []);
     total.value = d.total || 0;
   } catch (e) {
@@ -195,6 +214,7 @@ const fmt = (s) => (s ? s.replace('T', ' ').slice(0, 16) : '—');
 
 onMounted(load);
 watch(statusFilter, load);
+watch(teamFilter, () => { if (suppressWatch) return; load(); });
 watch(
   () => route.params.id,
   (id) => { if (id) open(id); },
@@ -205,10 +225,19 @@ watch(
 <template>
   <div class="page">
     <PageHead title="工单" sub="从 portal 迁入；按业务组范围过滤，看不到的组连单子都不下发">
-      <button class="btn" @click="creating = { title: '', description: '', busi_group_id: groups[0] || '', severity: 'S3' }">
+      <button class="btn" @click="creating = { title: '', description: '', busi_group_id: teamFilter || allGroups[0] || '', severity: 'S3' }">
         新建工单
       </button>
     </PageHead>
+
+    <!-- 团队切换：默认「我的团队」，值班只看自己的活。列出所有可见团队，属于我的标 ·我 -->
+    <div class="tabs" style="margin-bottom:8px" v-if="allGroups.length">
+      <span class="tiny" style="padding:6px 0;color:var(--text-3)">团队</span>
+      <span v-for="t in allGroups" :key="t" class="tab" :class="{ on: teamFilter === t }" @click="teamFilter = t">
+        {{ t }}<span v-if="myTeams.includes(t)" class="tiny" style="margin-left:3px;opacity:.7">·我</span>
+      </span>
+      <span class="tab" :class="{ on: teamFilter === '' }" @click="teamFilter = ''">全部</span>
+    </div>
 
     <div class="tabs" style="margin-bottom:12px">
       <span v-for="s in [['', '全部'], ['open', '待处理'], ['in_progress', '处理中'], ['resolved', '已解决'], ['closed', '已关闭']]"
@@ -406,7 +435,7 @@ watch(
           <div class="fld">
             <label>业务组</label>
             <select v-model="creating.busi_group_id">
-              <option v-for="g in groups" :key="g" :value="g">{{ g }}</option>
+              <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
             </select>
           </div>
           <div class="fld">
