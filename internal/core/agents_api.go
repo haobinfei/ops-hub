@@ -154,14 +154,16 @@ func (s *Server) handleAgentInstallCommand(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		token := strings.TrimSpace(os.Getenv("AGENT_TOKEN"))
-		// 从请求本身推断平台地址：用户从哪个域名访问，命令里就用哪个，
-		// 不用另外配一个「对外地址」变量。
+		// 从请求本身推断平台地址：用户从哪个域名访问，命令里就用哪个。
+		//
+		// scheme 默认 https，**不要信 X-Forwarded-Proto**：流量是
+		// 客户端 → istio gateway → nginx → core，istio 到 nginx 那段是 http，
+		// nginx 的 $scheme 于是变成 http 并覆盖了这个头，实际对外是 https
+		// （实测就踩了：生成出来的命令里是 http://hub.ss-vip.cn）。
+		// 只有 Host 是本机地址时才当成 http（本地开发）。
 		scheme := "https"
-		if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") == "http" {
+		if h := r.Host; strings.HasPrefix(h, "localhost") || strings.HasPrefix(h, "127.0.0.1") {
 			scheme = "http"
-		}
-		if p := r.Header.Get("X-Forwarded-Proto"); p != "" {
-			scheme = p
 		}
 		server := scheme + "://" + r.Host
 
