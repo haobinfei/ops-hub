@@ -235,9 +235,7 @@ struct RegisterResp {
 }
 
 fn report(cfg: &Config, info: &Register) -> Result<RegisterResp, String> {
-    // ⚠️ 临时实验：故意打成不存在的路径，验证「更新失败自动回滚」。
-    // 下一次提交会改回来。
-    let url = format!("{}/api/v1/agents/register-BROKEN-EXPERIMENT", cfg.server);
+    let url = format!("{}/api/v1/agents/register", cfg.server);
     let resp = ureq::post(&url)
         .set("Content-Type", "application/json")
         .set("X-Agent-Token", &cfg.token)
