@@ -35,9 +35,9 @@ const shown = computed(() =>
 
 // 健康判定：副本不齐最严重（功能受损），其次是告警在响，再次是有未关闭工单
 function health(a) {
-  if (a.replicas_desired > 0 && a.replicas_available < a.replicas_desired) {
-    return { cls: 'bad', label: '副本不足' };
-  }
+  // Pod 数为 0 = 这个应用现在根本没跑起来，最严重
+  if (a.cataloged && a.pods === 0) return { cls: 'bad', label: '无实例' };
+  if (a.desired > 0 && a.pods < a.desired) return { cls: 'bad', label: '实例不足' };
   if (a.firing_alerts > 0) return { cls: 'bad', label: '有告警' };
   if (a.open_tickets > 0) return { cls: 'warn', label: '有工单' };
   return { cls: 'ok', label: '正常' };
@@ -50,10 +50,10 @@ function exportCSV() {
     toast('缺少能力 asset:export');
     return;
   }
-  const head = ['应用', '归属团队', '负责人', '等级', '命名空间', '可用副本', '期望副本', '在响告警', '未关闭工单', '状态'];
+  const head = ['应用', '归属团队', '负责人', '等级', '命名空间', 'Pod数', '期望副本', '在响告警', '未关闭工单', '状态'];
   const rows = shown.value.map((a) => [
     a.app_id, a.teams.join('|'), a.owner, a.tier, a.namespaces.join('|'),
-    a.replicas_available, a.replicas_desired, a.firing_alerts, a.open_tickets, health(a).label,
+    a.pods, a.desired, a.firing_alerts, a.open_tickets, health(a).label,
   ]);
   // 加 BOM，Excel 打开中文不乱码
   const csv = '\ufeff' + [head, ...rows]
@@ -107,7 +107,7 @@ onMounted(load);
               <th style="width:90px">负责人</th>
               <th style="width:60px">等级</th>
               <th>命名空间</th>
-              <th style="width:90px">副本</th>
+              <th style="width:90px">实例</th>
               <th style="width:74px">在响告警</th>
               <th style="width:74px">未关闭</th>
               <th style="width:84px">状态</th>
@@ -125,8 +125,8 @@ onMounted(load);
               <td class="dim">{{ a.owner || '—' }}</td>
               <td><span v-if="a.tier" class="pill" :class="a.tier === 'P1' ? 'bad' : a.tier === 'P2' ? 'warn' : 'idle'">{{ a.tier }}</span></td>
               <td class="dim mono" style="font-size:11.5px">{{ a.namespaces.join(', ') || '—' }}</td>
-              <td class="mono" :class="{ 'is-off': a.replicas_desired > 0 && a.replicas_available < a.replicas_desired }">
-                {{ a.replicas_available }}/{{ a.replicas_desired }}
+              <td class="mono" :class="{ 'is-off': a.desired > 0 && a.pods < a.desired }">
+                {{ a.pods }}<template v-if="a.desired > 0">/{{ a.desired }}</template>
               </td>
               <td>
                 <span v-if="a.firing_alerts" class="pill bad">{{ a.firing_alerts }}</span>

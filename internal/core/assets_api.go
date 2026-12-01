@@ -29,9 +29,11 @@ type Asset struct {
 	Tier       string   `json:"tier"`
 	Namespaces []string `json:"namespaces"`
 	Teams      []string `json:"teams"`
-	// 副本：期望 vs 可用。不等说明这个应用现在不健康。
-	ReplicasDesired   float64 `json:"replicas_desired"`
-	ReplicasAvailable float64 `json:"replicas_available"`
+	// Pods 是实际在跑的 Pod 数（来自 recording rule app:kube_pod_info:count，
+	// 比 kube_deployment_status_replicas_available 可靠 —— 后者在 VM 里查不到）。
+	// Desired 是期望副本数；为 0 表示指标缺失，前端就不显示对比。
+	Pods    float64 `json:"pods"`
+	Desired float64 `json:"desired"`
 	FiringAlerts      int     `json:"firing_alerts"`
 	OpenTickets       int     `json:"open_tickets"`
 	// Cataloged 是否带 catalog 身份（没带的算「未纳管」）
@@ -111,7 +113,7 @@ func (s *Server) collectAssets(ctx context.Context) ([]Asset, error) {
 	}
 
 	// 2) 副本：期望 vs 可用
-	if err := s.fillReplicas(ctx, byID); err != nil {
+	if err := s.fillPods(ctx, byID); err != nil {
 		log.Printf("查询副本状态失败（降级为空）: %v", err)
 	}
 
@@ -144,24 +146,29 @@ func (s *Server) collectAssets(ctx context.Context) ([]Asset, error) {
 	return out, nil
 }
 
-// fillReplicas 补齐副本数。两条指标分开查：可用数在 status 里，期望数在 spec 里。
-func (s *Server) fillReplicas(ctx context.Context, byID map[string]*Asset) error {
-	avail, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (kube_deployment_status_replicas_available{label_platform_io_app_id!=""})`)
+// fillPods 补齐实际 Pod 数与期望副本数。
+//
+// 实际 Pod 数用 recording rule（效能页也在用，已验证可靠）；
+// kube_deployment_status_replicas_available 在 VM 里查不到，别用。
+func (s *Server) fillPods(ctx context.Context, byID map[string]*Asset) error {
+	pods, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (app:kube_pod_info:count)`)
 	if err != nil {
 		return err
 	}
-	for _, x := range avail {
+	for _, x := range pods {
 		if a := byID[x.Metric["label_platform_io_app_id"]]; a != nil {
-			a.ReplicasAvailable += x.Value
+			a.Pods += x.Value
 		}
 	}
-	desired, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (kube_deployment_spec_replicas{label_platform_io_app_id!=""})`)
+
+	// 期望副本：查不到不是错误（有些对象不是 Deployment），保持 0
+	desired, err := s.vm.query(ctx, `sum by (label_platform_io_app_id) (kube_deployment_spec_replicas)`)
 	if err != nil {
-		return err
+		return nil
 	}
 	for _, x := range desired {
 		if a := byID[x.Metric["label_platform_io_app_id"]]; a != nil {
-			a.ReplicasDesired += x.Value
+			a.Desired += x.Value
 		}
 	}
 	return nil
