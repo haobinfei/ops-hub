@@ -48,10 +48,10 @@ opsHub:
     agentInternalURL: ""
     # 改这个值会让 core 滚动重启。改了 Secret（如 AGENT_TOKEN）后必须 +1，
     # 否则进程里还是旧的环境变量。
-    configVersion: "2"
+    configVersion: "3"
     # agent 自更新总开关。默认关：打开后所有 agent 观察到 sha256 变化就自己换掉
     # 自己，一旦新版本有问题就是全集群级别，所以要先小范围验证再开。
-    agentAutoUpdate: false
+    agentAutoUpdate: true
     # 各架构二进制 sha256，由 CI 的 bump-chart job 自动回写，不要手改。
     agentSha256Amd64: "96c85c921347d759e70203943260af10cb67553832b63452eea8fe901b5f278d"
     agentSha256Arm64: "25ec03143c1c00d2d26066598f1b33d60dc500e861fc1bd6b59251f2ce13f233"
