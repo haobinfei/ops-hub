@@ -10,6 +10,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"sort"
@@ -38,15 +39,26 @@ type Middleware struct {
 	ReplicaLag float64 `json:"replica_lag,omitempty"` // PG 复制延迟（秒）
 }
 
-// Node 一个节点。
+// Node 一台服务器。Managed=true 表示它在 k8s 里（自动发现），
+// 否则只有台账登记的信息（将来不在 k8s 里的物理机/VM）。
 type Node struct {
-	Name       string  `json:"name"`
-	Ready      bool    `json:"ready"`
-	CPUCores   float64 `json:"cpu_cores"`
-	MemBytes   float64 `json:"mem_bytes"`
-	MemUsed    float64 `json:"mem_used"`
-	Pods       float64 `json:"pods"`
-	Conditions []string `json:"conditions"` // 非 Ready 的压力条件
+	// 实时状态（仅 Managed 的有值）
+	Name       string   `json:"name"`
+	Managed    bool     `json:"managed"`
+	Ready      bool     `json:"ready"`
+	CPUCores   float64  `json:"cpu_cores"`
+	MemBytes   float64  `json:"mem_bytes"`
+	MemUsed    float64  `json:"mem_used"`
+	Pods       float64  `json:"pods"`
+	Conditions []string `json:"conditions"`
+	// 台账（人工登记）
+	Registered bool   `json:"registered"`
+	IP         string `json:"ip"`
+	Role       string `json:"role"`
+	Team       string `json:"team"`
+	Owner      string `json:"owner"`
+	IDC        string `json:"idc"`
+	Note       string `json:"note"`
 }
 
 func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +224,7 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 	ensure := func(n string) *Node {
 		x, ok := byName[n]
 		if !ok {
-			x = &Node{Name: n}
+			x = &Node{Name: n, Managed: true}
 			byName[n] = x
 		}
 		return x
@@ -285,10 +297,105 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 		}
 	}
 
+	// 合并台账：k8s 节点补上登记信息；台账里有但集群里没有的，也列出来
+	// （那是一台不在 k8s 里的机器，不能因为它没进集群就从台账上消失）。
+	if shelters, err := s.listServerRegistry(ctx); err != nil {
+		log.Printf("查询服务器台账失败: %v", err)
+	} else {
+		for _, reg := range shelters {
+			nd, ok := byName[reg.Name]
+			if !ok {
+				nd = &Node{Name: reg.Name} // 不在 k8s 里，只有台账
+				byName[reg.Name] = nd
+			}
+			nd.Registered = true
+			nd.IP, nd.Role, nd.Team, nd.Owner, nd.IDC, nd.Note =
+				reg.IP, reg.Role, reg.Team, reg.Owner, reg.IDC, reg.Note
+		}
+	}
+
 	out := make([]Node, 0, len(byName))
 	for _, nd := range byName {
 		out = append(out, *nd)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// listServerRegistry 读台账。Name 就是 core_servers.hostname。
+func (s *Server) listServerRegistry(ctx context.Context) ([]Node, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT hostname, ip, role, team, owner, idc, note
+		FROM core_servers ORDER BY hostname`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Node
+	for rows.Next() {
+		var n Node
+		if err := rows.Scan(&n.Name, &n.IP, &n.Role, &n.Team, &n.Owner, &n.IDC, &n.Note); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// handleUpsertServer PUT /api/v1/assets/servers/{hostname} —— 登记/编辑
+func (s *Server) handleUpsertServer(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.AssetWrite) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.AssetWrite)
+			return
+		}
+		host := strings.TrimSpace(r.PathValue("hostname"))
+		if host == "" {
+			writeErr(w, http.StatusBadRequest, "hostname 必填")
+			return
+		}
+		var body struct {
+			IP    string `json:"ip"`
+			Role  string `json:"role"`
+			Team  string `json:"team"`
+			Owner string `json:"owner"`
+			IDC   string `json:"idc"`
+			Note  string `json:"note"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		_, err := s.db.Exec(r.Context(), `
+			INSERT INTO core_servers (hostname, ip, role, team, owner, idc, note, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+			ON CONFLICT (hostname) DO UPDATE
+			SET ip=$2, role=$3, team=$4, owner=$5, idc=$6, note=$7, updated_at=now()`,
+			host, body.IP, body.Role, body.Team, body.Owner, body.IDC, body.Note, id.Email)
+		if err != nil {
+			log.Printf("登记服务器失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "保存失败")
+			return
+		}
+		_ = s.audit.Record(r.Context(), id.Email, id.ID, "server.upsert", "server", host,
+			map[string]any{"team": body.Team, "owner": body.Owner, "idc": body.IDC})
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})(w, r)
+}
+
+// handleDeleteServer DELETE /api/v1/assets/servers/{hostname} —— 只删台账，不动集群
+func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.AssetWrite) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.AssetWrite)
+			return
+		}
+		host := r.PathValue("hostname")
+		if _, err := s.db.Exec(r.Context(), `DELETE FROM core_servers WHERE hostname=$1`, host); err != nil {
+			writeErr(w, http.StatusInternalServerError, "删除失败")
+			return
+		}
+		_ = s.audit.Record(r.Context(), id.Email, id.ID, "server.delete", "server", host, nil)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})(w, r)
 }

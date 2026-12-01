@@ -44,6 +44,48 @@ async function load() {
 
 watch(() => page.value.k, load);
 
+// ---------- 服务器登记 ----------
+const serverForm = ref(null); // null=关闭；否则 {hostname, ip, role, team, owner, idc, note}
+
+function openServer(n) {
+  serverForm.value = {
+    hostname: n.name, ip: n.ip || '', role: n.role || '',
+    team: n.team || '', owner: n.owner || '', idc: n.idc || '', note: n.note || '',
+  };
+}
+
+async function saveServer() {
+  const f = serverForm.value;
+  if (!f || !f.hostname) return;
+  try {
+    await api.upsertServer(f.hostname, {
+      ip: f.ip, role: f.role, team: f.team, owner: f.owner, idc: f.idc, note: f.note,
+    });
+    serverForm.value = null;
+    await load();
+    toast('已保存');
+  } catch (e) {
+    toast(e.message || '保存失败', 'bad');
+  }
+}
+
+async function removeServer(n) {
+  if (!confirm(`从台账里删除「${n.name}」？\n只删登记信息，不影响集群里的机器。`)) return;
+  try {
+    await api.deleteServer(n.name);
+    await load();
+    toast('已删除登记');
+  } catch (e) {
+    toast(e.message || '删除失败', 'bad');
+  }
+}
+
+// 服务器状态：不在集群 / 未就绪 / Ready
+function serverState(n) {
+  if (!n.managed) return { cls: 'idle', label: '不在集群' };
+  return n.ready ? { cls: 'ok', label: 'Ready' } : { cls: 'bad', label: 'NotReady' };
+}
+
 // 字节数统一成 GB
 const gb = (b) => (b ? (b / 1024 / 1024 / 1024).toFixed(1) + ' GB' : '—');
 // 内存占用百分比
@@ -222,26 +264,40 @@ onMounted(load);
       </p>
     </template>
 
-    <!-- 节点 -->
+    <!-- 服务器 -->
     <template v-else-if="page.k === 'nodes'">
       <div class="card">
         <table>
           <thead>
             <tr>
-              <th>节点</th>
+              <th>主机</th>
               <th style="width:90px">状态</th>
+              <th style="width:90px">归属团队</th>
+              <th style="width:80px">负责人</th>
+              <th style="width:90px">机房</th>
+              <th style="width:120px">IP</th>
               <th style="width:80px">CPU</th>
-              <th style="width:110px">内存</th>
-              <th style="width:80px">Pod 数</th>
-              <th>压力条件</th>
+              <th style="width:130px">内存</th>
+              <th style="width:70px">Pod</th>
+              <th style="width:70px"></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="n in nodes" :key="n.name">
-              <td><div class="cell-main mono">{{ n.name }}</div></td>
-              <td><span class="pill" :class="n.ready ? 'ok' : 'bad'">{{ n.ready ? 'Ready' : 'NotReady' }}</span></td>
+              <td>
+                <div class="cell-main mono">{{ n.name }}</div>
+                <div class="cell-sub" v-if="n.note">{{ n.note }}</div>
+              </td>
+              <td><span class="pill" :class="serverState(n).cls">{{ serverState(n).label }}</span></td>
+              <td class="dim">
+                <span v-if="n.team" class="pill idle">{{ n.team }}</span>
+                <span v-else class="tiny">未登记</span>
+              </td>
+              <td class="dim">{{ n.owner || '—' }}</td>
+              <td class="dim">{{ n.idc || '—' }}</td>
+              <td class="mono dim" style="font-size:11.5px">{{ n.ip || '—' }}</td>
               <td class="mono">{{ n.cpu_cores ? n.cpu_cores + ' 核' : '—' }}</td>
-              <td class="mono">
+              <td class="mono" style="font-size:11.5px">
                 <template v-if="n.mem_bytes">
                   {{ gb(n.mem_used) }} / {{ gb(n.mem_bytes) }}
                   <span class="tiny" :class="{ 'is-off': memPct(n) >= 85 }">（{{ memPct(n) }}%）</span>
@@ -249,23 +305,68 @@ onMounted(load);
                 <template v-else>—</template>
               </td>
               <td class="mono">{{ n.pods || '—' }}</td>
-              <td>
-                <span v-for="c in n.conditions" :key="c" class="pill warn" style="margin-right:4px">{{ c }}</span>
-                <span v-if="!n.conditions.length" class="dim">—</span>
+              <td style="text-align:right;white-space:nowrap">
+                <template v-if="can('asset:write')">
+                  <button class="btn ghost sm" @click="openServer(n)">{{ n.registered ? '编辑' : '登记' }}</button>
+                  <button v-if="n.registered" class="btn ghost sm" @click="removeServer(n)">删</button>
+                </template>
+                <span v-else class="dim">—</span>
               </td>
             </tr>
             <tr v-if="!nodes.length && !loading">
-              <td colspan="6"><div class="empty">没有节点数据。</div></td>
+              <td colspan="10"><div class="empty">没有服务器数据。</div></td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="tiny" style="margin-top:10px">
-        节点状态来自 <span class="mono">kube_node_status_condition</span>；
-        内存用量来自 node_exporter 的 MemTotal - MemAvailable。
-      </p>
+      <div class="capnote" style="padding:10px 16px">
+        集群里的节点自动发现（状态/CPU/内存/Pod 实时）；
+        归属团队、负责人、机房这些需要人工登记 —— 将来不在 k8s 里的机器也一样在这里登记。
+        <button v-if="can('asset:write')" class="btn ghost sm" style="margin-left:8px"
+                @click="serverForm = { hostname: '', ip: '', role: '', team: '', owner: '', idc: '', note: '' }">
+          ＋ 手工登记
+        </button>
+      </div>
     </template>
     </template>
     <TodoPanel v-else :page="page" />
+
+    <!-- 服务器登记弹窗 -->
+    <div v-if="serverForm" class="modal-bg" @click.self="serverForm = null">
+      <div class="modal">
+        <h3>{{ serverForm.hostname ? '登记服务器' : '手工登记服务器' }}</h3>
+        <div class="mb">
+          <div class="fld">
+            <label>主机名</label>
+            <input v-model="serverForm.hostname" placeholder="k8s-pr-01" :disabled="!!nodes.find(n => n.name === serverForm.hostname && n.registered)" />
+          </div>
+          <div class="fld"><label>IP</label><input v-model="serverForm.ip" placeholder="192.168.1.101" /></div>
+          <div class="fld">
+            <label>角色</label>
+            <select v-model="serverForm.role">
+              <option value="">未指定</option>
+              <option value="master">master</option>
+              <option value="worker">worker</option>
+              <option value="db">db</option>
+              <option value="other">other</option>
+            </select>
+          </div>
+          <div class="fld">
+            <label>归属团队</label>
+            <select v-model="serverForm.team">
+              <option value="">未指定</option>
+              <option v-for="t in ['platform', 'serving']" :key="t" :value="t">{{ t }}</option>
+            </select>
+          </div>
+          <div class="fld"><label>负责人</label><input v-model="serverForm.owner" placeholder="张三" /></div>
+          <div class="fld"><label>机房 / 位置</label><input v-model="serverForm.idc" placeholder="北京-亦庄 A01" /></div>
+          <div class="fld"><label>备注</label><input v-model="serverForm.note" placeholder="用途说明" /></div>
+        </div>
+        <div class="mf">
+          <button class="btn ghost sm" @click="serverForm = null">取消</button>
+          <button class="btn sm" @click="saveServer">保存</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

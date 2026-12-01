@@ -112,7 +112,7 @@ export const PAGES = {
   asset: [
     { k: 'list', n: '服务', done: true },
     { k: 'middleware', n: '中间件', done: true },
-    { k: 'nodes', n: '节点', done: true },
+    { k: 'nodes', n: '服务器', done: true },
   ],
 };
 

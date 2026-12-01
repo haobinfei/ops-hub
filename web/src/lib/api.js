@@ -91,6 +91,10 @@ export const api = {
   listAssets: () => request('/api/v1/assets'),
   listMiddleware: () => request('/api/v1/assets/middleware'),
   listNodes: () => request('/api/v1/assets/nodes'),
+  upsertServer: (hostname, payload) =>
+    request(`/api/v1/assets/servers/${encodeURIComponent(hostname)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteServer: (hostname) =>
+    request(`/api/v1/assets/servers/${encodeURIComponent(hostname)}`, { method: 'DELETE' }),
   effiApps: () => request('/api/v1/effi/apps'),
   effiDelivery: (days = 7) => request(`/api/v1/effi/delivery?days=${days}`),
 
