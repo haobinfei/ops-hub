@@ -34,6 +34,7 @@ type Agent struct {
 	Arch         string            `json:"arch"`
 	CPUCores     int               `json:"cpu_cores"`
 	MemBytes     int64             `json:"mem_bytes"`
+	MemUsed      int64             `json:"mem_used_bytes"`
 	Labels       map[string]string `json:"labels"`
 	AgentVersion string            `json:"agent_version"`
 	FirstSeen    time.Time         `json:"first_seen"`
@@ -49,6 +50,7 @@ type agentRegisterReq struct {
 	Arch         string            `json:"arch"`
 	CPUCores     int               `json:"cpu_cores"`
 	MemBytes     int64             `json:"mem_bytes"`
+	MemUsed      int64             `json:"mem_used_bytes"`
 	Labels       map[string]string `json:"labels"`
 	AgentVersion string            `json:"agent_version"`
 }
@@ -84,12 +86,12 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, err := s.db.Exec(r.Context(), `
-		INSERT INTO core_agents (hostname, ip, os, kernel, arch, cpu_cores, mem_bytes, labels, agent_version)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		INSERT INTO core_agents (hostname, ip, os, kernel, arch, cpu_cores, mem_bytes, mem_used_bytes, labels, agent_version)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		ON CONFLICT (hostname) DO UPDATE SET
 			ip=$2, os=$3, kernel=$4, arch=$5, cpu_cores=$6, mem_bytes=$7,
-			labels=$8, agent_version=$9, last_seen=now()`,
-		host, req.IP, req.OS, req.Kernel, req.Arch, req.CPUCores, req.MemBytes, labels, req.AgentVersion)
+			mem_used_bytes=$8, labels=$9, agent_version=$10, last_seen=now()`,
+		host, req.IP, req.OS, req.Kernel, req.Arch, req.CPUCores, req.MemBytes, req.MemUsed, labels, req.AgentVersion)
 	if err != nil {
 		log.Printf("agent 注册失败 host=%s: %v", host, err)
 		writeErr(w, http.StatusInternalServerError, "保存失败")
@@ -101,8 +103,8 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 // listAgents 读所有上报过的机器。
 func (s *Server) listAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT hostname, ip, os, kernel, arch, cpu_cores, mem_bytes, labels, agent_version,
-		       first_seen, last_seen
+		SELECT hostname, ip, os, kernel, arch, cpu_cores, mem_bytes, mem_used_bytes, labels,
+		       agent_version, first_seen, last_seen
 		FROM core_agents ORDER BY hostname`)
 	if err != nil {
 		return nil, err
@@ -114,7 +116,7 @@ func (s *Server) listAgents(ctx context.Context) ([]Agent, error) {
 		var a Agent
 		var raw []byte
 		if err := rows.Scan(&a.Hostname, &a.IP, &a.OS, &a.Kernel, &a.Arch, &a.CPUCores,
-			&a.MemBytes, &raw, &a.AgentVersion, &a.FirstSeen, &a.LastSeen); err != nil {
+			&a.MemBytes, &a.MemUsed, &raw, &a.AgentVersion, &a.FirstSeen, &a.LastSeen); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(raw, &a.Labels)

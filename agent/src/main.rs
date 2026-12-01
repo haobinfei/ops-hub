@@ -95,6 +95,7 @@ struct Register {
     arch: String,
     cpu_cores: u32,
     mem_bytes: u64,
+    mem_used_bytes: u64,
     labels: BTreeMap<String, String>,
     agent_version: String,
 }
@@ -117,17 +118,27 @@ fn os_name() -> String {
     String::new()
 }
 
-/// 从 /proc/meminfo 取 MemTotal（KB → 字节）。
-fn mem_total() -> u64 {
+/// 从 /proc/meminfo 读一个 KB 字段并转成字节。
+fn meminfo_bytes(key: &str) -> u64 {
     let raw = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     for line in raw.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
+        if let Some(rest) = line.strip_prefix(key) {
             if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
                 return kb * 1024;
             }
         }
     }
     0
+}
+
+/// 内存用量 = MemTotal - MemAvailable。
+///
+/// 用 MemAvailable 而不是 MemFree：后者不含可回收的 page cache，
+/// 在跑着服务的机器上会虚高到 95%+，看起来像内存告警。
+fn mem_used() -> u64 {
+    let total = meminfo_bytes("MemTotal:");
+    let avail = meminfo_bytes("MemAvailable:");
+    total.saturating_sub(avail)
 }
 
 /// 数 /proc/cpuinfo 里 processor 行。
@@ -183,7 +194,8 @@ fn collect(server: &str) -> Register {
         kernel: read_trim("/proc/sys/kernel/osrelease"),
         arch: std::env::consts::ARCH.to_string(),
         cpu_cores: cpu_cores(),
-        mem_bytes: mem_total(),
+        mem_bytes: meminfo_bytes("MemTotal:"),
+        mem_used_bytes: mem_used(),
         labels,
         agent_version: VERSION.to_string(),
     }

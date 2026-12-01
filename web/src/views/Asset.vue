@@ -114,10 +114,11 @@ async function copyCmd() {
 }
 
 // 服务器状态：不在集群 / 未就绪 / Ready
+// 心跳在线即为存活 —— 能上报就说明机器活着。
+// 没装 agent 的机器只能靠人工登记（台账条目），标成「未安装」。
 function serverState(n) {
-  if (n.managed) return n.ready ? { cls: 'ok', label: 'Ready' } : { cls: 'bad', label: 'NotReady' };
-  if (n.agent) return { cls: 'ok', label: 'agent 上报' };
-  return { cls: 'idle', label: '不在集群' };
+  if (!n.agent) return { cls: 'idle', label: '未安装' };
+  return n.agent_online ? { cls: 'ok', label: '在线' } : { cls: 'bad', label: '离线' };
 }
 
 // 字节数统一成 GB
@@ -315,8 +316,7 @@ onMounted(load);
               <th style="width:120px">IP</th>
               <th style="width:80px">CPU</th>
               <th style="width:130px">内存</th>
-              <th style="width:70px">Pod</th>
-              <th style="width:110px">agent</th>
+              <th style="width:90px">agent</th>
               <th style="width:70px"></th>
             </tr>
           </thead>
@@ -342,7 +342,6 @@ onMounted(load);
                 </template>
                 <template v-else>—</template>
               </td>
-              <td class="mono">{{ n.pods || '—' }}</td>
               <td>
                 <span v-if="n.agent" class="pill" :class="n.agent_online ? 'ok' : 'bad'">
                   {{ n.agent_online ? '在线' : '离线' }}
@@ -358,14 +357,14 @@ onMounted(load);
               </td>
             </tr>
             <tr v-if="!nodes.length && !loading">
-              <td colspan="11"><div class="empty">没有服务器数据。用右上角「安装 agent」在机器上装一个，或手工登记。</div></td>
+              <td colspan="10"><div class="empty">没有服务器数据。用右上角「安装 agent」在机器上装一个，或手工登记。</div></td>
             </tr>
           </tbody>
         </table>
       </div>
       <div class="capnote" style="padding:10px 16px">
-        <b>agent 上报</b>：在机器上跑一条安装命令，机器自己把 IP/OS/CPU/内存报上来（不依赖 k8s，
-        物理机和集群外机器同样适用），每分钟一次心跳，3 分钟没心跳算离线。<br />
+        <b>全部走 agent 上报</b>：在机器上跑一条安装命令即可，不依赖 k8s（集群内节点、
+        物理机、集群外 VM 都适用）。每分钟一次心跳，3 分钟没心跳算离线 —— 能上报就说明机器活着。<br />
         <b>人工登记</b>：归属团队、负责人、机房这些机器自己不知道，需要人补。
         <button v-if="can('asset:write')" class="btn ghost sm" style="margin-left:8px"
                 @click="serverForm = { hostname: '', ip: '', role: '', team: '', owner: '', idc: '', note: '' }">

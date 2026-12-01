@@ -40,18 +40,18 @@ type Middleware struct {
 	ReplicaLag float64 `json:"replica_lag,omitempty"` // PG 复制延迟（秒）
 }
 
-// Node 一台服务器。Managed=true 表示它在 k8s 里（自动发现），
-// 否则只有台账登记的信息（将来不在 k8s 里的物理机/VM）。
+// Node 一台服务器。
+//
+// 数据只有两个来源：agent 上报（机器自报）和人工台账（归属）。
+// **不再从 k8s 自动发现** —— 心跳在线即视为存活（agent 能报上来就说明机器活着），
+// 而 Pod 数 / 压力条件属于 k8s 资源管理域，等那个域做的时候再接。
+//
+// 这样服务器管理只有一套机制：所有机器（含集群内节点）都装 agent。
 type Node struct {
-	// 实时状态（仅 Managed 的有值）
-	Name       string   `json:"name"`
-	Managed    bool     `json:"managed"`
-	Ready      bool     `json:"ready"`
-	CPUCores   float64  `json:"cpu_cores"`
-	MemBytes   float64  `json:"mem_bytes"`
-	MemUsed    float64  `json:"mem_used"`
-	Pods       float64  `json:"pods"`
-	Conditions []string `json:"conditions"`
+	Name        string  `json:"name"`
+	CPUCores    float64 `json:"cpu_cores"`
+	MemBytes    float64 `json:"mem_bytes"`
+	MemUsed     float64 `json:"mem_used"`
 	// agent 上报（机器自报的事实）
 	Agent         bool       `json:"agent"`
 	AgentOnline   bool       `json:"agent_online"`
@@ -230,125 +230,48 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 	byName := map[string]*Node{}
-	ensure := func(n string) *Node {
-		x, ok := byName[n]
+	ensure := func(name string) *Node {
+		key := normHost(name)
+		nd, ok := byName[key]
 		if !ok {
-			x = &Node{Name: n, Managed: true}
-			byName[n] = x
+			nd = &Node{Name: name}
+			byName[key] = nd
 		}
-		return x
+		return nd
 	}
 
-	if v, err := s.vm.query(ctx, `count by (node) (kube_node_info)`); err == nil {
-		for _, x := range v {
-			if n := x.Metric["node"]; n != "" {
-				ensure(n)
-			}
-		}
-	} else {
-		return nil, err
-	}
-
-	// Ready 状态 + 压力条件。
-	//
-	// ⚠️ 必须判 Value：KSM 对每个 condition 导出 status=true/false/unknown 三条序列，
-	// 值为 1 表示「当前处于该状态」。只看标签不看值，会把所有压力条件都算成存在
-	// （实测 3 个 Ready 节点全显示 Disk/Memory/PID/Network 压力，就是这个错）。
-	if v, err := s.vm.query(ctx, `kube_node_status_condition`); err == nil {
-		for _, x := range v {
-			n := x.Metric["node"]
-			if n == "" || x.Value < 1 {
-				continue
-			}
-			nd := ensure(n)
-			cond := x.Metric["condition"]
-			if cond == "Ready" {
-				nd.Ready = true
-			} else {
-				// 只有 status="true" 且值 1 才是「真存在这个压力」
-				if x.Metric["status"] == "true" {
-					nd.Conditions = append(nd.Conditions, cond)
-				}
-			}
-		}
-	}
-
-	// 容量
-	if v, err := s.vm.query(ctx, `sum by (node) (kube_node_status_capacity{resource="cpu"})`); err == nil {
-		for _, x := range v {
-			if nd := byName[x.Metric["node"]]; nd != nil {
-				nd.CPUCores = x.Value
-			}
-		}
-	}
-	if v, err := s.vm.query(ctx, `sum by (node) (kube_node_status_capacity{resource="memory"})`); err == nil {
-		for _, x := range v {
-			if nd := byName[x.Metric["node"]]; nd != nil {
-				nd.MemBytes = x.Value
-			}
-		}
-	}
-	// 已用内存：节点总量 - 可用量
-	if v, err := s.vm.query(ctx, `sum by (node) (node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes)`); err == nil {
-		for _, x := range v {
-			if nd := byName[x.Metric["node"]]; nd != nil {
-				nd.MemUsed = x.Value
-			}
-		}
-	}
-
-	// 每个节点跑了多少 Pod
-	if v, err := s.vm.query(ctx, `count by (node) (kube_pod_info)`); err == nil {
-		for _, x := range v {
-			if nd := byName[x.Metric["node"]]; nd != nil {
-				nd.Pods = x.Value
-			}
-		}
-	}
-
-	// 合并 agent 上报：机器自报 OS/CPU/内存；只在 agent 里有的也是一台真实机器
+	// 1) agent 上报：机器自报的事实
 	if agents, err := s.listAgents(ctx); err != nil {
 		log.Printf("查询 agent 上报失败: %v", err)
 	} else {
 		for i := range agents {
 			a := &agents[i]
-			nd, ok := byName[a.Hostname]
-			if !ok {
-				nd = &Node{Name: a.Hostname} // 不在 k8s 里，靠 agent 上报
-				byName[a.Hostname] = nd
-			}
+			nd := ensure(a.Hostname)
 			nd.Agent = true
 			nd.AgentOnline = a.Online
 			nd.OS, nd.Kernel, nd.Arch, nd.AgentVersion = a.OS, a.Kernel, a.Arch, a.AgentVersion
 			seen := a.LastSeen
 			nd.AgentLastSeen = &seen
-			// k8s 的容量更权威，没有时才用 agent 报的
-			if nd.CPUCores == 0 && a.CPUCores > 0 {
-				nd.CPUCores = float64(a.CPUCores)
-			}
-			if nd.MemBytes == 0 && a.MemBytes > 0 {
-				nd.MemBytes = float64(a.MemBytes)
-			}
-			if nd.IP == "" {
-				nd.IP = a.IP
-			}
+			nd.IP = a.IP
+			nd.CPUCores = float64(a.CPUCores)
+			nd.MemBytes = float64(a.MemBytes)
+			nd.MemUsed = float64(a.MemUsed)
 		}
 	}
 
-	// 合并台账：k8s 节点补上登记信息；台账里有但集群里没有的，也列出来
-	// （那是一台不在 k8s 里的机器，不能因为它没进集群就从台账上消失）。
-	if shelters, err := s.listServerRegistry(ctx); err != nil {
+	// 2) 人工台账：归属信息。没装 agent 的机器也会出现在这里（Registered 标记）。
+	if regs, err := s.listServerRegistry(ctx); err != nil {
 		log.Printf("查询服务器台账失败: %v", err)
 	} else {
-		for _, reg := range shelters {
-			nd, ok := byName[reg.Name]
-			if !ok {
-				nd = &Node{Name: reg.Name} // 不在 k8s 里，只有台账
-				byName[reg.Name] = nd
-			}
+		for _, reg := range regs {
+			nd := ensure(reg.Name)
 			nd.Registered = true
-			nd.IP, nd.Role, nd.Team, nd.Owner, nd.IDC, nd.Note =
-				reg.IP, reg.Role, reg.Team, reg.Owner, reg.IDC, reg.Note
+			// 台账里的 IP 只在 agent 没报时兜底（agent 报的是机器实时 IP）
+			if nd.IP == "" {
+				nd.IP = reg.IP
+			}
+			nd.Role, nd.Team, nd.Owner, nd.IDC, nd.Note =
+				reg.Role, reg.Team, reg.Owner, reg.IDC, reg.Note
 		}
 	}
 
@@ -358,6 +281,18 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// normHost 归一化主机名，作为合并的唯一键。
+//
+// agent 报的是 /proc/sys/kernel/hostname（通常是短名），而人工登记时可能写成
+// FQDN（k8s-pr-01.example.com）；不归一化会让同一台机器变成两行。
+func normHost(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if i := strings.Index(s, "."); i > 0 {
+		s = s[:i]
+	}
+	return s
 }
 
 // listServerRegistry 读台账。Name 就是 core_servers.hostname。
