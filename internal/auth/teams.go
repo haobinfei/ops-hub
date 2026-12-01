@@ -5,7 +5,7 @@ package auth
 // 团队是成员的真相源：一个人可属多团队（group_members 联合主键），
 // 负责人是成员的一种角色（role=owner），不是独立的 owner 字段。
 // 这里只做团队的读写；团队的「资源作用域」（哪些 namespace 归它管）
-// 在 core 侧的 core_busi_group_ns（namespace → 团队名）。
+// 在 core 侧的 core_team_ns（namespace → 团队名）。
 
 import (
 	"context"

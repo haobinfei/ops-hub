@@ -20,7 +20,7 @@ type Binding struct {
 }
 
 // Team 团队。团队概念已消掉：团队（groups 表）是唯一身份，
-// 它既管成员（group_members）又管资源作用域（core_busi_group_ns.team_name）。
+// 它既管成员（group_members）又管资源作用域（core_team_ns.team_name）。
 type Team struct {
 	ID          string      `json:"id"`   // groups.id 的 uuid 字符串
 	Name        string      `json:"name"` // groups.name，如 serving/platform
@@ -136,7 +136,7 @@ func (s *Store) ListTeams(ctx context.Context) ([]*Team, error) {
 		SELECT g.id::text, g.name, g.description, coalesce(g.source,'manual'),
 		       coalesce(array_agg(n.namespace) FILTER (WHERE n.namespace IS NOT NULL), '{}')
 		FROM groups g
-		LEFT JOIN core_busi_group_ns n ON n.team_name = g.name
+		LEFT JOIN core_team_ns n ON n.team_name = g.name
 		GROUP BY g.id, g.name, g.description, g.source
 		ORDER BY g.name`)
 	if err != nil {
@@ -205,7 +205,7 @@ func (s *Store) TeamByName(ctx context.Context, name string) (*Team, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT namespace FROM core_busi_group_ns WHERE team_name = $1`, name)
+	rows, err := s.pool.Query(ctx, `SELECT namespace FROM core_team_ns WHERE team_name = $1`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -224,20 +224,20 @@ func (s *Store) TeamByName(ctx context.Context, name string) (*Team, error) {
 // namespace 是主键，一个 ns 只能属于一个团队。
 func (s *Store) AttachNamespace(ctx context.Context, teamName, namespace string) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO core_busi_group_ns (namespace, team_name) VALUES ($1,$2)
+		INSERT INTO core_team_ns (namespace, team_name) VALUES ($1,$2)
 		ON CONFLICT (namespace) DO UPDATE SET team_name = $2`, namespace, teamName)
 	return err
 }
 
 func (s *Store) DetachNamespace(ctx context.Context, namespace string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM core_busi_group_ns WHERE namespace = $1`, namespace)
+	_, err := s.pool.Exec(ctx, `DELETE FROM core_team_ns WHERE namespace = $1`, namespace)
 	return err
 }
 
 // TeamOfNamespace 查一个 namespace 属于哪个团队；没有归属返回空串。
 func (s *Store) TeamOfNamespace(ctx context.Context, namespace string) (string, error) {
 	var g string
-	err := s.pool.QueryRow(ctx, `SELECT team_name FROM core_busi_group_ns WHERE namespace = $1`, namespace).Scan(&g)
+	err := s.pool.QueryRow(ctx, `SELECT team_name FROM core_team_ns WHERE namespace = $1`, namespace).Scan(&g)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

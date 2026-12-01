@@ -111,14 +111,14 @@ export const api = {
 
   // 权限：角色定义（只读，来自 roles.yaml）+ 团队 + 绑定
   access: () => request('/api/v1/access'),
-  createGroup: (payload) => request('/api/v1/busi-groups', { method: 'POST', body: JSON.stringify(payload) }),
+  createGroup: (payload) => request('/api/v1/teams', { method: 'POST', body: JSON.stringify(payload) }),
   attachNamespace: (groupId, namespace) =>
-    request(`/api/v1/busi-groups/${groupId}/namespaces`, {
+    request(`/api/v1/teams/${groupId}/namespaces`, {
       method: 'POST',
       body: JSON.stringify({ namespace }),
     }),
   detachNamespace: (groupId, namespace) =>
-    request(`/api/v1/busi-groups/${groupId}/namespaces/${encodeURIComponent(namespace)}`, {
+    request(`/api/v1/teams/${groupId}/namespaces/${encodeURIComponent(namespace)}`, {
       method: 'DELETE',
     }),
   addBinding: (payload) => request('/api/v1/role-bindings', { method: 'POST', body: JSON.stringify(payload) }),

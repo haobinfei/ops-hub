@@ -113,7 +113,7 @@ func writeRules(t *testing.T, files map[string]string) string {
 func TestLoadRules(t *testing.T) {
 	dir := writeRules(t, map[string]string{
 		"serving.yaml": `
-busi_group: serving
+team: serving
 cluster: k8s-test
 rules:
   - id: pod-restart
@@ -138,7 +138,7 @@ rules:
 	if len(rules) != 2 {
 		t.Fatalf("应加载 2 条，得到 %d", len(rules))
 	}
-	if rules[0].ID != "pod-restart" || rules[0].BusiGroup != "serving" ||
+	if rules[0].ID != "pod-restart" || rules[0].TeamName != "serving" ||
 		rules[0].Severity != "S1" || rules[0].For != time.Minute || !rules[0].Enabled {
 		t.Fatalf("字段解析错误: %+v", rules[0])
 	}
@@ -157,12 +157,12 @@ rules:
 
 func TestLoadRulesValidation(t *testing.T) {
 	cases := map[string]map[string]string{
-		"缺 id": {"a.yaml": "busi_group: g\nrules:\n  - expr: up<1\n    severity: S1\n"},
-		"空 expr": {"a.yaml": "busi_group: g\nrules:\n  - id: x\n    severity: S1\n"},
-		"severity 非法": {"a.yaml": "busi_group: g\nrules:\n  - id: x\n    expr: up<1\n    severity: P0\n"},
-		"缺 busi_group": {"a.yaml": "rules:\n  - id: x\n    expr: up<1\n    severity: S1\n"},
-		"id 重复": {"a.yaml": "busi_group: g\nrules:\n  - {id: x, expr: up<1, severity: S1}\n",
-			"b.yaml": "busi_group: g\nrules:\n  - {id: x, expr: up>1, severity: S2}\n"},
+		"缺 id": {"a.yaml": "team: g\nrules:\n  - expr: up<1\n    severity: S1\n"},
+		"空 expr": {"a.yaml": "team: g\nrules:\n  - id: x\n    severity: S1\n"},
+		"severity 非法": {"a.yaml": "team: g\nrules:\n  - id: x\n    expr: up<1\n    severity: P0\n"},
+		"缺 team": {"a.yaml": "rules:\n  - id: x\n    expr: up<1\n    severity: S1\n"},
+		"id 重复": {"a.yaml": "team: g\nrules:\n  - {id: x, expr: up<1, severity: S1}\n",
+			"b.yaml": "team: g\nrules:\n  - {id: x, expr: up>1, severity: S2}\n"},
 	}
 	for name, files := range cases {
 		dir := writeRules(t, files)

@@ -75,12 +75,12 @@ type Subject struct {
 // Scope 是判定结果里的可见范围，前端据此决定显示哪些。
 // Scope 一条作用域内的授权。
 //
-// ⚠️ 命名历史：Type 的 "busi_group" 是 0016 迁移之前的叫法。那时「业务组」和
+// ⚠️ 命名历史：Type 的 "team" 是 0016 迁移之前的叫法。那时「业务组」和
 // 「团队」是两套并行概念，0016 已经合并成一套 —— 团队（groups）是唯一身份，
 // 这里指的是**团队**作用域。值本身不改：工单/告警/规则/绑定里存的全是这个
 // 字符串，改了要全量迁移，且外部调用方会断。
 type Scope struct {
-	Type  string   `json:"type"`  // global | busi_group（= 团队作用域，见上）
+	Type  string   `json:"type"`  // global | team_name（= 团队作用域，见上）
 	ID    string   `json:"id"`    // 团队 id，global 时为空
 	Caps  []string `json:"caps"`
 	Roles []string `json:"roles"`
@@ -103,7 +103,7 @@ func (e *Engine) Resolve(ctx context.Context, s Subject) ([]string, []Scope, err
 			continue // 未知角色（配置里删了但绑定还在）静默跳过，日志在管理页可见
 		}
 		target := global
-		if b.ScopeType == "busi_group" {
+		if b.ScopeType == "team" {
 			if byGroup[b.ScopeID] == nil {
 				byGroup[b.ScopeID] = map[string]struct{}{}
 			}
@@ -116,7 +116,7 @@ func (e *Engine) Resolve(ctx context.Context, s Subject) ([]string, []Scope, err
 
 	out := make([]Scope, 0, len(byGroup))
 	for gid, caps := range byGroup {
-		out = append(out, Scope{Type: "busi_group", ID: gid, Caps: expand(caps)})
+		out = append(out, Scope{Type: "team", ID: gid, Caps: expand(caps)})
 	}
 	return expand(global), out, nil
 }

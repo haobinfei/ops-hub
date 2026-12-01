@@ -98,7 +98,7 @@ func (s *Server) handleAttachNamespace(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "挂载失败")
 			return
 		}
-		_ = s.audit.Record(r.Context(), id.Email, id.ID, "busigroup.attach_ns", "busigroup", gid,
+		_ = s.audit.Record(r.Context(), id.Email, id.ID, "team.attach_ns", "team", gid,
 			map[string]any{"namespace": req.Namespace})
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})(w, r)
@@ -115,7 +115,7 @@ func (s *Server) handleDetachNamespace(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "解除失败")
 			return
 		}
-		_ = s.audit.Record(r.Context(), id.Email, id.ID, "busigroup.detach_ns", "busigroup",
+		_ = s.audit.Record(r.Context(), id.Email, id.ID, "team.detach_ns", "team",
 			r.PathValue("id"), map[string]any{"namespace": ns})
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})(w, r)
@@ -148,11 +148,11 @@ func (s *Server) handleAddBinding(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "角色不存在: "+req.Role)
 			return
 		}
-		if req.ScopeType != "global" && req.ScopeType != "busi_group" {
-			writeErr(w, http.StatusBadRequest, "scope_type 只能是 global 或 busi_group")
+		if req.ScopeType != "global" && req.ScopeType != "team" {
+			writeErr(w, http.StatusBadRequest, "scope_type 只能是 global 或 team_name")
 			return
 		}
-		if req.ScopeType == "busi_group" && req.ScopeID == "" {
+		if req.ScopeType == "team" && req.ScopeID == "" {
 			writeErr(w, http.StatusBadRequest, "团队范围必须给 scope_id")
 			return
 		}
@@ -163,7 +163,7 @@ func (s *Server) handleAddBinding(w http.ResponseWriter, r *http.Request) {
 		// team_name 直接比，存 uuid 会永远匹配不上 —— 而且绑定照样建成功，
 		// 表现为「授权了但一点效果没有」，极难排查（实测踩过）。
 		// 这里同时接受 uuid，转成名字再存。
-		if req.ScopeType == "busi_group" {
+		if req.ScopeType == "team" {
 			teams, err := s.groups.ListTeams(r.Context())
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, "读取团队失败")

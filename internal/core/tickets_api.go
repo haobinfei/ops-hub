@@ -120,7 +120,7 @@ func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		ok, err := s.authz.CanGroup(r.Context(), id.subject(), authz.TicketRead, t.BusiGroupID)
+		ok, err := s.authz.CanGroup(r.Context(), id.subject(), authz.TicketRead, t.TeamName)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "判定失败")
 			return

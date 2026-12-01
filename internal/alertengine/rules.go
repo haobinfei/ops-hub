@@ -26,32 +26,37 @@ import (
 
 // Rule 一条评估规则。
 type Rule struct {
-	ID          string
-	Name        string
-	Expr        string
-	For time.Duration
+	ID   string
+	Name string
+	Expr string
+	For  time.Duration
 	// Recover 条件恢复后要持续多久才算真恢复（防抖）。
 	//
 	// 0 = 立即恢复，与夜莺的 recover_duration=0 一致——双跑对比时行为才可比。
 	// 要防"指标抖一下工单就关了又重开"，给 S1 规则配 60~120s。
 	Recover  time.Duration
 	Severity string
-	BusiGroup string
-	Cluster   string
+	TeamName string
+	Cluster  string
 	// Datasource 数据源：vm（默认）| loki。
 	// loki 规则的 expr 必须带尾部比较条件（`> 10`）——LogQL 不认比较运算符，
 	// 阈值由引擎拆出来自己算。没有比较条件的 loki 规则在加载时就会被拒。
-	Datasource string
+	Datasource  string
 	Labels      map[string]string
 	Annotations map[string]string
 	Enabled     bool
 }
 
 type ruleFile struct {
-	BusiGroup string `yaml:"busi_group"`
-	Cluster   string `yaml:"cluster"`
+	// TeamName 是规范字段名。BusiGroup 是 0023 之前的老名字，
+	// 保留一个版本用来过渡：规则文件在**另一个仓库**（gitops 的 alerting/rules/），
+	// 两边不可能同时上线 —— 只认新名会让线上规则在发布窗口里全部解析失败，
+	// 告警直接静默。等 gitops 的规则都改完再删这个字段。
+	TeamName   string `yaml:"team"`
+	BusiGroup  string `yaml:"busi_group"`
+	Cluster    string `yaml:"cluster"`
 	Datasource string `yaml:"datasource"`
-	Rules     []struct {
+	Rules      []struct {
 		ID          string            `yaml:"id"`
 		Name        string            `yaml:"name"`
 		Expr        string            `yaml:"expr"`
@@ -148,15 +153,18 @@ func LoadRules(dir string) ([]Rule, error) {
 			if r.Enabled != nil {
 				enabled = *r.Enabled
 			}
-			group := strings.TrimSpace(f.BusiGroup)
+			group := strings.TrimSpace(f.TeamName)
 			if group == "" {
-				return nil, fmt.Errorf("%s：缺 busi_group（告警要归到哪个团队建单）", name)
+				group = strings.TrimSpace(f.BusiGroup) // 旧字段名，见 ruleFile 注释
+			}
+			if group == "" {
+				return nil, fmt.Errorf("%s：缺 team（告警要归到哪个团队建单）", name)
 			}
 			out = append(out, Rule{
 				ID: id, Name: r.Name, Expr: r.Expr, For: forDur, Recover: recoverDur,
-				Severity: sev, BusiGroup: group, Cluster: strings.TrimSpace(f.Cluster),
+				Severity: sev, TeamName: group, Cluster: strings.TrimSpace(f.Cluster),
 				Datasource: ds,
-				Labels: r.Labels, Annotations: r.Annotations, Enabled: enabled,
+				Labels:     r.Labels, Annotations: r.Annotations, Enabled: enabled,
 			})
 		}
 	}

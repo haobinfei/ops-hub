@@ -46,7 +46,7 @@ async function submitSilence() {
   try {
     await api.createSilence({
       rule_pattern: globEscape(x.rule_name || x.rule_id),
-      team: x.busi_group_id || '',
+      team: x.team_name || '',
       duration: silenceForm.value.duration,
       reason: silenceForm.value.reason,
     });
@@ -90,7 +90,7 @@ function globMatch(pattern, str) {
 function isSilenced(x) {
   return silences.value.some((sn) => sn.active
     && (!sn.rule_pattern || globMatch(sn.rule_pattern, x.rule_name || x.rule_id))
-    && (!sn.team || sn.team === x.busi_group_id)
+    && (!sn.team || sn.team === x.team_name)
     && (!sn.label_key || (x.labels?.[sn.label_key] || '') === sn.label_value));
 }
 
@@ -131,8 +131,8 @@ async function loadRules() {
 const ruleGroups = computed(() => {
   const m = {};
   for (const r of rules.value) {
-    if (groupFilter.value && r.busi_group !== groupFilter.value) continue;
-    (m[r.busi_group] = m[r.busi_group] || []).push(r);
+    if (groupFilter.value && r.team_name !== groupFilter.value) continue;
+    (m[r.team_name] = m[r.team_name] || []).push(r);
   }
   return m;
 });
@@ -203,7 +203,7 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
             <td class="mono dim" style="font-size:11px">{{ x.target || '—' }}</td>
             <td class="mono">{{ x.value.toFixed(2) }}</td>
             <td class="mono dim" style="font-size:11px">{{ x.firing_since }}</td>
-            <td class="dim">{{ x.busi_group_id }}</td>
+            <td class="dim">{{ x.team_name }}</td>
             <td style="text-align:right">
               <span v-if="isSilenced(x)" class="pill idle" style="margin-right:6px" title="命中静默，不会建单">已静默</span>
               <button v-else class="btn ghost sm" @click="openSilence(x)">静默</button>
@@ -240,7 +240,7 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
       <PageHead title="告警规则" sub="来自 gitops 的 alertd-rules ConfigMap；改规则走 PR，alertd 60 秒内热加载">
         <select v-model="groupFilter" class="tiny" style="padding:4px 8px">
           <option value="">全部团队</option>
-          <option v-for="g in [...new Set(rules.map(r => r.busi_group))]" :key="g" :value="g">{{ g }}</option>
+          <option v-for="g in [...new Set(rules.map(r => r.team_name))]" :key="g" :value="g">{{ g }}</option>
         </select>
       </PageHead>
 
@@ -320,7 +320,7 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
           </div>
           <div class="fld">
             <label>团队</label>
-            <div class="dim" style="font-size:12px;padding:2px 0">{{ silenceFor.busi_group_id || '（不限）' }}</div>
+            <div class="dim" style="font-size:12px;padding:2px 0">{{ silenceFor.team_name || '（不限）' }}</div>
           </div>
           <div class="fld">
             <label>时长</label>

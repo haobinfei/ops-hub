@@ -15,7 +15,7 @@ type AlertEvent struct {
 	Fingerprint string
 	RuleName    string // 人读的名字
 	RuleID      string // 规则标识
-	BusiGroup   string // 团队名，必须已存在
+	TeamName   string // 团队名，必须已存在
 	Status      string // firing | resolved
 	Severity    string
 	Title       string
@@ -71,10 +71,10 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 
 	// 事件流先记，失败不阻断建单 —— 事件是证据，工单是动作
 	_, _ = s.pool.Exec(ctx, `
-		INSERT INTO core_alert_events (fingerprint, rule_name, rule_id, busi_group_id, status, value, target, labels, at,
+		INSERT INTO core_alert_events (fingerprint, rule_name, rule_id, team_name, status, value, target, labels, at,
 			app_id, app_service, app_owner, app_tier)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		ev.Fingerprint, ev.RuleName, ev.RuleID, ev.BusiGroup, ev.Status, ev.Value, ev.Target, labels, ev.At,
+		ev.Fingerprint, ev.RuleName, ev.RuleID, ev.TeamName, ev.Status, ev.Value, ev.Target, labels, ev.At,
 		appID, appService, appOwner, appTier)
 
 	if ev.Status == "resolved" {
@@ -85,7 +85,7 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 	// 静默检查放在建单前、事件记录后：
 	// 命中静默 → 事件已记（core_alert_events，证据不丢），但不建单。
 	if s.silences != nil {
-		if hit, reason := s.silences.Match(ctx, ev.RuleName, ev.BusiGroup, ev.Labels); hit {
+		if hit, reason := s.silences.Match(ctx, ev.RuleName, ev.TeamName, ev.Labels); hit {
 			return "", false, s.noteSilenced(ctx, ev, reason)
 		}
 	}
@@ -122,13 +122,13 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		var newID string
 		err = tx.QueryRow(ctx, `
 			INSERT INTO core_tickets (id, code, title, description, status, severity, source,
-				busi_group_id, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
+				team_name, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
 				app_id, app_service, app_tier)
 			VALUES (gen_random_uuid(),
 			        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
 			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			RETURNING id::text`,
-			ev.Title, ev.Description, ev.Severity, ev.BusiGroup, "告警系统",
+			ev.Title, ev.Description, ev.Severity, ev.TeamName, "告警系统",
 			ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier).Scan(&newID)
 		if err != nil {
 			return "", false, fmt.Errorf("建单失败: %w", err)
@@ -184,7 +184,7 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 	role := "root"
 	// 归因：app 层告警如果同团队有 infra 层告警在响，降为证据
 	if s.faultTree != nil && !s.faultTree.IsRoot(ctx, faultClass) {
-		if hasInfraFiring(ctx, tx, ev.BusiGroup) {
+		if hasInfraFiring(ctx, tx, ev.TeamName) {
 			role = "evidence"
 		}
 	}
@@ -200,7 +200,7 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 
 // hasInfraFiring 同一团队 30 分钟内有 infra 层告警在响（排除自己）。
 // 有 → app 层的告警是连锁症状，降为 evidence。
-func hasInfraFiring(ctx context.Context, tx pgx.Tx, busiGroup string) bool {
+func hasInfraFiring(ctx context.Context, tx pgx.Tx, teamName string) bool {
 	var n int
 	err := tx.QueryRow(ctx, `
 		SELECT count(*) FROM core_ticket_alerts a
@@ -208,8 +208,8 @@ func hasInfraFiring(ctx context.Context, tx pgx.Tx, busiGroup string) bool {
 		WHERE a.status = 'firing'
 		  AND fc.layer = 'infra'
 		  AND a.last_seen > now() - interval '30 minutes'
-		  AND a.ticket_id IN (SELECT id FROM core_tickets WHERE busi_group_id = $1)`,
-		busiGroup).Scan(&n)
+		  AND a.ticket_id IN (SELECT id FROM core_tickets WHERE team_name = $1)`,
+		teamName).Scan(&n)
 	return err == nil && n > 0
 }
 

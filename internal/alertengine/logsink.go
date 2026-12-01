@@ -32,9 +32,9 @@ func (s *LogSink) record(ctx context.Context, ev Event, status string) error {
 	labels, _ := json.Marshal(ev.Labels)
 	_, err := s.DB.ExecContext(ctx, `
 		INSERT INTO alertengine_event_log
-			(rule_id, rule_name, busi_group, severity, status, fingerprint, target, labels, dry_run)
+			(rule_id, rule_name, team_name, severity, status, fingerprint, target, labels, dry_run)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		ev.Rule.ID, ev.Rule.Name, ev.Rule.BusiGroup, ev.Rule.Severity,
+		ev.Rule.ID, ev.Rule.Name, ev.Rule.TeamName, ev.Rule.Severity,
 		status, ev.Fingerprint, ev.Target, labels, s.DryRun)
 	if err != nil {
 		return fmt.Errorf("写事件留痕失败 %s: %w", ev.Rule.ID, err)

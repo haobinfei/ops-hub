@@ -18,8 +18,8 @@ func TestLoadRolesValidatesCaps(t *testing.T) {
 
 func TestMatchScope(t *testing.T) {
 	scopes := []Scope{
-		{Type: "busi_group", ID: "serving", Caps: []string{"job:approve"}},
-		{Type: "busi_group", ID: "data", Caps: []string{"job:read"}},
+		{Type: "team", ID: "serving", Caps: []string{"job:approve"}},
+		{Type: "team", ID: "data", Caps: []string{"job:read"}},
 	}
 
 	cases := []struct {

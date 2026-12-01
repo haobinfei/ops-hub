@@ -110,7 +110,7 @@ async function doCreate() {
     const t = await api.createTicket({
       title: f.title.trim(),
       description: f.description,
-      busi_group_id: f.busi_group_id,
+      team_name: f.team_name,
       severity: f.severity,
     });
     creating.value = null;
@@ -225,7 +225,7 @@ watch(
 <template>
   <div class="page">
     <PageHead title="工单" sub="从 portal 迁入；按团队范围过滤，看不到的组连单子都不下发">
-      <button class="btn" @click="creating = { title: '', description: '', busi_group_id: teamFilter || allGroups[0] || '', severity: 'S3' }">
+      <button class="btn" @click="creating = { title: '', description: '', team_name: teamFilter || allGroups[0] || '', severity: 'S3' }">
         新建工单
       </button>
     </PageHead>
@@ -271,7 +271,7 @@ watch(
               </span>
               <span v-else class="tiny">—</span>
             </td>
-            <td class="dim mono" style="font-size:11.5px">{{ t.busi_group_id }}</td>
+            <td class="dim mono" style="font-size:11.5px">{{ t.team_name }}</td>
             <td class="dim">{{ t.creator_name || t.creator_email || '—' }}</td>
             <td class="dim mono" style="font-size:11px">{{ fmt(t.created_at) }}</td>
           </tr>
@@ -300,7 +300,7 @@ watch(
           <h2>{{ detail.title }}</h2>
           <p>
             <span v-if="detail.app_id">{{ detail.app_id }}<template v-if="detail.app_tier">（{{ detail.app_tier }}）</template> · </span>
-            {{ detail.busi_group_id }} · {{ detail.creator_name || detail.creator_email }} 创建于 {{ fmt(detail.created_at) }}
+            {{ detail.team_name }} · {{ detail.creator_name || detail.creator_email }} 创建于 {{ fmt(detail.created_at) }}
           </p>
         </header>
         <div class="dbody">
@@ -437,7 +437,7 @@ watch(
           <div class="fld"><label>标题</label><input v-model="creating.title" placeholder="一句话说清现象（至少 4 个字）" /></div>
           <div class="fld">
             <label>团队</label>
-            <select v-model="creating.busi_group_id">
+            <select v-model="creating.team_name">
               <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
             </select>
           </div>

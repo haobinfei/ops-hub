@@ -38,8 +38,8 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 	// 而且按 service 聚合的规则根本没有 pod 可 join。
 	s.Apps.Enrich(ctx, ev.Labels)
 
-	if ev.Rule.BusiGroup == "" {
-		return fmt.Errorf("规则 %s 没写 busi_group（团队名）", ev.Rule.ID)
+	if ev.Rule.TeamName == "" {
+		return fmt.Errorf("规则 %s 没写 team_name（团队名）", ev.Rule.ID)
 	}
 
 	// 级别优先取规则自己的 severity，再用回调覆盖（如果有）。
@@ -80,7 +80,7 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		Fingerprint: ticketFingerprint(ev),
 		RuleName:    name,
 		RuleID:      ev.Rule.ID,
-		BusiGroup:   ev.Rule.BusiGroup,
+		TeamName:   ev.Rule.TeamName,
 		Status:      status,
 		Severity:    sev,
 		Title:       title,
@@ -94,7 +94,7 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		return err
 	}
 	if created {
-		log.Printf("建单 %s（rule=%s group=%s）", id, ev.Rule.ID, ev.Rule.BusiGroup)
+		log.Printf("建单 %s（rule=%s group=%s）", id, ev.Rule.ID, ev.Rule.TeamName)
 	}
 	return nil
 }

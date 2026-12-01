@@ -22,7 +22,7 @@ func (s *Server) canWrite(r *http.Request, id *Identity, groupID string) bool {
 type createTicketReq struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
-	BusiGroupID string `json:"busi_group_id"`
+	TeamName string `json:"team_name"`
 	Severity    string `json:"severity"`
 }
 
@@ -37,7 +37,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "标题至少 4 个字")
 			return
 		}
-		if req.BusiGroupID == "" {
+		if req.TeamName == "" {
 			writeErr(w, http.StatusBadRequest, "必须选团队")
 			return
 		}
@@ -49,22 +49,22 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		}
 		found := false
 		for _, g := range groups {
-			if g.Name == req.BusiGroupID {
+			if g.Name == req.TeamName {
 				found = true
 				break
 			}
 		}
 		if !found {
-			writeErr(w, http.StatusBadRequest, "团队不存在: "+req.BusiGroupID)
+			writeErr(w, http.StatusBadRequest, "团队不存在: "+req.TeamName)
 			return
 		}
-		if !s.canWrite(r, id, req.BusiGroupID) {
+		if !s.canWrite(r, id, req.TeamName) {
 			writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write")
 			return
 		}
 
 		t, err := s.tickets.Create(r.Context(), ticket.NewTicket{
-			Title: req.Title, Description: req.Description, BusiGroupID: req.BusiGroupID,
+			Title: req.Title, Description: req.Description, TeamName: req.TeamName,
 			Severity: req.Severity, CreatorMail: id.Email, CreatorName: id.Name,
 		})
 		if err != nil {
@@ -73,7 +73,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "ticket.create", "ticket", t.ID,
-			map[string]any{"code": t.Code, "group": t.BusiGroupID, "severity": t.Severity})
+			map[string]any{"code": t.Code, "group": t.TeamName, "severity": t.Severity})
 		writeJSON(w, http.StatusCreated, t)
 	})(w, r)
 }
@@ -90,7 +90,7 @@ func (s *Server) withWritableTicket(w http.ResponseWriter, r *http.Request, id *
 		writeErr(w, http.StatusInternalServerError, "查询失败")
 		return
 	}
-	if !s.canWrite(r, id, t.BusiGroupID) {
+	if !s.canWrite(r, id, t.TeamName) {
 		writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write")
 		return
 	}
@@ -214,7 +214,7 @@ func (s *Server) handleCommentTicket(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		if !s.canWrite(r, id, t.BusiGroupID) {
+		if !s.canWrite(r, id, t.TeamName) {
 			writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write")
 			return
 		}
@@ -237,7 +237,7 @@ func (s *Server) handleTicketEvents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		ok, err := s.authz.CanGroup(r.Context(), id.subject(), authz.TicketRead, t.BusiGroupID)
+		ok, err := s.authz.CanGroup(r.Context(), id.subject(), authz.TicketRead, t.TeamName)
 		if err != nil || !ok {
 			writeErr(w, http.StatusForbidden, "无权查看该工单")
 			return

@@ -139,9 +139,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/fault-tree/rules", s.requireIAMManage(s.faultTree.HandleUpsertRule))
 	s.mux.HandleFunc("DELETE /api/v1/fault-tree/rules/{pattern}", s.requireIAMManage(s.faultTree.HandleDeleteRule))
 
-	s.mux.HandleFunc("POST /api/v1/busi-groups", s.handleCreateTeam)
-	s.mux.HandleFunc("POST /api/v1/busi-groups/{id}/namespaces", s.handleAttachNamespace)
-	s.mux.HandleFunc("DELETE /api/v1/busi-groups/{id}/namespaces/{ns}", s.handleDetachNamespace)
+	s.mux.HandleFunc("POST /api/v1/teams", s.handleCreateTeam)
+	s.mux.HandleFunc("POST /api/v1/teams/{id}/namespaces", s.handleAttachNamespace)
+	s.mux.HandleFunc("DELETE /api/v1/teams/{id}/namespaces/{ns}", s.handleDetachNamespace)
 	s.mux.HandleFunc("POST /api/v1/role-bindings", s.handleAddBinding)
 	s.mux.HandleFunc("DELETE /api/v1/role-bindings/{id}", s.handleDeleteBinding)
 }

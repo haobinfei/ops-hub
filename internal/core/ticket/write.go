@@ -29,7 +29,7 @@ type Event struct {
 type NewTicket struct {
 	Title       string
 	Description string
-	BusiGroupID string
+	TeamName string
 	Severity    string
 	CreatorMail string
 	CreatorName string
@@ -49,12 +49,12 @@ func (s *Store) Create(ctx context.Context, in NewTicket) (*Ticket, error) {
 	var id string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO core_tickets (id, code, title, description, status, severity, source,
-			busi_group_id, creator_email, creator_name)
+			team_name, creator_email, creator_name)
 		VALUES (gen_random_uuid(),
 		        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
 		        $1, $2, 'open', $3, 'manual', $4, $5, $6)
 		RETURNING id::text`,
-		in.Title, in.Description, in.Severity, in.BusiGroupID, in.CreatorMail, in.CreatorName).Scan(&id)
+		in.Title, in.Description, in.Severity, in.TeamName, in.CreatorMail, in.CreatorName).Scan(&id)
 	if err != nil {
 		return nil, err
 	}

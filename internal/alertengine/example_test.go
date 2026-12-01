@@ -11,7 +11,7 @@ import (
 // 生产规则在 gitops 仓的 alerting/rules，由 ConfigMap 挂进来。
 func TestExampleRulesParse(t *testing.T) {
 	dir := t.TempDir()
-	fixture := `busi_group: "serving"
+	fixture := `team: "serving"
 rules:
   - id: fixture-a
     name: "测试规则 A"
@@ -39,7 +39,7 @@ rules:
 		t.Fatalf("规则太少: %d", len(rules))
 	}
 	for _, r := range rules {
-		if r.BusiGroup == "" || r.Severity == "" || r.Expr == "" {
+		if r.TeamName == "" || r.Severity == "" || r.Expr == "" {
 			t.Fatalf("规则字段缺失: %+v", r)
 		}
 	}
@@ -71,7 +71,7 @@ func TestMigratedRulesParse(t *testing.T) {
 	}
 	cnt := map[string]int{}
 	for _, r := range rules {
-		cnt[r.BusiGroup]++
+		cnt[r.TeamName]++
 	}
 	t.Logf("按团队：%v", cnt)
 }
@@ -83,7 +83,7 @@ func TestMigratedRulesParse(t *testing.T) {
 // 因为引擎语义是"结果非空即触发"，阈值写在表达式里，不是单独的字段。
 func TestPoolRuleShapeParses(t *testing.T) {
 	dir := t.TempDir()
-	content := `busi_group: infra
+	content := `team: infra
 cluster: k8s-test
 rules:
   - id: k8s-test-node-pool-down

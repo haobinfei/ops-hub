@@ -23,7 +23,7 @@ type Ticket struct {
 	Status        string     `json:"status"`
 	Severity      string     `json:"severity"`
 	Source        string     `json:"source"`
-	BusiGroupID   string     `json:"busi_group_id"`
+	TeamName   string     `json:"team_name"`
 	AppID         string     `json:"app_id"`
 	AppService    string     `json:"app_service"`
 	AppTier       string     `json:"app_tier"`
@@ -70,7 +70,7 @@ func (s *Store) WithSilences(r *SilenceResolver) *Store {
 	return s
 }
 
-const cols = `id::text, code, title, description, status, severity, source, busi_group_id, app_id, app_service, app_tier,
+const cols = `id::text, code, title, description, status, severity, source, team_name, app_id, app_service, app_tier,
               creator_email, creator_name, assignee_email, assignee_name,
               root_cause, resolution, review, assigned_at, reopen_count,
               created_at, updated_at,
@@ -79,7 +79,7 @@ const cols = `id::text, code, title, description, status, severity, source, busi
 func scan(row pgx.Row) (*Ticket, error) {
 	var t Ticket
 	err := row.Scan(&t.ID, &t.Code, &t.Title, &t.Description, &t.Status, &t.Severity, &t.Source,
-		&t.BusiGroupID, &t.AppID, &t.AppService, &t.AppTier, &t.CreatorEmail, &t.CreatorName, &t.AssigneeEmail, &t.AssigneeName,
+		&t.TeamName, &t.AppID, &t.AppService, &t.AppTier, &t.CreatorEmail, &t.CreatorName, &t.AssigneeEmail, &t.AssigneeName,
 		&t.RootCause, &t.Resolution, &t.Review, &t.AssignedAt, &t.ReopenCount,
 		&t.CreatedAt, &t.UpdatedAt,
 		&t.AckedAt, &t.ResolvedAt, &t.ClosedAt)
@@ -106,7 +106,7 @@ func (s *Store) List(ctx context.Context, allowed []string, status string, limit
 	if offset < 0 {
 		offset = 0
 	}
-	q := `SELECT ` + cols + ` FROM core_tickets WHERE busi_group_id = ANY($1)`
+	q := `SELECT ` + cols + ` FROM core_tickets WHERE team_name = ANY($1)`
 	args := []any{allowed, limit, offset}
 	if status != "" {
 		args = append(args, status)
@@ -140,7 +140,7 @@ func (s *Store) CountVisible(ctx context.Context, allowed []string, status strin
 	if len(allowed) == 0 {
 		return 0, nil
 	}
-	q := `SELECT count(*) FROM core_tickets WHERE busi_group_id = ANY($1)`
+	q := `SELECT count(*) FROM core_tickets WHERE team_name = ANY($1)`
 	args := []any{allowed}
 	if status != "" {
 		args = append(args, status)

@@ -135,6 +135,6 @@ func (r *SilenceResolver) Invalidate() {
 // 这里只留一行日志，方便排查「为什么没建单」。
 func (s *Store) noteSilenced(ctx context.Context, ev AlertEvent, reason string) error {
 	log.Printf("静默跳过建单：rule=%s team=%s fingerprint=%s reason=%s",
-		ev.RuleName, ev.BusiGroup, ev.Fingerprint, reason)
+		ev.RuleName, ev.TeamName, ev.Fingerprint, reason)
 	return nil
 }

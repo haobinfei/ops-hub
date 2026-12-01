@@ -23,7 +23,7 @@ type RuleView struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Severity   string `json:"severity"`
-	BusiGroup  string `json:"busi_group"`
+	TeamName  string `json:"team"`
 	Datasource string `json:"datasource"`
 	Expr       string `json:"expr"`
 	ForSec     int    `json:"for_sec"`
@@ -64,7 +64,7 @@ func (s *Server) loadRules() ([]RuleView, string) {
 	out := make([]RuleView, 0, len(rr))
 	for _, r := range rr {
 		out = append(out, RuleView{
-			ID: r.ID, Name: r.Name, Severity: r.Severity, BusiGroup: r.BusiGroup,
+			ID: r.ID, Name: r.Name, Severity: r.Severity, TeamName: r.TeamName,
 			Datasource: r.Datasource, Expr: r.Expr,
 			ForSec:  int(r.For.Seconds()),
 			Enabled: r.Enabled,
@@ -72,8 +72,8 @@ func (s *Server) loadRules() ([]RuleView, string) {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].BusiGroup != out[j].BusiGroup {
-			return out[i].BusiGroup < out[j].BusiGroup
+		if out[i].TeamName != out[j].TeamName {
+			return out[i].TeamName < out[j].TeamName
 		}
 		return out[i].Name < out[j].Name
 	})

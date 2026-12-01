@@ -192,7 +192,7 @@ async function addBinding() {
       subject_id: f.subjectId,
       role: f.role,
       scope_type: f.scopeType,
-      scope_id: f.scopeType === 'busi_group' ? f.scopeId : '',
+      scope_id: f.scopeType === 'team' ? f.scopeId : '',
     });
     newBinding.value = null;
     await loadAccess();
@@ -787,10 +787,10 @@ watch(tab, async (t) => {
             <label>范围</label>
             <select v-model="newBinding.scopeType">
               <option value="global">全局</option>
-              <option value="busi_group">团队</option>
+              <option value="team">团队</option>
             </select>
           </div>
-          <div v-if="newBinding.scopeType === 'busi_group'" class="fld">
+          <div v-if="newBinding.scopeType === 'team'" class="fld">
             <label>团队</label>
             <select v-model="newBinding.scopeId">
               <option v-for="g in groupOptions" :key="g.name" :value="g.name">{{ g.name }}</option>

@@ -8,7 +8,7 @@ package core
 //
 // 数据拼装：
 //   catalog 身份（app_id/owner/tier）  → VM 的 kube_deployment_labels（platform.io/* 标签）
-//   团队归属                            → core_busi_group_ns（namespace → team_name）
+//   团队归属                            → core_team_ns（namespace → team_name）
 //   在响告警 / 未关闭工单                → core_alert_events / core_tickets
 //
 // 查不到 catalog 身份的对象不编造 —— 它们进「未纳管」计数，不能从页面上消失。
@@ -196,7 +196,7 @@ func (s *Server) fillPods(ctx context.Context, byID map[string]*Asset) error {
 
 // namespaceTeams 查 namespace → 团队名。
 func (s *Server) namespaceTeams(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.Query(ctx, `SELECT namespace, team_name FROM core_busi_group_ns`)
+	rows, err := s.db.Query(ctx, `SELECT namespace, team_name FROM core_team_ns`)
 	if err != nil {
 		return nil, err
 	}

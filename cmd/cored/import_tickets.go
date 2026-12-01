@@ -15,7 +15,7 @@ import (
 // 三个刻意的处理：
 // 1. id 沿用原 UUID —— 外部链接、深链、告警关联都不会断
 // 2. 人存 email + 名字，不存 portal 的 app_user.id（那是另一套用户 id 空间）
-// 3. 团队：portal 的 busi_group_id 是一段裸字符串，这里按需建成 groups（团队）
+// 3. 团队：portal 的 team_name 是一段裸字符串，这里按需建成 groups（团队）
 //    的记录，保证外键成立；可以用 --map 把名字改成我们习惯的（serving / platform）
 
 // importOptions 是迁移的入参，便于 dry-run 与测试。
@@ -80,7 +80,7 @@ func importTickets(ctx context.Context, dst *pgxpool.Pool, opt importOptions) er
 	rows, err = src.Query(ctx, `
 		SELECT id::text, coalesce(code,''), title, coalesce(description,''),
 		       coalesce(status,'open'), coalesce(severity,'S3'), coalesce(source,'manual'),
-		       coalesce(busi_group_id,''), coalesce(busi_group_name,''),
+		       coalesce(team_name,''), coalesce(team_name,''),
 		       coalesce(creator_id::text,''), coalesce(assignee_id::text,''),
 		       to_char(created_at,'YYYY-MM-DD"T"HH24:MI:SSOF'),
 		       to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SSOF'),
@@ -168,7 +168,7 @@ func importTickets(ctx context.Context, dst *pgxpool.Pool, opt importOptions) er
 		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO core_tickets (id, code, title, description, status, severity, source,
-				busi_group_id, creator_email, creator_name, assignee_email, assignee_name,
+				team_name, creator_email, creator_name, assignee_email, assignee_name,
 				root_cause, resolution, review, created_at, updated_at,
 				acknowledged_at, resolved_at, closed_at, imported_from)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
@@ -177,7 +177,7 @@ func importTickets(ctx context.Context, dst *pgxpool.Pool, opt importOptions) er
 			ON CONFLICT (id) DO UPDATE SET
 				title = EXCLUDED.title, description = EXCLUDED.description,
 				status = EXCLUDED.status, severity = EXCLUDED.severity,
-				busi_group_id = EXCLUDED.busi_group_id, updated_at = EXCLUDED.updated_at`,
+				team_name = EXCLUDED.team_name, updated_at = EXCLUDED.updated_at`,
 			t.ID, t.Code, t.Title, t.Description, t.Status, t.Severity, t.Source,
 			gid, creator[0], creator[1], assignee[0], assignee[1],
 			t.RootCause, t.Resolution, t.Review, t.CreatedAt, t.UpdatedAt,
