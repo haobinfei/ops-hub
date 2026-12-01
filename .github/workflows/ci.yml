@@ -228,11 +228,26 @@ jobs:
 
           # agent 自更新靠 sha256 比对，**必须分架构**：
           # amd64 和 arm64 是两个不同的二进制，hash 完全不同。
-          a=$(sha256sum dist/ops-hub-agent-linux-amd64 | cut -d' ' -f1)
-          r=$(sha256sum dist/ops-hub-agent-linux-arm64 | cut -d' ' -f1)
-          sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
-          sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
-          echo "agent sha256: amd64=$a arm64=$r"
+          #
+          # ⚠️ 只在 agent/ 源码变化时才更新 sha256：Rust 构建不可重现（同一份代码
+          # 两次编译 hash 不同，实测 e9cba660 → abbbf48e），照搬会让每次 CI
+          # （哪怕只改文档）都触发所有 agent 无意义地重启一次。
+          agent_changed=true
+          if [ -n "${{ github.event.before }}" ] && \
+             git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            if git diff --quiet "${{ github.event.before }}" HEAD -- agent/; then
+              agent_changed=false
+            fi
+          fi
+          if [ "$agent_changed" = "true" ]; then
+            a=$(sha256sum dist/ops-hub-agent-linux-amd64 | cut -d' ' -f1)
+            r=$(sha256sum dist/ops-hub-agent-linux-arm64 | cut -d' ' -f1)
+            sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
+            sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
+            echo "agent sha256: amd64=$a arm64=$r"
+          else
+            echo "agent 源码未变化，保留现有 sha256（避免无意义更新）"
+          fi
 
           if git diff --quiet -- "$f"; then
             echo "values.yaml 已指向 ${tag}，无需提交"

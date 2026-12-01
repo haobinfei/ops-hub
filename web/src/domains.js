@@ -28,6 +28,10 @@ export const DOMAINS = [
     cap: 'release:read', pages: [], view: () => import('./views/Release.vue'),
   },
   {
+    key: 'service', name: '服务', path: '/service', pattern: '/service/:page?', icon: 'layers', group: 'domain', kind: 'service',
+    cap: 'asset:read', pages: PAGES.service, view: () => import('./views/Service.vue'),
+  },
+  {
     key: 'asset', name: '资产', path: '/asset', pattern: '/asset/:page?', icon: 'server', group: 'domain', kind: 'service',
     cap: 'asset:read', pages: PAGES.asset, view: () => import('./views/Asset.vue'),
   },

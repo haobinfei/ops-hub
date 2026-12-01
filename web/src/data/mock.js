@@ -109,8 +109,12 @@ export const PAGES = {
       '跨环境差异对比（配置、镜像、副本）',
     ]},
   ],
+  // 服务域 = 业务应用（有负责人、有等级、有上下游依赖的那一层）
+  service: [
+    { k: 'list', n: '应用', done: true },
+  ],
+  // 资产域 = 基础设施（中间件、服务器、机房）
   asset: [
-    { k: 'list', n: '服务', done: true },
     { k: 'middleware', n: '中间件', done: true },
     { k: 'nodes', n: '服务器', done: true },
   ],
