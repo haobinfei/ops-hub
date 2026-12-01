@@ -47,9 +47,15 @@ async function load() {
     // 首次进入默认落到「我的团队」——值班人打开就是自己的活。
     // 先拿一次 my_teams（此时 team 为空），确定默认团队后再查一次，
     // 顺序执行不递归，避免和 watch 竞争。
+    //
+    // 但有全局权限的人（admin/sre，caps 带 *）不收窄：他们的第一个团队可能
+    // 只是碰巧排在前面的那个，一进来就被无声地筛掉别的团队的单。实测踩过：
+    // 服务页说「未关闭 2」，工单页却只有 1 条已关闭的——因为默认缩到了
+    // platform，而那两张是 serving 的。
     if (!teamInit) {
       teamInit = true;
-      if (myTeams.value.length && !teamFilter.value) {
+      const globalView = (store.caps || []).includes('*');
+      if (myTeams.value.length && !teamFilter.value && !globalView) {
         suppressWatch = true;
         teamFilter.value = myTeams.value[0];
         suppressWatch = false;
