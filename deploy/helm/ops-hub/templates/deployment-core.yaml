@@ -18,6 +18,13 @@ spec:
       labels:
         app.kubernetes.io/name: ops-hub-core
         app.kubernetes.io/part-of: ops-hub
+      annotations:
+        # 改这个值 = 让 core 滚动重启。
+        #
+        # 为什么需要：env 是 Pod 启动时注入的，Secret 内容变了 Deployment 不会
+        # 自动重建，进程里仍是旧值（AGENT_TOKEN 这类尤其明显：secret 更新了，
+        # 接口却一直报「未配置」）。改 Secret 后把这里 +1 即可。
+        ops-hub.io/config-version: {{ .Values.opsHub.core.configVersion | default "1" | quote }}
     spec:
       securityContext:
         runAsNonRoot: true

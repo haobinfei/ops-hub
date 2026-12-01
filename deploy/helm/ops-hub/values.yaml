@@ -46,6 +46,9 @@ opsHub:
     # 内网安装地址（如 http://192.168.1.100:30080）。服务器访问不了公网域名时，
     # 安装命令可以切到这个地址走内网。留空则不提供内网选项。
     agentInternalURL: ""
+    # 改这个值会让 core 滚动重启。改了 Secret（如 AGENT_TOKEN）后必须 +1，
+    # 否则进程里还是旧的环境变量。
+    configVersion: "2"
     resources:
       requests: { cpu: 30m, memory: 48Mi }
       limits: { cpu: 500m, memory: 256Mi }
