@@ -72,7 +72,12 @@ type Node struct {
 
 func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		if !id.Can(authz.AssetRead) {
+		scope, err := s.assetScopeOf(r, id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		if !scope.global && len(scope.teams) == 0 {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.AssetRead)
 			return
 		}
@@ -80,11 +85,6 @@ func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("查询中间件失败: %v", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
-			return
-		}
-		scope, err := s.assetScopeOf(r, id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		visible := make([]Middleware, 0, len(items))
@@ -225,7 +225,12 @@ func (s *Server) fillRedisMetrics(ctx context.Context, byKey map[string]*Middlew
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		if !id.Can(authz.AssetRead) {
+		scope, err := s.assetScopeOf(r, id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		if !scope.global && len(scope.teams) == 0 {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.AssetRead)
 			return
 		}
@@ -233,11 +238,6 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("查询节点失败: %v", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
-			return
-		}
-		scope, err := s.assetScopeOf(r, id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		visible := make([]Node, 0, len(nodes))
