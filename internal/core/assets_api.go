@@ -53,7 +53,23 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 团队选项：给前端做筛选，只列真实出现过的团队
+		// 团队隔离：只返回我有权看的团队的服务
+		scope, err := s.assetScopeOf(r, id)
+		if err != nil {
+			log.Printf("解析可见团队失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		visible := make([]Asset, 0, len(assets))
+		for _, a := range assets {
+			if scope.scoped(a.Teams) {
+				visible = append(visible, a)
+			}
+		}
+		assets = visible
+
+		// 团队选项：给前端做筛选，只列真实出现过的团队（也来自过滤后的列表，
+		// 否则下拉里会露出我看不到的团队名）
 		teamSet := map[string]bool{}
 		for _, a := range assets {
 			for _, t := range a.Teams {

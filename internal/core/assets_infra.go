@@ -82,7 +82,18 @@ func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"middleware": items})
+		scope, err := s.assetScopeOf(r, id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		visible := make([]Middleware, 0, len(items))
+		for _, m := range items {
+			if scope.scoped([]string{m.Team}) {
+				visible = append(visible, m)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"middleware": visible})
 	})(w, r)
 }
 
@@ -224,7 +235,18 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
+		scope, err := s.assetScopeOf(r, id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		visible := make([]Node, 0, len(nodes))
+		for _, n := range nodes {
+			if scope.scoped([]string{n.Team}) {
+				visible = append(visible, n)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": visible})
 	})(w, r)
 }
 
