@@ -78,6 +78,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化 core 失败: %v", err)
 	}
+	// 后台任务：作业租约回收（agent 失联/任务卡住的兜底）
+	srv.Start(ctx)
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),

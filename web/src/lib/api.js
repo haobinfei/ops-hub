@@ -101,6 +101,19 @@ export const api = {
     request(`/api/v1/assets/idcs/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   agentInstallCommand: () => request('/api/v1/agents/install-command'),
   listAgents: () => request('/api/v1/agents'),
+
+  // 作业域
+  listJobs: () => request('/api/v1/jobs'),
+  getJob: (id) => request(`/api/v1/jobs/${id}`),
+  jobLogs: (id) => request(`/api/v1/jobs/${id}/logs`),
+  listJobTemplates: (all = false) =>
+    request('/api/v1/jobs/templates' + (all ? '?all=1' : '')),
+  createJobTemplate: (payload) =>
+    request('/api/v1/jobs/templates', { method: 'POST', body: JSON.stringify(payload) }),
+  patchJobTemplate: (id, payload) =>
+    request(`/api/v1/jobs/templates/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  createJob: (payload) => request('/api/v1/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  cancelJob: (id) => request(`/api/v1/jobs/${id}/cancel`, { method: 'POST' }),
   deleteServer: (hostname) =>
     request(`/api/v1/assets/servers/${encodeURIComponent(hostname)}`, { method: 'DELETE' }),
   effiApps: () => request('/api/v1/effi/apps'),

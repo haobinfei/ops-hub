@@ -29,11 +29,21 @@ async function decide(ok) {
   const by = a.value.by;
   busy.value = true;
   try {
-    await api.decideApproval(id, ok ? 'approve' : 'reject', note.value.trim());
+    const res = await api.decideApproval(id, ok ? 'approve' : 'reject', note.value.trim());
     store.picked = store.picked.filter((x) => x !== id);
-    close();
     await loadApprovals().catch(() => {});
-    toast(ok ? `已通过 ${id}，${by} 会收到通知` : `已驳回 ${id}`);
+    if (!ok) {
+      close();
+      toast(`已驳回 ${id}`);
+      return;
+    }
+    // 双人审批：第一票之后单据还在待决策里，不能告诉用户「已经通过了」
+    if (res && res.status === 'pending') {
+      toast(`已记录你的票（${res.got}/${res.required}），还需要其他人批`);
+      return;
+    }
+    close();
+    toast(`已通过 ${id}，${by} 会收到通知`);
   } catch (e) {
     toast(e.message || '处理失败');
   } finally {
@@ -80,6 +90,15 @@ function jump() {
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div v-if="a.required > 1" class="dsec">
+        <h3>双人审批<span class="tiny">{{ a.got }} / {{ a.required }} 人已批</span></h3>
+        <div v-for="d in a.decisions" :key="d.by" class="tiny" style="line-height:1.9">
+          · {{ d.by }} {{ d.decision === 'approve' ? '通过' : '驳回' }}
+          <span v-if="d.comment">：{{ d.comment }}</span>
+        </div>
+        <div v-if="!a.decisions?.length" class="tiny">还没有人批。同一个人不能占两个名额。</div>
       </div>
 
       <div class="dsec">

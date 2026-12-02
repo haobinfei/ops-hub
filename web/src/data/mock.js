@@ -265,6 +265,13 @@ export const STATE_META = {
   succeeded: { cls: 'ok', label: '成功' },
   failed: { cls: 'bad', label: '失败' },
   aborted: { cls: 'idle', label: '已中止' },
+  // 作业域的五个新状态。lost 与 unknown 语义不同，不能都叫「失败」：
+  //   lost    = 确定没跑成，可以重跑
+  //   unknown = 不知道跑没跑，只能人判
+  partial: { cls: 'warn', label: '部分失败' },
+  canceled: { cls: 'idle', label: '已取消' },
+  lost: { cls: 'bad', label: '失联' },
+  unknown: { cls: 'warn', label: '结果未知' },
   ok: { cls: 'ok', label: '成功' },
   run: { cls: 'run', label: '运行中' },
   pending: { cls: 'warn', label: '待审批' },

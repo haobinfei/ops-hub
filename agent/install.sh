@@ -8,8 +8,10 @@
 #   1. 按架构下载静态二进制（musl，不依赖系统 glibc/openssl）
 #   2. 装到 /usr/local/bin/ops-hub-agent
 #   3. 写配置 /etc/ops-hub-agent.env（含 token，权限 600）
-#   4. 装 systemd 服务并启动
-#   5. 立刻上报一次，成功才算装完
+#   4. 装两个 systemd 服务并启动：
+#        ops-hub-agent   心跳 / 取任务（有网、只读沙箱）
+#        ops-hub-runner  本地执行（禁网、可写）
+#   5. 立刻登记一次，成功才算装完
 
 set -euo pipefail
 
@@ -18,7 +20,8 @@ TOKEN="${OPS_HUB_TOKEN:-}"
 IDC="${OPS_HUB_IDC:-}"
 BIN=/usr/local/bin/ops-hub-agent
 ENV_FILE=/etc/ops-hub-agent.env
-UNIT=/etc/systemd/system/ops-hub-agent.service
+UNIT_AGENT=/etc/systemd/system/ops-hub-agent.service
+UNIT_RUNNER=/etc/systemd/system/ops-hub-runner.service
 LABELS_FILE=/etc/ops-hub-agent.labels
 
 while [ $# -gt 0 ]; do
@@ -36,7 +39,7 @@ while [ $# -gt 0 ]; do
   --idc     机房/位置，写进标签随注册上报（装完也能在平台上改）
   --labels  额外的标签文件（每行 key=value），会随注册一起上报
 
-安装后用 systemctl status ops-hub-agent 查看状态。
+安装后用 systemctl status ops-hub-agent / ops-hub-runner 查看状态。
 EOF
       exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
@@ -126,22 +129,33 @@ if [ -n "$IDC" ]; then
   echo "==> 机房标记：$IDC（写入 $LABELS_FILE）"
 fi
 
-echo "==> 安装 systemd 服务"
-cat > "$UNIT" <<EOF
+echo "==> 安装 systemd 服务（两个 unit：agent 与 runner）"
+
+# 为什么是两个 unit：systemd 的沙箱作用于整个 cgroup，agent fork 出来的子进程会
+# 继承全部限制（ProtectSystem=strict 下连 /etc 都写不进去）。而 agent 是整机唯一
+# 有对外网络面的进程，不能为了「能执行」就把它放开。
+#
+#   ops-hub-agent   有网 + 只读   → 被攻破最多上报假数据
+#   ops-hub-runner  无网 + 可写   → 被攻破也传不出去
+#
+# 执行在 runner 里，跟两个常驻进程都不在同一个 cgroup，所以**升级 agent 不会
+# 杀掉正在跑的作业**。
+
+cat > "$UNIT_AGENT" <<EOF
 [Unit]
-Description=ops-hub 服务器 agent
+Description=ops-hub 服务器 agent（心跳 / 取任务）
 After=network-online.target
-Wants=network-online.target
+Wants=network-online.target ops-hub-runner.service
 
 [Service]
 Type=simple
 EnvironmentFile=$ENV_FILE
-ExecStart=$BIN
+ExecStart=$BIN --mode agent
 Restart=always
 RestartSec=10
-# 沙箱：根文件系统只读，但 agent 要能写两个地方 ——
-#   /usr/local/bin          自更新时替换自己的二进制
-#   /var/lib/ops-hub-agent  更新状态（pending / blocked，见 update.rs）
+# 沙箱：根文件系统只读。agent 只写两处 ——
+#   /usr/local/bin           自更新时替换自己的二进制
+#   /var/lib/ops-hub-agent   凭据、执行记录、与 runner 的 socket
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
@@ -154,20 +168,49 @@ ReadWritePaths=/usr/local/bin
 WantedBy=multi-user.target
 EOF
 
+cat > "$UNIT_RUNNER" <<EOF
+[Unit]
+Description=ops-hub runner（本地执行，禁网）
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=$ENV_FILE
+ExecStart=$BIN --mode runner
+Restart=always
+RestartSec=10
+# 执行面：必须能写系统，所以不放 ProtectSystem。
+# 它没有对外网络 —— 即使被注入，也传不出去、拉不到二阶段 payload。
+# 注意 IPAddressDeny 只挡 IP 族，unix socket 不受影响。
+NoNewPrivileges=no
+PrivateTmp=no
+ProtectHome=no
+StateDirectory=ops-hub-agent
+StateDirectoryMode=0750
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 systemctl daemon-reload
+systemctl enable ops-hub-runner >/dev/null 2>&1 || true
 systemctl enable ops-hub-agent >/dev/null 2>&1 || true
+systemctl restart ops-hub-runner
 systemctl restart ops-hub-agent
 
 echo "==> 验证注册"
 sleep 3
 if systemctl is-active --quiet ops-hub-agent; then
   echo
-  echo "✅ 安装完成，agent 已启动（hostname: $(cat /proc/sys/kernel/hostname)）"
-  echo "   查看日志：journalctl -u ops-hub-agent -f"
-  echo "   刚才若上报失败，通常是 token 不对或网络不通 —— 日志里会写明原因。"
+  echo "✅ 安装完成（hostname: $(cat /proc/sys/kernel/hostname)）"
+  echo "   agent：systemctl status ops-hub-agent   （心跳 / 取任务）"
+  echo "   runner：systemctl status ops-hub-runner （本地执行）"
+  echo "   日志：journalctl -u ops-hub-agent -f"
+  echo "   刚才若登记失败，通常是 token 不对或网络不通 —— 日志里会写明原因。"
 else
   echo
-  echo "❌ 服务没有起来，看日志：" >&2
+  echo "❌ agent 没有起来，看日志：" >&2
   journalctl -u ops-hub-agent -n 30 --no-pager >&2 || true
   exit 1
 fi

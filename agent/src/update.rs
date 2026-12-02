@@ -25,6 +25,14 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// 本模块分成两半：
+//   ① 回滚安全网（load / stale_pending / confirm / rollback）—— 已在跑，它才是
+//      「换上去了但起不来」时不至于让机器失联的那部分。
+//   ② 下载安装（apply / mark_pending / stagger_delay / is_blocked）—— 需要平台在
+//      心跳响应里下发 {enabled, url, sha256} 才会被调用，服务端还没实现。
+//      先留着（而不是删掉），因为它已经想清楚了自更新的几个坑（同目录 rename、
+//      跨 fs EXDEV、坏版本 blocked 防死循环），删了下次要重新踩一遍。
+
 /// 连续上报失败多少次才判定"新版本坏了"并回滚。
 /// 60s 一次心跳，5 次约 5 分钟 —— 足够区分"网络抖动"和"真坏了"。
 pub const ROLLBACK_AFTER_FAILS: u32 = 5;
@@ -57,8 +65,12 @@ pub struct State {
 }
 
 fn state_path() -> PathBuf {
-    // systemd 的 StateDirectory=ops-hub-agent 会建好这个目录并给足权限
-    PathBuf::from("/var/lib/ops-hub-agent/state.json")
+    // systemd 的 StateDirectory=ops-hub-agent 会建好这个目录并给足权限。
+    //
+    // 注意是 update.json 而不是 state.json：state.json 现在是下发通道的
+    // 「凭据 + 已完成任务记录」，两个结构写同一个文件会互相覆盖 ——
+    // 自更新把凭据冲掉，agent 就再也取不到任务了。
+    PathBuf::from("/var/lib/ops-hub-agent/update.json")
 }
 
 impl State {

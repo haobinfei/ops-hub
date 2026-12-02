@@ -110,7 +110,9 @@ trait Module {
 ```sql
 CREATE TABLE core_job_templates (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    name         text NOT NULL,
+    name         text NOT NULL UNIQUE,             -- 稳定标识，seed 与前端都用它
+    title        text NOT NULL,                    -- 展示名
+    description    text NOT NULL DEFAULT '',
     executor     text NOT NULL,                    -- module | shell
     spec         jsonb NOT NULL,                   -- {"module":"redis.flush_prefix"} / {"script":"..."}
     params       jsonb NOT NULL DEFAULT '[]',      -- 参数 schema（前端渲表单、服务端校验）
@@ -214,6 +216,37 @@ CREATE TABLE core_job_task_events (
 
 不是审计（审计记的是"人做了什么"），是**诊断**：`duplicate_blocked` 和 `lease_renewed`
 频繁出现，说明心跳/租约参数不对，而不是"系统很健壮"。这两个计数应该进看板。
+
+### 4.7 审批（复用 core_approvals，不新建域）
+
+作业不自己实现审批流，只往现有收件箱里插单：
+
+```sql
+ALTER TABLE core_approvals
+    ADD COLUMN required_approvals int  NOT NULL DEFAULT 1,  -- 要几个人批
+    ADD COLUMN ref                text NOT NULL DEFAULT ''; -- 关联对象（作业就是 run id）
+
+CREATE TABLE core_approval_decisions (            -- 一人一票，可追溯
+    approval_id uuid, decided_by text, decision text, comment text, at timestamptz,
+    UNIQUE (approval_id, decided_by)              -- 同一个人不能占两个名额
+);
+```
+
+三条规则，缺一条审批就形同虚设：
+
+1. **强度由模板声明**（`approve.mode`），不接受调用方覆盖 —— 能自己降级的审批等于没有审批。
+   拼错的 mode 往**严**的方向回落（`singel` → single），不回落成 `none`。
+2. **同一个人只能投一票**（唯一索引）。双人审批允许自批，就等于一个人点两次。
+3. **驳回即终结**，不需要凑够 N 个反对。
+
+**不能批自己发的单**：`handleDecide` 里比对 `requester_id`。这条在双人场景下是硬要求。
+
+批准之后由 `handleDecide` 调 `enqueueRun` 把 run 放出去 —— 这一步写在审批域**之外**，
+让 `approval` 包不依赖作业域（以后拆进程是搬代码，不是重写）。
+
+**批准时不重新校验目标在线**：审批可能等半小时，机器临时下线不该让「已批准」变成
+「无法执行」。task 会排队等 agent 回来；离线超过 30 分钟的排队任务由 reaper 收尾成
+`failed`（否则就是一条永远「运行中」的记录）。
 
 ### 4.6 agent 身份（替换全局 token）
 
@@ -647,7 +680,180 @@ transient unit 里，跟两者都不在同一个 cgroup。
 
 ---
 
-## 12. 待定项（需要拍板）
+## 12. 实现状态
+
+### 阶段 0（通道）
+
+| 内容 | 位置 | 说明 |
+|---|---|---|
+| 表 | `0024_job_channel.sql` | `core_agents` 扩 6 列；`core_job_runs / tasks / logs / task_events` |
+| 每机凭据 | `agent_channel.go` `agentAuth` | HMAC-SHA256 + ts 窗口 + nonce 去重；secret 存库（见下方注意） |
+| enroll / heartbeat / poll / log / finish | `agent_channel.go` | poll 长轮询 25s、租约 90s、`SKIP LOCKED` 派发 |
+| reaper | `agent_channel.go` `reapOnce` | 心跳在跑→续租 / 在线没跑→回队 / 失联→按 idempotent 分叉 |
+| agent 双进程 | `agent/src/agent.rs` `runner.rs` | 三线程 + unix socket + `flock` + 幂等回放 |
+| 装机 | `agent/install.sh` | 两个 unit：agent 只读有网 / runner 可写禁网 |
+
+### 内置模板（免审批的只读作业）
+
+`0027_readonly_templates.sql` 一次给了 8 个只读巡检模板，全部 `approve.mode = none`：
+
+| 模板 | 作用 |
+|---|---|
+| `disk.df` | 挂载点与使用率 |
+| `mem.top` | 内存 / 缓存 / swap |
+| `load.uptime` | 负载 + 核数（负载高不高必须看核数） |
+| `proc.top` | CPU 前 10 进程 |
+| `net.listen` | 监听端口与绑定地址 |
+| `svc.status` | 某个 systemd 服务的 active/enabled |
+| `log.tail` | 某个服务的最近 N 行日志 |
+| `net.ping` | 从目标机器往外测连通性 |
+| `time.sync` | 时区与 NTP 状态（时间漂了会表现成「签名不正确」） |
+
+**免审批的判据只有一条：它不改任何东西。** 不是「操作很轻」，是「没有副作用」。
+只要写盘、重启服务、删数据，就必须走 single/dual。
+
+顺带修了一个体验问题：新增 `core_job_templates.dry_run_default`。原来发起表单里
+dry-run 默认勾上，对只读作业来说第一次执行只会打印一遍脚本 —— 用户会以为作业没生效。
+只读模板现在默认不勾。
+
+### 模板管理（前端创建）
+
+`POST /api/v1/jobs/templates` + `PATCH /{id}`（只改 enabled），权限 `iam:manage` ——
+**能发起作业 ≠ 能定义作业**。模板定义的是「平台能执行什么」，和改角色绑定是同一量级。
+
+前端在「作业 → 作业库」右上角，表单直接对应模板字段（执行器、脚本/模块、风险、
+审批、幂等、dry-run 默认、参数行）。停用的模板仍显示（半透明 + 启用按钮），
+否则一停用就再也找不回来。
+
+`validateTemplate` 是这个入口的唯一闸门，规则都是「让声明与实际一致」：
+
+| 规则 | 为什么 |
+|---|---|
+| 风险 high ⇒ 必须 dual；mid ⇒ 至少 single | 风险等级和审批强度不能各说各话 |
+| 免审批（none）时脚本里不许出现改系统的动作 | 「加个小脚本顺手标 low」是这类系统最常见的事故起点 |
+| 参数名必须 `^[a-z][a-z0-9_]*$` | 它会变成环境变量 `OPSHUB_<大写>`，非法字符会静默变成下划线 |
+| 模块名必须在服务端白名单里 | 否则任务派下去要到执行阶段才报「未知模块」 |
+
+`looksMutating` 是**保守启发式，不是安全边界**：真正的边界是审批。它只负责拦住
+「rm -rf 标成低风险免审批」这种自相矛盾。会先归一化 `2>&1` / `>/dev/null` 这类
+只读命令的常规写法，再判断有没有 `>`、`rm`、`systemctl restart` 之类。
+
+**已知耦合**：`knownModules`（服务端）必须与 `agent/src/modules.rs` 的 `list()` 一致。
+加一个模块要改两处，忘了改的后果是「模板能建、作业跑不了」。
+
+### 阶段 2 第一部分（审批）
+
+| 内容 | 位置 | 说明 |
+|---|---|---|
+| 决策表 | `0026_approval_decisions.sql` | `required_approvals` + `ref` + 一人一票唯一索引 |
+| 多票制 | `approval.Decide` | 驳回即终结；凑够 N 票才 approved；重复投票返回 409 |
+| 不能自批 | `server.go handleDecide` | 比对 `requester_id` |
+| 批准后启动 | `jobs.go enqueueRun` | 由 `handleDecide` 在**审批域之外**调用 |
+| 撤销关单 | `handleCancelJob` | 取消作业时把挂着的审批单一并关闭 |
+| 僵死排队收尾 | `agent_channel.go reapOnce` | 目标离线 >30 分钟且任务 >30 分钟未派 → failed |
+| 前端 | `ApprovalDrawer` / `store.js` / `Job.vue` | 显示 1/2 进度、ref→作业详情跳转、待审批态可撤销 |
+
+### 阶段 1（模板 + shell + 前端）
+
+| 内容 | 位置 | 说明 |
+|---|---|---|
+| 模板表 + 内置模板 | `0025_job_templates.sql` | `echo`（module）、`disk.df`（shell）；`runs.template_id` |
+| 按模板发起 | `jobs.go` `handleCreateJob` | 参数按 schema 校验/填默认、拒未知参数、**risk 与 idempotent 取模板快照不接受覆盖** |
+| 能力预检 | `jobs.go` `unsupportedTargets` | agent 没声明 `shell` 就在提交时拒掉，不留到执行失败 |
+| shell 执行器 | `agent/src/modules.rs` | `sh -c` 跑模板脚本，**参数走环境变量不拼接**；自成会话，超时 `kill(-pid)` 收整组 |
+| 日志读取 | `jobs.go` `handleJobLogs` | `GET /api/v1/jobs/{id}/logs`，前端轮询刷新 |
+| 前端 | `Job.vue` + `api.js` + `datasource.js` | 执行记录/详情/日志/逐目标结果接真实接口，发起表单按 params schema 渲染 |
+
+**与设计稿的差异（有意为之）**：
+
+1. **`secret` 明文入库**。HMAC 验签必须能取回密钥，所以不能只存哈希。生产应改成
+   KMS 信封加密，阶段 0/1 先接受这个风险（等价于"平台能冒充任意 agent"）。
+2. **执行仍是 runner 内起线程 + `sh -c`**，还不是 `systemd-run` 的 transient unit。
+   换了之后资源限制/超时/中止都交给 systemd，现在是自己实现的简化版（已做进程组收尾）。
+3. **审批还没接**。`approve` 字段已经在模板里，但 `handleCreateJob` 目前直接入队 ——
+   **这意味着有 `job:execute` 的人现在能直接跑模板里的脚本**。阶段 2 接审批前，
+   不要把带写操作的模板放进 `enabled`。
+
+**已验证**（本地，无需 PG）：
+
+- 签名跨语言一致：Go `/internal/core/agent_sign_test.go`、Rust `http.rs`、独立 Python 实现
+  三方算出同一签名（固定向量）
+- 端到端：mock 服务端 → agent 长轮询 → runner 执行 echo → 日志分块上报 → finish 回传
+- 幂等回放：同一 task 第二次投递时**不再执行**，只回放结果
+- shell 执行器三态：真实执行、dry-run 不执行、超时 2s 内收掉整个进程组（无残留）
+- 参数注入面：`prefix="a b; rm -rf /tmp/nope"` 原样打印成字面量，没有被 shell 解析
+
+**联调中发现并修掉的两个坑**（都是只有真跑才会暴露的）：
+
+1. **poll 忙等**。服务端本该把请求按住 25 秒，但代理提前返回 / 参数被忽略时，agent 会
+   以每秒上千次的速度空转 —— 一台机器就能把平台打满。现在加了下限：秒回空就 sleep 1s。
+   这类"对方没按约定行为"的兜底不能省，否则故障时是雪崩而不是降级。
+2. **`state.json` 被两个模块同时写**。自更新模块（`update.rs`）原本也写这个文件，
+   和下发通道的「凭据 + 幂等记录」会互相覆盖 —— 自更新一写，凭据就没了，agent 再也取不到
+   任务。已拆成 `state.json`（通道）与 `update.json`（自更新）。
+   顺带把自更新的**回滚安全网**接回来了（新版本换上后连续心跳失败就退回旧版），
+   「下载安装」那一半要等平台在心跳里下发版本信息，暂时留着未接。
+
+### 迁移编号与部署顺序
+
+版本号必须全局唯一（`schema_migrations.version` 是主键）。作业域的四个迁移最终落在
+`0024`–`0027`，因为 `0022_idcs` / `0023_rename_busi_to_team` 已经占号。
+
+> 加迁移前先 `ls migrations/ | tail`。同号有两种失败方式：已应用过则**被静默跳过**
+> （表不建，错误留在运行期），都没应用则**中途撞主键让进程起不来**。
+> `db.loadMigrations` 现在会在启动前直接报出重复的文件名。
+
+**这次上线有一件事自更新做不到**：agent 自更新只替换 `/usr/local/bin/ops-hub-agent`，
+**不会新增 systemd unit**。本版本多了 `ops-hub-runner.service`，所以每条机器仍需要
+**重跑一次 install.sh**（一条命令，幂等）。
+
+为了让这件事不出事故，agent 会**探测 runner 是否可达再上报能力**：探不到就上报
+`capabilities: []`，于是平台在提交作业时就拦住（提示「缺少 shell 执行能力，重跑
+install.sh」），而不是把任务派下去、执行时连不上 socket、满屏「执行失败」。
+
+已实测：
+
+```
+没有 runner → enroll/heartbeat 都上报 caps=[]
+有 runner   → caps=["module","shell","module:echo"]
+```
+
+**部署顺序：core → web → agent**。顺序反了的后果：
+
+| 先升什么 | 会怎样 |
+|---|---|
+| agent 先于 core | `/agent/enroll` 在旧 core 上 404 → agent 退出 → systemd 反复拉起（崩溃循环，不损数据） |
+| web 先于 core | 作业库调 `/jobs/templates` 拿到 404 → 页面空，不报错 |
+| 老 agent（未升级） | 仍能在资产里看到、仍心跳，但**不能跑作业**：提交时按能力拦下，提示「agent 需要升级」 |
+
+**agent 自更新**：心跳响应里带 `update`（`AGENT_AUTOUPDATE=true` + `AGENT_SHA256_AMD64/ARM64`），
+agent 自己比对 sha 决定换不换。三条不升级的情况：
+
+1. 已是最新（sha 相同）
+2. 这个版本之前被判坏过（`update.json` 的 `blocked`，防「更新→失败→回滚→再更新」死循环）
+3. **有作业正在跑** —— 升级要重启 agent，正在执行的任务会变成「结果未知」，那不是升级该做的事
+
+下载地址由 **agent 自己配置的 server** 拼（服务端只给 `file` 名）：内网机器装的时候用的是
+内网地址，拿服务端给的绝对 URL 会走到公网域名上下不来。下载失败后 10 分钟内不重试
+（十几 MB × 上百台 × 每 30 秒 = 自己把带宽打满）。
+
+老 agent 也能自更新：旧版的 `update.rs` 会读 `/agents/register` 响应里的 `update`
+（那条路径还在），换完二进制后新版本自动走 `/agent/enroll` 拿凭据。
+
+> **但总开关是全局的，没有 per-host 灰度。** 一开就是全平台在 0~50 秒内（`stagger_delay`）
+> 陆续升级。第一次上线建议：先 sha 留空、手动装一台确认新 agent 在这批机器上能跑通
+> （尤其 shell 执行和 StateDirectory 权限），再填 sha 开总开关。
+
+**回滚安全性**：四个迁移全是「只加不删」，旧代码的查询都指名取列（无 `SELECT *`），
+所以镜像回滚到上一版不会因为 schema 多列而坏。审批表新列默认 1，旧逻辑行为不变。
+
+**未验证**：迁移和全部 SQL 没有在真实 PG 上跑过（本地无 PG / Docker）。首次 `docker compose up`
+时要重点看这几处：`jsonb_exists` 的能力匹配、`make_interval(secs => $n::double precision)`、
+数据修改型 CTE 的 `RETURNING`、模板 seed 的 `ON CONFLICT (name)`。
+
+---
+
+## 13. 待定项（需要拍板）
 
 1. **执行身份降到什么程度**：`opshub` 专用用户的 uid 固定为多少（**不用 sudoers**，见 §8.2）
 2. **装机路径**：镜像预置 / 内网源 / 配置管理，哪条是主路径（决定 `install.sh` 之外还要做什么）

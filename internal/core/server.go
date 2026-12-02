@@ -8,6 +8,7 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -34,21 +35,24 @@ type Config struct {
 }
 
 type Server struct {
-	cfg       Config
-	approvals *approval.Store
-	tickets   *ticket.Store
-	vm        *vmClient
-	gl        *gitlabClient
+	cfg         Config
+	approvals   *approval.Store
+	tickets     *ticket.Store
+	vm          *vmClient
+	gl          *gitlabClient
 	effiProject string
-	dCache    deliveryCache
-	rCache    rulesCache
-	audit     *audit.Recorder
-	authz     *authz.Engine
-	groups    *authz.Store
-	faultTree *faulttree.Resolver
-	mux       *http.ServeMux
-	db        *pgxpool.Pool
-	cache     *identityCache
+	dCache      deliveryCache
+	rCache      rulesCache
+	audit       *audit.Recorder
+	authz       *authz.Engine
+	groups      *authz.Store
+	faultTree   *faulttree.Resolver
+	mux         *http.ServeMux
+	db          *pgxpool.Pool
+	cache       *identityCache
+	// agentNonces 防重放。进程内状态 —— 多副本时要换成共享存储，
+	// 否则请求落到另一个副本就查不到重复。
+	agentNonces *nonceCache
 }
 
 func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
@@ -59,25 +63,29 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	}
 	ft := faulttree.NewResolver(pool)
 	s := &Server{
-		cfg:       cfg,
-		approvals: approval.NewStore(pool),
-		tickets:   ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool)),
-		vm:        newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
-		gl:        newGitlabClient(os.Getenv("GITLAB_URL"), os.Getenv("GITLAB_TOKEN")),
+		cfg:         cfg,
+		approvals:   approval.NewStore(pool),
+		tickets:     ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool)),
+		vm:          newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
+		gl:          newGitlabClient(os.Getenv("GITLAB_URL"), os.Getenv("GITLAB_TOKEN")),
 		effiProject: envOr("EFFI_PROJECT_ID", "9"),
-		audit:     audit.New(pool),
-		authz:     engine,
-		groups:    as,
-		faultTree: ft,
-		mux:       http.NewServeMux(),
-		db:        pool,
-		cache:     newIdentityCache(30 * time.Second),
+		audit:       audit.New(pool),
+		authz:       engine,
+		groups:      as,
+		faultTree:   ft,
+		mux:         http.NewServeMux(),
+		db:          pool,
+		cache:       newIdentityCache(30 * time.Second),
+		agentNonces: newNonceCache(),
 	}
 	s.routes()
 	return s, nil
 }
 
 func (s *Server) Handler() http.Handler { return s.mux }
+
+// Start 启动后台任务（租约回收）。ctx 取消即停止。
+func (s *Server) Start(ctx context.Context) { s.startReaper(ctx) }
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +126,23 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("GET /api/v1/agents/install-command", s.handleAgentInstallCommand)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{hostname}", s.handleDeleteAgent)
+
+	// agent 下发通道：全部出站，用每机 HMAC 凭据（enroll 除外，它用加入令牌换凭据）
+	s.mux.HandleFunc("POST /api/v1/agent/enroll", s.handleAgentEnroll)
+	s.mux.HandleFunc("POST /api/v1/agent/heartbeat", s.handleAgentHeartbeat)
+	s.mux.HandleFunc("POST /api/v1/agent/poll", s.handleAgentPoll)
+	s.mux.HandleFunc("POST /api/v1/agent/tasks/{id}/log", s.handleAgentTaskLog)
+	s.mux.HandleFunc("POST /api/v1/agent/tasks/{id}/finish", s.handleAgentTaskFinish)
+
+	// 作业域
+	s.mux.HandleFunc("GET /api/v1/jobs", s.handleListJobs)
+	s.mux.HandleFunc("GET /api/v1/jobs/templates", s.handleListTemplates)
+	s.mux.HandleFunc("POST /api/v1/jobs/templates", s.handleCreateTemplate)
+	s.mux.HandleFunc("PATCH /api/v1/jobs/templates/{id}", s.handlePatchTemplate)
+	s.mux.HandleFunc("POST /api/v1/jobs", s.handleCreateJob)
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.handleGetJob)
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}/logs", s.handleJobLogs)
+	s.mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.handleCancelJob)
 	s.mux.HandleFunc("GET /api/v1/effi/apps", s.handleEffiApps)
 	s.mux.HandleFunc("GET /api/v1/effi/delivery", s.handleEffiDelivery)
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)
@@ -170,6 +195,14 @@ func (i *Identity) Can(cap string) bool {
 		}
 	}
 	return false
+}
+
+// DisplayName 优先显示姓名，没有则用邮箱 —— 执行记录里要能认出「谁发的」。
+func (i *Identity) DisplayName() string {
+	if n := strings.TrimSpace(i.Name); n != "" {
+		return n
+	}
+	return i.Email
 }
 
 // subject 是给 authz 用的主体标识
@@ -379,19 +412,35 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+a.Cap)
 			return
 		}
-
-		status := "approved"
-		if req.Decision == "reject" {
-			status = "rejected"
+		// 不能批自己发的单。双人审批下这条更是硬要求：
+		// 允许自批，就等于把「两个人」退化成「一个人点两次」。
+		if a.RequesterID != "" && a.RequesterID == id.ID {
+			writeErr(w, http.StatusForbidden, "不能审批自己发起的单子")
+			return
 		}
-		updated, err := s.approvals.Decide(r.Context(), approvalID, status, id.Email, req.Comment)
+
+		updated, err := s.approvals.Decide(r.Context(), approvalID, req.Decision, id.Email, id.ID, req.Comment)
 		if errors.Is(err, approval.ErrConflict) {
 			writeErr(w, http.StatusConflict, "这张单已被处理")
+			return
+		}
+		if errors.Is(err, approval.ErrAlreadyDecided) {
+			writeErr(w, http.StatusConflict, "你已经批过这张单了（双人审批需要另一个人的票）")
 			return
 		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "处理失败")
 			return
+		}
+
+		// 票数够了 → 把单据背后的对象真正放出去。
+		// 这一步放在审批域之外，是为了让 approval 包不依赖作业域（否则以后拆进程要返工）。
+		if updated.Status == "approved" && updated.Ref != "" && updated.Domain == jobDomain {
+			if err := s.enqueueRun(r.Context(), updated.Ref); err != nil {
+				// 已批准但没发出去：状态会停在 pending/待下发，作业页能看到并重试。
+				// 不能在这里回滚审批 —— 审批人的决定不能被系统撤销。
+				log.Printf("审批通过但入队失败 approval=%s run=%s: %v", approvalID, updated.Ref, err)
+			}
 		}
 
 		// 审计写失败不影响主流程，但要留痕到日志 —— 别让"批了但没记录"变成静默事件

@@ -72,7 +72,30 @@ func loadMigrations() ([]migration, error) {
 		out = append(out, migration{version: v, name: e.Name(), sql: string(b)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
+	if err := checkDuplicateVersions(out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// checkDuplicateVersions 拦住版本号重复。
+//
+// 为什么必须有这道检查：schema_migrations.version 是主键，两个文件同号时
+// 有两种失败方式，都很糟 ——
+//   - 若该版本已应用过：后一个被静默跳过，表根本不会建（最难查的错）
+//   - 若都没应用：第二个 INSERT 撞主键，迁移中途失败，进程起不来
+//
+// 两种情况都不该等到启动之后才发现。这里在加载阶段直接报出是哪两个文件。
+func checkDuplicateVersions(list []migration) error {
+	seen := make(map[int]string, len(list))
+	for _, m := range list {
+		if prev, ok := seen[m.version]; ok {
+			return fmt.Errorf("迁移版本号重复: %04d 同时出现在 %s 和 %s —— 改号时别忘了同步改文件名前缀",
+				m.version, prev, m.name)
+		}
+		seen[m.version] = m.name
+	}
+	return nil
 }
 
 // Migrate 逐个应用未执行的迁移。失败即返回，不吞错误。

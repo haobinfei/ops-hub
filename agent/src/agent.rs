@@ -1,0 +1,474 @@
+//! agent：负责「说话」的那一半。有网、只读、不执行。
+//!
+//! 三个线程各管一件事，**心跳必须独立**：
+//! 长作业跑 10 分钟期间心跳不能停，否则 3 分钟判离线 → 任务被重派 →
+//! 同一台机器可能跑两遍。这是这类系统最常见的事故。
+//!
+//!   heartbeat  每 interval 秒：主机信息 + 「我在跑什么」（reaper 的判断依据）
+//!   poll       长轮询取任务，交给 runner
+//!   exec       每个任务一个线程，读 runner 的输出并批量回传
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::config::Config;
+use crate::hostinfo;
+use crate::http::{self, Client};
+use crate::modules;
+use crate::state::{State, Store};
+use crate::update;
+
+#[derive(Deserialize, Clone)]
+struct Task {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    spec: Value,
+    #[serde(default)]
+    params: Value,
+    #[serde(default = "default_timeout")]
+    timeout_sec: u64,
+}
+
+fn default_timeout() -> u64 {
+    300
+}
+
+pub fn run(cfg: Config) {
+    let store = match Store::new(&cfg.state_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+
+    let mut st = store.load();
+    if st.agent_id.is_empty() || st.secret.is_empty() {
+        if let Err(e) = enroll(&cfg, &store, &mut st) {
+            eprintln!("登记失败: {e}");
+            if cfg.once {
+                std::process::exit(1);
+            }
+        }
+    }
+    if st.agent_id.is_empty() {
+        // 没有凭据就什么也做不了，退回一分钟重试（网络恢复后自己会好）
+        eprintln!("尚未登记成功，60 秒后重试");
+        thread::sleep(Duration::from_secs(60));
+        std::process::exit(1);
+    }
+
+    let client = match Client::new(&cfg.server, &st.agent_id, &st.secret) {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            eprintln!("凭据不可用: {e}");
+            std::process::exit(2);
+        }
+    };
+    let store = Arc::new(store);
+    let running: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
+    let cancels: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
+
+    eprintln!(
+        "ops-hub-agent {} 启动：server={} interval={}s host={} caps={:?}",
+        crate::VERSION,
+        cfg.server,
+        cfg.interval,
+        hostinfo::hostname(),
+        capabilities(&cfg)
+    );
+
+    // 心跳线程
+    {
+        let client = client.clone();
+        let running = running.clone();
+        let cancels = cancels.clone();
+        let interval = cfg.interval;
+        let cfg2 = cfg.clone();
+        thread::spawn(move || {
+            // 自更新的安全网：新版本换上后如果一直上报不成功，就退回旧版。
+            // 「检查有没有新版本可装」要服务端在心跳里下发更新信息，目前还没有，
+            // 所以这里只守「换上去了但起不来」这一半 —— 那一半才是会让机器失联的。
+            let mut up = update::State::load();
+            let self_sha = update::sha256_of(&update::self_path()).unwrap_or_default();
+            up.drop_stale_pending(&self_sha);
+            if let Some(bad) = up.stale_pending() {
+                update::rollback(&mut up, &bad, "换上后 5 分钟内未上报成功");
+            }
+
+            let mut fails: u32 = 0;
+            let mut last_update_fail: Option<(String, Instant)> = None;
+            loop {
+                match heartbeat(&client, &cfg2, &running, &cancels) {
+                    Ok(upd) => {
+                        fails = 0;
+                        up.confirm();
+                        if let Some(u) = upd {
+                            maybe_self_update(&cfg2, &u, &mut up, &self_sha, &running, &mut last_update_fail);
+                        }
+                    }
+                    Err(e) => {
+                        fails += 1;
+                        eprintln!("心跳失败（连续 {fails} 次）: {e}");
+                        if fails >= update::ROLLBACK_AFTER_FAILS && up.has_pending() {
+                            update::rollback(&mut up, &self_sha, &format!("连续 {fails} 次心跳失败"));
+                        }
+                    }
+                }
+                if cfg2.once {
+                    return;
+                }
+                thread::sleep(Duration::from_secs(interval));
+            }
+        });
+    }
+
+    // 主线程做长轮询
+    loop {
+        let started = Instant::now();
+        match poll(&client) {
+            Ok(tasks) => {
+                // 服务端本该把请求按住 25 秒。如果它秒回空（代理提前返回、
+                // 参数被忽略、或者服务端有 bug），不要变成忙等 —— 一台机器
+                // 就能把平台打满。这里给一个下限。
+                if tasks.is_empty() && started.elapsed() < Duration::from_secs(1) {
+                    thread::sleep(Duration::from_secs(1));
+                }
+                for t in tasks {
+                    // 幂等 L3：已经完成过的任务不重复执行，直接把结果重放回去
+                    if let Some(done) = store.load().done(&t.id).cloned() {
+                        eprintln!("任务 {} 已执行过（退出码 {}），重放结果", t.id, done.exit_code);
+                        let _ = finish(&client, &t.id, done.exit_code, "重放：本地已有执行记录");
+                        continue;
+                    }
+                    running.lock().unwrap().insert(t.id.clone());
+                    eprintln!("开始执行任务 {} 《{}》", t.id, t.title);
+                    let client = client.clone();
+                    let store = store.clone();
+                    let running = running.clone();
+                    let cancels = cancels.clone();
+                    let sock = cfg.sock.clone();
+                    let state_ = store.clone();
+                    thread::spawn(move || {
+                        let (code, err) = exec(&client, &sock, &t, &cancels);
+                        let mut s: State = state_.load();
+                        s.remember(&t.id, code, now_unix());
+                        // 先落盘再上报：顺序反了会让「平台以为失败、本地其实跑了」变成重复执行
+                        if let Err(e) = state_.save(&s) {
+                            eprintln!("保存执行记录失败: {e}");
+                        }
+                        if let Err(e) = finish(&client, &t.id, code, &err) {
+                            eprintln!("上报结果失败（下次重派会靠幂等记录兜住）: {e}");
+                        }
+                        running.lock().unwrap().remove(&t.id);
+                    });
+                }
+                if cfg.once {
+                    return;
+                }
+            }
+            Err(e) => {
+                eprintln!("取任务失败: {e}");
+                if cfg.once {
+                    return;
+                }
+                thread::sleep(Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+// capabilities 只在 runner 可达时才宣称。
+//
+// 为什么：自更新只换二进制，**不会装新的 systemd unit**。如果一条机器只升了 agent
+// 没装 runner，它照样能心跳、能领任务，但执行时连不上 socket —— 平台会看到一堆
+// 「执行失败」而不是「这台机器还没装执行组件」。上报真实能力，让平台在提交时就拦住。
+fn capabilities(cfg: &Config) -> Vec<String> {
+    match std::os::unix::net::UnixStream::connect(&cfg.sock) {
+        Ok(_) => modules::capabilities(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn short(sha: &str) -> &str {
+    let n = sha.len().min(7);
+    &sha[..n]
+}
+
+// maybe_self_update 换掉自己的二进制并退出，让 systemd 用新版本拉起。
+//
+// 三条不做升级的情况，每条都有具体原因：
+//   1. sha 和当前一致 —— 已经是最新
+//   2. 这个版本之前被判定坏过（blocked）—— 否则「更新→失败→回滚→再更新」死循环
+//   3. **有作业正在跑** —— 升级会重启 agent，正在执行的任务在平台侧会变成
+//      「结果未知」，那不是升级该做的事。等它跑完。
+fn maybe_self_update(
+    cfg: &Config,
+    upd: &Value,
+    st: &mut update::State,
+    self_sha: &str,
+    running: &Arc<Mutex<BTreeSet<String>>>,
+    last_fail: &mut Option<(String, Instant)>,
+) {
+    if !upd["enabled"].as_bool().unwrap_or(false) {
+        return;
+    }
+    let want = upd["sha256"].as_str().unwrap_or("").trim();
+    if want.is_empty() || want == self_sha || st.is_blocked(want) {
+        return;
+    }
+    if !running.lock().unwrap().is_empty() {
+        return;
+    }
+    // 同一个版本下载失败后 10 分钟内不重试：一个十几 MB 的二进制每 30 秒重下一次，
+    // 上百台机器同时下就是自己把带宽打满。等一个版本号变了自然重来。
+    if let Some((sha, t)) = last_fail.as_ref() {
+        if sha == want && t.elapsed() < Duration::from_secs(600) {
+            return;
+        }
+    }
+
+    // 优先用「agent 自己配置的 server 地址」拼下载地址：
+    // 内网机器装的时候用的是内网地址，拿服务端给的绝对 url 会走到公网域名上下不来。
+    let url = match upd["file"].as_str() {
+        Some(f) => format!("{}/agent/{}", cfg.server.trim_end_matches('/'), f),
+        None => upd["url"].as_str().unwrap_or("").to_string(),
+    };
+    if url.is_empty() {
+        return;
+    }
+
+    eprintln!(
+        "发现新版本 {}（当前 {}），准备更新：{}",
+        short(want),
+        short(self_sha),
+        url
+    );
+    // 错开各机器的更新时刻，避免同一秒全平台重启
+    thread::sleep(Duration::from_secs(update::stagger_delay()));
+    match update::apply(&url, want) {
+        Ok(()) => {
+            st.mark_pending(want);
+            eprintln!("更新完成，退出让 systemd 拉起新版本");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            *last_fail = Some((want.to_string(), Instant::now()));
+            eprintln!("更新失败，保持当前版本（10 分钟内不再重试）: {e}");
+        }
+    }
+}
+
+fn enroll(cfg: &Config, store: &Store, st: &mut State) -> Result<(), String> {
+    if cfg.token.is_empty() {
+        return Err("本地没有凭据，且没有提供 --token，无法登记".into());
+    }
+    let mut info = hostinfo::collect(&cfg.server);
+    info.capabilities = capabilities(cfg);
+    let body = serde_json::to_string(&info).map_err(|e| e.to_string())?;
+    let raw = http::enroll(&cfg.server, &cfg.token, &body, Duration::from_secs(20))?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("响应不是 JSON: {e}"))?;
+
+    st.agent_id = v["agent_id"].as_str().unwrap_or_default().to_string();
+    st.secret = v["secret"].as_str().unwrap_or_default().to_string();
+    if st.agent_id.is_empty() || st.secret.is_empty() {
+        return Err("服务端没有返回 agent_id / secret".into());
+    }
+    store.save(st)?;
+    eprintln!("登记成功：agent_id={}", st.agent_id);
+    Ok(())
+}
+
+fn heartbeat(
+    client: &Client,
+    cfg: &Config,
+    running: &Arc<Mutex<BTreeSet<String>>>,
+    cancels: &Arc<Mutex<BTreeSet<String>>>,
+) -> Result<Option<Value>, String> {
+    let ids: Vec<String> = running.lock().unwrap().iter().cloned().collect();
+    let body = json!({
+        "mem_used_bytes": hostinfo::mem_used(),
+        "agent_version": crate::VERSION,
+        "capabilities": capabilities(cfg),
+        "max_parallel": 1,
+        "running_tasks": ids,
+    })
+    .to_string();
+
+    let raw = client.post(
+        "/api/v1/agent/heartbeat",
+        "",
+        &body,
+        Duration::from_secs(15),
+    )?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("响应不是 JSON: {e}"))?;
+    if let Some(list) = v["cancel"].as_array() {
+        let mut c = cancels.lock().unwrap();
+        for id in list {
+            if let Some(s) = id.as_str() {
+                c.insert(s.to_string());
+            }
+        }
+    }
+    // 自更新信息顺路带回来，不用另开一条通道
+    Ok(if v["update"].is_object() {
+        Some(v["update"].clone())
+    } else {
+        None
+    })
+}
+
+fn poll(client: &Client) -> Result<Vec<Task>, String> {
+    let raw = client.post(
+        "/api/v1/agent/poll",
+        "wait=25",
+        "{}",
+        Duration::from_secs(40),
+    )?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("响应不是 JSON: {e}"))?;
+    let tasks = v["tasks"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|t| serde_json::from_value::<Task>(t).ok())
+        .collect();
+    Ok(tasks)
+}
+
+/// 执行一个任务：把请求交给 runner，读回日志并批量上报。返回退出码。
+fn exec(
+    client: &Client,
+    sock: &std::path::Path,
+    t: &Task,
+    cancels: &Arc<Mutex<BTreeSet<String>>>,
+) -> (i32, String) {
+    let params: std::collections::BTreeMap<String, String> = t
+        .params
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| {
+                    let s = match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    (k.clone(), s)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut stream = match UnixStream::connect(sock) {
+        Ok(s) => s,
+        Err(e) => return (3, format!("连不上 runner（{}）: {e}", sock.display())),
+    };
+    // 原样转发 spec：dry_run 已经在里面（服务端写进快照），agent 不自己判断
+    let req = json!({
+        "task_id": t.id,
+        "spec": t.spec,
+        "params": params,
+        "timeout_sec": t.timeout_sec,
+    });
+    if writeln!(stream, "{req}").is_err() {
+        return (3, "写 runner 失败".to_string());
+    }
+
+    let mut reader = BufReader::new(stream);
+    let mut batch: Vec<Value> = Vec::new();
+    let mut seq = 0u64;
+    let mut last_flush = Instant::now();
+    let mut code = -1i32;
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("读 runner 断开: {e}");
+                break;
+            }
+        }
+        let v: Value = match serde_json::from_str(line.trim()) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        match v["type"].as_str().unwrap_or_default() {
+            "log" => {
+                seq += 1;
+                batch.push(json!({
+                    "seq": seq,
+                    "stream": v["stream"].as_str().unwrap_or("out"),
+                    "line": v["line"].as_str().unwrap_or(""),
+                }));
+            }
+            "exit" => {
+                code = v["code"].as_i64().unwrap_or(1) as i32;
+                break;
+            }
+            _ => {}
+        }
+
+        // 中止：agent 在这里主动断开，runner 的写会失败并停止后续输出
+        if cancels.lock().unwrap().remove(&t.id) {
+            flush_logs(client, &t.id, &mut batch);
+            return (130, "已中止（平台请求取消）".to_string());
+        }
+
+        if batch.len() >= 20 || last_flush.elapsed() > Duration::from_millis(200) {
+            flush_logs(client, &t.id, &mut batch);
+            last_flush = Instant::now();
+        }
+    }
+
+    flush_logs(client, &t.id, &mut batch);
+    let err = if code == 0 {
+        String::new()
+    } else {
+        format!("作业返回退出码 {code}")
+    };
+    (code, err)
+}
+
+fn flush_logs(client: &Client, task_id: &str, batch: &mut Vec<Value>) {
+    if batch.is_empty() {
+        return;
+    }
+    let body = json!({ "lines": batch }).to_string();
+    let path = format!("/api/v1/agent/tasks/{task_id}/log");
+    if let Err(e) = client.post(&path, "", &body, Duration::from_secs(15)) {
+        // 日志丢了不影响作业结果，别让它拖垮执行
+        eprintln!("上报日志失败（{} 行已丢弃）: {e}", batch.len());
+    }
+    batch.clear();
+}
+
+fn finish(client: &Client, task_id: &str, exit_code: i32, err: &str) -> Result<(), String> {
+    let body = json!({
+        "exit_code": exit_code,
+        "error": err,
+        "finished_at": now_unix(),
+    })
+    .to_string();
+    let path = format!("/api/v1/agent/tasks/{task_id}/finish");
+    client.post(&path, "", &body, Duration::from_secs(20))?;
+    Ok(())
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}

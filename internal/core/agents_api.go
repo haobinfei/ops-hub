@@ -104,34 +104,45 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "保存失败")
 		return
 	}
-	// 自更新：把「当前发布的二进制」的 sha256 下发，agent 自己比对决定要不要换。
-	//
-	// **必须按架构分**：amd64 和 arm64 是两个不同的二进制，sha256 完全不同。
-	// agent 上报的 arch 是 Rust 的 consts::ARCH（x86_64 / aarch64），
-	// 而产物文件名用的是 Go 风格（amd64 / arm64），这里做一次映射。
-	upd := map[string]any{"enabled": false}
-	if updateEnabled() {
-		arch, sha := "", ""
-		switch strings.ToLower(req.Arch) {
-		case "x86_64", "amd64":
-			arch, sha = "amd64", strings.TrimSpace(os.Getenv("AGENT_SHA256_AMD64"))
-		case "aarch64", "arm64":
-			arch, sha = "arm64", strings.TrimSpace(os.Getenv("AGENT_SHA256_ARM64"))
-		}
-		if arch != "" && sha != "" {
-			scheme := "https"
-			if h := r.Host; strings.HasPrefix(h, "localhost") || strings.HasPrefix(h, "127.0.0.1") {
-				scheme = "http"
-			}
-			upd = map[string]any{
-				"enabled": true,
-				"sha256":  sha,
-				"url":     fmt.Sprintf("%s://%s/agent/ops-hub-agent-linux-%s", scheme, r.Host, arch),
-			}
-		}
+	upd := agentUpdateInfo(r, req.Arch)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hostname": host, "update": upd})
+}
+
+// agentUpdateInfo 组装自更新下发。没开总开关或没配 sha 时返回 {enabled:false}。
+//
+// **必须按架构分**：amd64 和 arm64 是两个不同的二进制，sha256 完全不同。
+// agent 上报的 arch 是 Rust 的 consts::ARCH（x86_64 / aarch64），产物文件名用的是
+// Go 风格（amd64 / arm64），这里做一次映射。
+//
+// 同时给 `file`：让 agent 用**它自己配置的 server 地址**去拼下载 URL。
+// 只给绝对 url 的话，内网机器（安装时用的是内网地址）会被 r.Host 带到公网域名，
+// 下载直接失败 —— 而这类失败在日志里只表现为「更新失败，保持当前版本」，很难归因。
+func agentUpdateInfo(r *http.Request, rustArch string) map[string]any {
+	if !updateEnabled() {
+		return map[string]any{"enabled": false}
+	}
+	arch, sha := "", ""
+	switch strings.ToLower(strings.TrimSpace(rustArch)) {
+	case "x86_64", "amd64":
+		arch, sha = "amd64", strings.TrimSpace(os.Getenv("AGENT_SHA256_AMD64"))
+	case "aarch64", "arm64":
+		arch, sha = "arm64", strings.TrimSpace(os.Getenv("AGENT_SHA256_ARM64"))
+	}
+	if arch == "" || sha == "" {
+		return map[string]any{"enabled": false}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hostname": host, "update": upd})
+	scheme := "https"
+	if h := r.Host; strings.HasPrefix(h, "localhost") || strings.HasPrefix(h, "127.0.0.1") {
+		scheme = "http"
+	}
+	file := "ops-hub-agent-linux-" + arch
+	return map[string]any{
+		"enabled": true,
+		"sha256":  sha,
+		"file":    file,
+		"url":     fmt.Sprintf("%s://%s/agent/%s", scheme, r.Host, file),
+	}
 }
 
 // listAgents 读所有上报过的机器。

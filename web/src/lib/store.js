@@ -82,7 +82,11 @@ export async function loadApprovals() {
   const data = await api.listApprovals();
   store.approvals = (data.approvals || []).map((a) => {
     const d = domainOf(a.cap);
-    return { ...a, domain: d.key, d: d.label };
+    // ref 是审批单关联的对象 id（作业就是 run id）。服务端不存前端路由，
+    // 所以链接在这里按域拼 —— 加新域时只改这一处。
+    let go = '';
+    if (d.key === 'job' && a.ref) go = '/job/runs/' + a.ref;
+    return { ...a, domain: d.key, d: d.label, go };
   });
 }
 
