@@ -335,7 +335,9 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		tag, err := s.db.Exec(r.Context(), `
 			UPDATE core_agents
 			SET last_seen = now(),
-			    mem_used_bytes = CASE WHEN $2 > 0 THEN $2 ELSE mem_used_bytes END,
+			    -- 必须显式 ::bigint：比较式里的 0 是 int4，PG 会据此把 $2 也推断成 int4，
+			    -- 内存超过 2GB 的机器编码就会失败（greater than maximum value for int4）。
+			    mem_used_bytes = CASE WHEN $2::bigint > 0 THEN $2::bigint ELSE mem_used_bytes END,
 			    agent_version = CASE WHEN $3 <> '' THEN $3 ELSE agent_version END,
 			    capabilities = CASE WHEN $4::jsonb <> '[]'::jsonb THEN $4::jsonb ELSE capabilities END,
 			    max_parallel = $5,
