@@ -490,16 +490,30 @@ fn flush_logs(client: &Client, task_id: &str, batch: &mut Vec<Value>) {
     batch.clear();
 }
 
+// finish 上报结果。
+//
+// 不带时间戳：完成时间由服务端盖 now()。被管机器的时钟经常是错的，让它决定
+// 「什么时候完成的」没有意义 —— 而且这里曾经因为发数字、服务端按字符串解析，
+// 导致每个 finish 都 400，任务永远卡在 leased。
+//
+// 失败重试 3 次：这一次上报失败，任务就要等 reaper 打回队列再重放（两分钟起步），
+// 而期间用户看到的是「一直运行中」。多试两次的代价远小于此。
 fn finish(client: &Client, task_id: &str, exit_code: i32, err: &str) -> Result<(), String> {
-    let body = json!({
-        "exit_code": exit_code,
-        "error": err,
-        "finished_at": now_unix(),
-    })
-    .to_string();
+    let body = json!({ "exit_code": exit_code, "error": err }).to_string();
     let path = format!("/api/v1/agent/tasks/{task_id}/finish");
-    client.post(&path, "", &body, Duration::from_secs(20))?;
-    Ok(())
+    let mut last = String::new();
+    for i in 0..3 {
+        match client.post(&path, "", &body, Duration::from_secs(20)) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                last = e;
+                if i < 2 {
+                    thread::sleep(Duration::from_millis(800));
+                }
+            }
+        }
+    }
+    Err(last)
 }
 
 fn now_unix() -> u64 {

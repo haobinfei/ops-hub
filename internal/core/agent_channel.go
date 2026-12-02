@@ -591,11 +591,18 @@ func (s *Server) handleAgentTaskLog(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
+// agentFinishReq 只保留真正要用的字段。
+//
+// 踩过的坑：这里原来有 StartedAt/FinishedAt 两个 string 字段，而 agent 发的是
+// unix 秒（数字），json.Unmarshal 会整体失败 → 每个 finish 都返回 400
+// 「请求格式错误」→ 任务永远停在 leased，run 永远「运行中」。
+//
+// 时间戳本来就不该由被管机器的时钟决定（机器时钟经常是错的），
+// 服务端自己盖 now() 即可。**不认识的字段 json 会直接忽略**，所以老 agent
+// 继续多发两个字段也没关系。
 type agentFinishReq struct {
-	ExitCode   int    `json:"exit_code"`
-	Error      string `json:"error"`
-	StartedAt  string `json:"started_at"`
-	FinishedAt string `json:"finished_at"`
+	ExitCode int    `json:"exit_code"`
+	Error    string `json:"error"`
 }
 
 // handleAgentTaskFinish POST /api/v1/agent/tasks/{id}/finish
