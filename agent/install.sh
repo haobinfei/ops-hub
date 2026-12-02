@@ -22,6 +22,7 @@ BIN=/usr/local/bin/ops-hub-agent
 ENV_FILE=/etc/ops-hub-agent.env
 UNIT_AGENT=/etc/systemd/system/ops-hub-agent.service
 UNIT_RUNNER=/etc/systemd/system/ops-hub-runner.service
+STATE_DIR=/var/lib/ops-hub-agent
 LABELS_FILE=/etc/ops-hub-agent.labels
 
 while [ $# -gt 0 ]; do
@@ -127,6 +128,16 @@ if [ -n "$IDC" ]; then
   printf 'idc=%s\n' "$IDC" >> "$tmpf"
   mv "$tmpf" "$LABELS_FILE"
   echo "==> 机房标记：$IDC（写入 $LABELS_FILE）"
+fi
+
+# 重装时清掉本地凭据。
+#
+# enroll 会 rotate secret（同一个 hostname 换发新密钥），所以留着旧 state.json
+# 只会让 agent 先拿旧凭据撞一轮 401 再自愈。重装本来就是「重新开始」，直接清掉。
+# 只删 state.json（凭据 + 已完成任务记录），保留 update.json（自更新的 blocked 名单）。
+if [ -f "$STATE_DIR/state.json" ]; then
+  rm -f "$STATE_DIR/state.json"
+  echo "==> 已清除旧的 agent 凭据（$STATE_DIR/state.json）"
 fi
 
 echo "==> 安装 systemd 服务（两个 unit：agent 与 runner）"
