@@ -669,6 +669,41 @@ func (s *Server) startReaper(ctx context.Context) {
 }
 
 func (s *Server) reapOnce(ctx context.Context) {
+	// 0) run 状态兜底：所有任务都已经终态，但 run 还挂在 running。
+	//
+	// run 的终态原来是「finish 回调触发重算」的单一依赖：回调丢了、或者回调
+	// 因为任务已被重派而命中 0 行，run 就永远停在「运行中」。用户看到的是
+	// 「作业明明跑完了，记录还在转圈」。
+	//
+	// 这里不改任何任务状态，只是把「已经该结束但没人告诉它」的 run 重算一遍，
+	// 与 finish 回调是幂等的两条路，谁先到都行。
+	rows0, err := s.db.Query(ctx, `
+		SELECT r.id::text
+		FROM core_job_runs r
+		WHERE r.state = 'running'
+		  AND EXISTS (SELECT 1 FROM core_job_tasks t WHERE t.run_id = r.id)
+		  AND NOT EXISTS (
+			SELECT 1 FROM core_job_tasks t
+			WHERE t.run_id = r.id AND t.state IN ('queued','leased','running'))
+		LIMIT 200`)
+	if err != nil {
+		log.Printf("reaper 扫描待收敛 run 失败: %v", err)
+	} else {
+		var ids []string
+		for rows0.Next() {
+			var id string
+			if err := rows0.Scan(&id); err == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows0.Close()
+		for _, id := range ids {
+			if err := s.recomputeRun(ctx, id); err != nil {
+				log.Printf("reaper 收敛 run=%s 失败: %v", id, err)
+			}
+		}
+	}
+
 	// 1) 心跳还在，且 agent 自己说在跑 → 只续租。它在跑，只是某次回包丢了。
 	if _, err := s.db.Exec(ctx, `
 		WITH renewed AS (
