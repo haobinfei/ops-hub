@@ -35,10 +35,15 @@ import (
 )
 
 const (
-	// agentLeaseSec 租约时长。必须 > 3 × 心跳间隔，否则网络抖动就会触发重派。
-	agentLeaseSec = 90
-	// agentStaleSec 多久没心跳算「不可信」。
-	agentStaleSec = 90
+	// agentLeaseSec 租约时长，agentStaleSec 多久没心跳算「不可信」。
+	//
+	// 这两个值必须显著大于心跳间隔：**丢一次心跳不能判失联**。
+	// 原来定 90s，而 install.sh 写的 OPS_HUB_INTERVAL=60 —— 丢一个心跳就是 120s，
+	// 直接越过门槛，正在跑的作业会被当成失联重派（幂等作业重复执行一次，
+	// 非幂等作业变成 unknown 要人工确认）。取 120s：60s 间隔下能容忍丢一次，
+	// 30s 间隔下有 4 倍余量。
+	agentLeaseSec = 120
+	agentStaleSec = 120
 	// agentPollMaxWait 单次长轮询最长挂多久。nginx / istio 的空闲超时都在 30s 以上，
 	// 25s 留出余量；再长会被中间层掐断，agent 看到的是「莫名 504」。
 	agentPollMaxWait = 25 * time.Second

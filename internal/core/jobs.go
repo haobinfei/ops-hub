@@ -562,9 +562,12 @@ func (s *Server) enqueueRun(ctx context.Context, runID string) error {
 
 // checkTargetsOnline 返回不在线（或没装 agent）的主机名。
 func (s *Server) checkTargetsOnline(ctx context.Context, hosts []string) ([]string, error) {
+	// 用 agentOfflineAfter（3 分钟）而不是 reaper 的 120 秒：
+	// 这里是在回答「用户看到的在线状态」，必须和资产页同一个口径，
+	// 否则会出现「页面显示在线，提交作业却说没有可用 agent」。
 	rows, err := s.db.Query(ctx, `
 		SELECT hostname, last_seen > now() - make_interval(secs => $1::double precision)
-		FROM core_agents WHERE hostname = ANY($2::text[])`, agentStaleSec, hosts)
+		FROM core_agents WHERE hostname = ANY($2::text[])`, int(agentOfflineAfter.Seconds()), hosts)
 	if err != nil {
 		return nil, err
 	}
