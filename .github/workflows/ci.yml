@@ -260,7 +260,41 @@ jobs:
 
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "$f"
-          git commit -m "chore(deploy): 镜像 tag → ${tag} [skip ci]"
-          git push
-          echo "已回写 ${tag}"
+
+          # 连续 push 多个提时会有多个 run 并发回写同一个文件，直接 push 必撞
+          # non-fast-forward。撞了不是「少一次回写」那么简单：镜像已经推到 ACR，
+          # 但 values.yaml 没指过去，ArgoCD 就不会部署 —— 表现为「CI 绿了但线上没变」
+          # （真正的失败在 chart job，容易被忽略）。
+          # 做法：每次推之前先 rebase 到最新 main，最多重试 3 次。
+          for i in 1 2 3; do
+            # 每轮先还原工作区：带着未提交的改动没法 rebase
+            git checkout -- "$f"
+            git fetch -q origin main
+            git rebase -q origin/main || git rebase --abort || true
+
+            # rebase 后本地的修改还在工作区，重新生成一次内容再提交，避免和别人的回写冲突
+            sed -i "s|ops-hub-alertd:.*|ops-hub-alertd:${tag}|" "$f"
+            sed -i "s|ops-hub-auth:.*|ops-hub-auth:${tag}|" "$f"
+            sed -i "s|ops-hub-core:.*|ops-hub-core:${tag}|" "$f"
+            sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
+            if [ "$agent_changed" = "true" ] && [ -n "${a:-}" ]; then
+              sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
+              sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
+            fi
+
+            if git diff --quiet -- "$f"; then
+              echo "values.yaml 已指向 ${tag}，无需提交"
+              exit 0
+            fi
+            git add "$f"
+            git commit -q -m "chore(deploy): 镜像 tag → ${tag} [skip ci]"
+            if git push -q origin main; then
+              echo "已回写 ${tag}（第 ${i} 次尝试）"
+              exit 0
+            fi
+            echo "第 ${i} 次推送被拒，rebase 后重试"
+            git reset -q --hard HEAD~1
+            sleep 5
+          done
+          echo "::error::回写 values.yaml 连续失败，镜像已推送但未部署"
+          exit 1
