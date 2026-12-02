@@ -21,6 +21,20 @@ const idcs = ref([]);        // 机房字典
 // 安装时指定的机房：下拉选已有，或选「其它」手填。
 // 原来用 <input list=...>（datalist），浏览器把它渲染成贴着输入框的小浮层，
 // 看起来像弹窗而不是一个正常的全宽下拉；换成 select 才符合这里的操作预期。
+// 机房选择在「安装 agent」和「编辑服务器」两处都要用，逻辑抽成一对纯函数，
+// 避免两处各写一遍、慢慢长得不一样（这正是上一版的毛病）。
+// splitIdc：已有机房 → 选中它；不在字典里 → 切到「其它」并预填；
+// joinIdc：把选择结果还原成要提交的字符串。
+function splitIdc(v) {
+  const s = (v || '').trim();
+  if (!s) return { sel: '', custom: '' };
+  const known = idcs.value.some((i) => i.name === s);
+  return known ? { sel: s, custom: '' } : { sel: '__manual__', custom: s };
+}
+function joinIdc(sel, custom) {
+  return sel === '__manual__' ? (custom || '').trim() : sel;
+}
+
 const idcPick = ref('');     // '' 不指定 | 机房名 | __manual__
 const idcCustom = ref('');
 const installIdc = computed(() =>
@@ -64,9 +78,11 @@ watch(() => page.value.k, load);
 const serverForm = ref(null); // null=关闭；否则 {hostname, ip, role, team, owner, idc, note}
 
 function openServer(n) {
+  const p = splitIdc(n.idc);
   serverForm.value = {
     hostname: n.name, ip: n.ip || '', role: n.role || '',
-    team: n.team || '', owner: n.owner || '', idc: n.idc || '', note: n.note || '',
+    team: n.team || '', owner: n.owner || '', note: n.note || '',
+    idcSel: p.sel, idcCustom: p.custom,
   };
 }
 
@@ -75,7 +91,8 @@ async function saveServer() {
   if (!f || !f.hostname) return;
   try {
     await api.upsertServer(f.hostname, {
-      ip: f.ip, role: f.role, team: f.team, owner: f.owner, idc: f.idc, note: f.note,
+      ip: f.ip, role: f.role, team: f.team, owner: f.owner, note: f.note,
+      idc: joinIdc(f.idcSel, f.idcCustom),
     });
     serverForm.value = null;
     await load();
@@ -148,8 +165,9 @@ async function showInstall() {
     const d = await api.agentInstallCommand();
     installCmd.value = d;
     pickedServer.value = d.external || '';
-    idcPick.value = '';
-    idcCustom.value = '';
+    const p = splitIdc('');
+    idcPick.value = p.sel;
+    idcCustom.value = p.custom;
   } catch (e) {
     toast(e.message || '获取安装命令失败', 'bad');
   }
@@ -336,10 +354,6 @@ onMounted(load);
     </template>
     <TodoPanel v-else :page="page" />
 
-    <datalist id="idc-options">
-      <option v-for="i in idcs" :key="i.name" :value="i.name">{{ i.location }}</option>
-    </datalist>
-
     <!-- 机房管理弹窗 -->
     <div v-if="idcPanel" class="modal-bg" @click.self="idcPanel = false">
       <div class="modal" style="max-width:720px">
@@ -484,7 +498,19 @@ onMounted(load);
           </div>
           <div class="fld">
             <label>机房 / 位置</label>
-            <input v-model="serverForm.idc" list="idc-options" placeholder="选择已有，或输入新机房" />
+            <select v-model="serverForm.idcSel">
+              <option value="">不指定</option>
+              <option v-for="i in idcs" :key="i.name" :value="i.name">
+                {{ i.name }}<template v-if="i.location">（{{ i.location }}）</template>
+              </option>
+              <option value="__manual__">其它（手动输入）</option>
+            </select>
+            <input
+              v-if="serverForm.idcSel === '__manual__'"
+              v-model="serverForm.idcCustom"
+              placeholder="新机房名，例如 bj-a"
+              style="margin-top: 6px"
+            />
           </div>
           <div class="fld"><label>备注</label><input v-model="serverForm.note" placeholder="用途说明" /></div>
         </div>
