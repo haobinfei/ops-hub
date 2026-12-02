@@ -802,8 +802,11 @@ func (s *Server) reapOnce(ctx context.Context) {
 			FROM core_job_runs r
 			WHERE r.id = t.run_id
 			  AND t.state IN ('leased','running')
-			  AND t.started_at IS NOT NULL
-			  AND t.started_at < now() - make_interval(secs => (r.timeout_sec + 600)::double precision)
+			  -- 用 coalesce 而不是 t.started_at IS NOT NULL：这个字段是后来才补上写入的，
+			  -- 之前派发的任务全是 NULL，只判 NOT NULL 就等于对历史数据视而不见 ——
+			  -- 而卡住不动的恰恰都是历史数据。
+			  AND coalesce(t.started_at, t.created_at)
+			      < now() - make_interval(secs => (r.timeout_sec + 600)::double precision)
 			RETURNING t.id, t.run_id
 		)
 		INSERT INTO core_job_task_events (task_id, kind, detail)
