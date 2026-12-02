@@ -18,7 +18,14 @@ const middleware = ref([]);
 const nodes = ref([]);
 const owners = ref([]);      // 可选负责人（平台用户）
 const idcs = ref([]);        // 机房字典
-const installIdc = ref('');  // 安装时指定的机房
+// 安装时指定的机房：下拉选已有，或选「其它」手填。
+// 原来用 <input list=...>（datalist），浏览器把它渲染成贴着输入框的小浮层，
+// 看起来像弹窗而不是一个正常的全宽下拉；换成 select 才符合这里的操作预期。
+const idcPick = ref('');     // '' 不指定 | 机房名 | __manual__
+const idcCustom = ref('');
+const installIdc = computed(() =>
+  idcPick.value === '__manual__' ? idcCustom.value.trim() : idcPick.value,
+);
 
 // 按子页懒加载：切到哪页查哪页，服务台账的团队筛选不影响另两页
 async function load() {
@@ -141,7 +148,8 @@ async function showInstall() {
     const d = await api.agentInstallCommand();
     installCmd.value = d;
     pickedServer.value = d.external || '';
-    installIdc.value = '';
+    idcPick.value = '';
+    idcCustom.value = '';
   } catch (e) {
     toast(e.message || '获取安装命令失败', 'bad');
   }
@@ -399,7 +407,22 @@ onMounted(load);
             </div>
             <div class="fld" style="margin-bottom:10px">
               <label>机房 / 位置（可选，装完也能在平台上改）</label>
-              <input v-model="installIdc" list="idc-options" placeholder="选择已有，或输入新机房" />
+              <select v-model="idcPick">
+                <option value="">不指定</option>
+                <option v-for="i in idcs" :key="i.name" :value="i.name">
+                  {{ i.name }}<template v-if="i.location">（{{ i.location }}）</template>
+                </option>
+                <option value="__manual__">其它（手动输入）</option>
+              </select>
+              <input
+                v-if="idcPick === '__manual__'"
+                v-model="idcCustom"
+                placeholder="新机房名，例如 bj-a"
+                style="margin-top: 6px"
+              />
+              <div v-if="!idcs.length" class="tiny" style="margin-top: 4px">
+                机房字典还是空的。可以先到「服务器 → 机房」里加，或直接选「其它」手填。
+              </div>
             </div>
             <p class="tiny" style="margin-bottom:8px">
               在目标机器上以 root 执行（会自动下载二进制、装 systemd 服务并注册）：

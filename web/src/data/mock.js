@@ -114,9 +114,10 @@ export const PAGES = {
     { k: 'list', n: '应用', done: true },
   ],
   // 资产域 = 基础设施（中间件、服务器、机房）
+  // 服务器在前：这块的日常入口是「哪台机器出问题」，不是「哪个中间件」
   asset: [
-    { k: 'middleware', n: '中间件', done: true },
     { k: 'nodes', n: '服务器', done: true },
+    { k: 'middleware', n: '中间件', done: true },
   ],
 };
 
