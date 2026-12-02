@@ -233,25 +233,21 @@ jobs:
           # agent 自更新靠 sha256 比对，**必须分架构**：
           # amd64 和 arm64 是两个不同的二进制，hash 完全不同。
           #
-          # ⚠️ 只在 agent/ 源码变化时才更新 sha256：Rust 构建不可重现（同一份代码
-          # 两次编译 hash 不同，实测 e9cba660 → abbbf48e），照搬会让每次 CI
-          # （哪怕只改文档）都触发所有 agent 无意义地重启一次。
-          agent_changed=true
-          if [ -n "${{ github.event.before }}" ] && \
-             git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
-            if git diff --quiet "${{ github.event.before }}" HEAD -- agent/; then
-              agent_changed=false
-            fi
-          fi
-          if [ "$agent_changed" = "true" ]; then
-            a=$(sha256sum dist/ops-hub-agent-linux-amd64 | cut -d' ' -f1)
-            r=$(sha256sum dist/ops-hub-agent-linux-arm64 | cut -d' ' -f1)
-            sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
-            sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
-            echo "agent sha256: amd64=$a arm64=$r"
-          else
-            echo "agent 源码未变化，保留现有 sha256（避免无意义更新）"
-          fi
+          # sha256 **必须每次构建都更新**，不能只在 agent/ 变化时更新。
+          #
+          # 踩过的坑：原来的判据是「这次 push 有没有改 agent/」，没改就保留旧值，
+          # 想避免「只改文档也让全部 agent 重启」。但 Rust 构建不可重现，每次镜像
+          # 里的二进制都是新的，哈希和 values.yaml 留着的旧值对不上。后果是：
+          #   机器上的 agent 哈希 == 广告出去的旧哈希 → 永远不触发更新
+          #   → agent 侧的任何修复都发不下去（今天三个修复全部卡在这里）
+          #
+          # 代价是每次部署所有 agent 重启一次（stagger 0~50s 错开、约 1 秒）。
+          # 「自更新永远不生效」比「多重启一次」严重得多，所以选正确性。
+          a=$(sha256sum dist/ops-hub-agent-linux-amd64 | cut -d' ' -f1)
+          r=$(sha256sum dist/ops-hub-agent-linux-arm64 | cut -d' ' -f1)
+          sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
+          sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
+          echo "agent sha256: amd64=$a arm64=$r"
 
           if git diff --quiet -- "$f"; then
             echo "values.yaml 已指向 ${tag}，无需提交"
@@ -277,10 +273,8 @@ jobs:
             sed -i "s|ops-hub-auth:.*|ops-hub-auth:${tag}|" "$f"
             sed -i "s|ops-hub-core:.*|ops-hub-core:${tag}|" "$f"
             sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
-            if [ "$agent_changed" = "true" ] && [ -n "${a:-}" ]; then
-              sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
-              sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
-            fi
+            sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
+            sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
 
             if git diff --quiet -- "$f"; then
               echo "values.yaml 已指向 ${tag}，无需提交"
