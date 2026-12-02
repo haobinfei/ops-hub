@@ -508,6 +508,8 @@ func (s *Server) dispatch(ctx context.Context, agentID string) ([]agentTask, err
 		UPDATE core_job_tasks t
 		SET state = 'leased',
 		    lease_until = now() + make_interval(secs => $4::double precision),
+		    -- 记下第一次被领走的时刻：超时看门狗和 UI 的「耗时」都靠它
+		    started_at = coalesce(t.started_at, now()),
 		    attempt = t.attempt + 1,
 		    agent_id = $2
 		FROM picked p, core_job_runs r
@@ -709,12 +711,16 @@ func (s *Server) reapOnce(ctx context.Context) {
 		WITH renewed AS (
 			UPDATE core_job_tasks t
 			SET lease_until = now() + make_interval(secs => $1::double precision)
-			FROM core_agents a
+			FROM core_agents a, core_job_runs r
 			WHERE a.agent_id = t.agent_id
+			  AND r.id = t.run_id
 			  AND a.last_seen > now() - make_interval(secs => $2::double precision)
 			  AND jsonb_exists(a.running_tasks, t.id::text)
 			  AND t.state IN ('leased','running')
 			  AND t.lease_until < now()
+			  -- 已请求中止的作业不再续租：否则 agent 一直声称「在跑」，
+			  -- 租约被无限续下去，run 就永远不能收敛。
+			  AND NOT r.cancel_requested
 			RETURNING t.id
 		)
 		INSERT INTO core_job_task_events (task_id, kind, detail)
@@ -726,11 +732,18 @@ func (s *Server) reapOnce(ctx context.Context) {
 	// 2) 心跳还在，但 agent 说它没在跑这个任务 → 回队列。
 	//    若其实已经跑完（只是结果没传上来），agent 侧幂等记录会让它直接回放结果。
 	if _, err := s.db.Exec(ctx, `
+		-- 注意 CASE：run 已经请求中止时不能再回 queued。
+		-- 回 queued 之后没人会派它（派发条件里 cancel_requested=false），
+		-- 于是任务永远停在排队中，run 永远停在运行中 —— 这是死锁。
 		WITH back AS (
 			UPDATE core_job_tasks t
-			SET state = 'queued', agent_id = '', lease_until = NULL
-			FROM core_agents a
+			SET state = CASE WHEN r.cancel_requested THEN 'canceled' ELSE 'queued' END,
+			    agent_id = CASE WHEN r.cancel_requested THEN t.agent_id ELSE '' END,
+			    lease_until = NULL,
+			    finished_at = CASE WHEN r.cancel_requested THEN now() ELSE t.finished_at END
+			FROM core_agents a, core_job_runs r
 			WHERE a.agent_id = t.agent_id
+			  AND r.id = t.run_id
 			  AND a.last_seen > now() - make_interval(secs => $2::double precision)
 			  AND NOT jsonb_exists(a.running_tasks, t.id::text)
 			  AND t.state IN ('leased','running')
@@ -738,14 +751,15 @@ func (s *Server) reapOnce(ctx context.Context) {
 			RETURNING t.id
 		)
 		INSERT INTO core_job_task_events (task_id, kind, detail)
-		SELECT id, 'requeued', 'agent 在线但未上报该任务，回队列重派' FROM back`,
+		SELECT id, 'requeued', 'agent 在线但未上报该任务，回队列重派（已请求中止的记为取消）' FROM back`,
 		agentLeaseSec, agentStaleSec); err != nil {
 		log.Printf("reaper 回队失败: %v", err)
 	}
 
 	// 3) 心跳断了 → 按幂等声明分叉。这是唯一可能「重派一个其实已经跑过」的分支。
 	rows, err := s.db.Query(ctx, `
-		SELECT t.id::text, t.run_id::text, t.attempt, coalesce(r.idempotent, true)
+		SELECT t.id::text, t.run_id::text, t.attempt, coalesce(r.idempotent, true),
+		       coalesce(r.cancel_requested, false)
 		FROM core_job_tasks t
 		JOIN core_job_runs r ON r.id = t.run_id
 		LEFT JOIN core_agents a ON a.agent_id = t.agent_id
@@ -758,14 +772,15 @@ func (s *Server) reapOnce(ctx context.Context) {
 		return
 	}
 	type lostTask struct {
-		id, runID  string
-		attempt    int
-		idempotent bool
+		id, runID       string
+		attempt         int
+		idempotent      bool
+		cancelRequested bool
 	}
 	var list []lostTask
 	for rows.Next() {
 		var l lostTask
-		if err := rows.Scan(&l.id, &l.runID, &l.attempt, &l.idempotent); err != nil {
+		if err := rows.Scan(&l.id, &l.runID, &l.attempt, &l.idempotent, &l.cancelRequested); err != nil {
 			rows.Close()
 			log.Printf("reaper 读取失败: %v", err)
 			return
@@ -774,7 +789,49 @@ func (s *Server) reapOnce(ctx context.Context) {
 	}
 	rows.Close()
 
-	// 4) 排队中的任务，目标机器长期离线 —— 必须给个结论。
+	// 4) 超时看门狗：agent 一直声称在跑，但远超声明的超时时间。
+	//
+	// 这是「心跳正常、任务永远不结束」的兜底：可能 agent 的 finish 一直失败、
+	// 可能执行线程卡死，也可能目标机器上的进程变成了僵尸。没有这道看门狗，
+	// 只要 agent 还在心跳里报这个 task，租约就会被无限续下去，run 永远不收敛。
+	if _, err := s.db.Exec(ctx, `
+		WITH over AS (
+			UPDATE core_job_tasks t
+			SET state = 'failed', finished_at = now(),
+			    error = '超过声明的超时时间仍未上报结果，平台主动判定失败'
+			FROM core_job_runs r
+			WHERE r.id = t.run_id
+			  AND t.state IN ('leased','running')
+			  AND t.started_at IS NOT NULL
+			  AND t.started_at < now() - make_interval(secs => (r.timeout_sec + 600)::double precision)
+			RETURNING t.id, t.run_id
+		)
+		INSERT INTO core_job_task_events (task_id, kind, detail)
+		SELECT id, 'watchdog_timeout', '超过超时时间仍未上报结果' FROM over`); err != nil {
+		log.Printf("reaper 超时看门狗失败: %v", err)
+	}
+
+	// 5) 已请求中止、但租约到期还没确认的任务 —— 平台不能永远等。
+	// 用户点了中止，agent 可能卡住、可能是老版本不认这个字段。给一个租约的时间，
+	// 过了就由平台判定取消，run 才能收敛。
+	if _, err := s.db.Exec(ctx, `
+		WITH stopped AS (
+			UPDATE core_job_tasks t
+			SET state = 'canceled', finished_at = now(),
+			    error = '已请求中止，agent 未在租约内确认，平台判定取消'
+			FROM core_job_runs r
+			WHERE r.id = t.run_id
+			  AND r.cancel_requested = true
+			  AND t.state IN ('leased','running')
+			  AND t.lease_until < now()
+			RETURNING t.id, t.run_id
+		)
+		INSERT INTO core_job_task_events (task_id, kind, detail)
+		SELECT id, 'cancel_timeout', '已请求中止但 agent 未确认' FROM stopped`); err != nil {
+		log.Printf("reaper 中止超时处理失败: %v", err)
+	}
+
+	// 6) 排队中的任务，目标机器长期离线 —— 必须给个结论。
 	//
 	// 审批可能等半小时、机器也可能在这期间下线。让它永远排队，用户看到的就是
 	// 一条永远「运行中」的记录；这不是「耐心等待」，是没人知道该做什么。
@@ -811,6 +868,8 @@ func (s *Server) reapOnce(ctx context.Context) {
 	for _, l := range list {
 		var next, detail string
 		switch {
+		case l.cancelRequested:
+			next, detail = "canceled", "作业已请求中止，agent 失联，直接结束"
 		case !l.idempotent:
 			// 不知道跑没跑，机器不能替人做决定
 			next, detail = "unknown", "agent 失联且作业非幂等，结果未知，需人工确认"
