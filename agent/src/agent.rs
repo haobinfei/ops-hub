@@ -94,6 +94,7 @@ pub fn run(cfg: Config) {
         let cancels = cancels.clone();
         let interval = cfg.interval;
         let cfg2 = cfg.clone();
+        let hb_store = store.clone();
         thread::spawn(move || {
             // 自更新的安全网：新版本换上后如果一直上报不成功，就退回旧版。
             // 「检查有没有新版本可装」要服务端在心跳里下发更新信息，目前还没有，
@@ -119,6 +120,11 @@ pub fn run(cfg: Config) {
                     Err(e) => {
                         fails += 1;
                         eprintln!("心跳失败（连续 {fails} 次）: {e}");
+                        if is_unauthorized(&e) {
+                            let mut st = hb_store.load();
+                            forget_creds(&hb_store, &mut st);
+                            std::process::exit(1); // systemd 拉起后重新 enroll
+                        }
                         if fails >= update::ROLLBACK_AFTER_FAILS && up.has_pending() {
                             update::rollback(&mut up, &self_sha, &format!("连续 {fails} 次心跳失败"));
                         }
@@ -178,6 +184,11 @@ pub fn run(cfg: Config) {
             }
             Err(e) => {
                 eprintln!("取任务失败: {e}");
+                if is_unauthorized(&e) {
+                    let mut st = store.load();
+                    forget_creds(&store, &mut st);
+                    std::process::exit(1); // systemd 拉起后重新 enroll
+                }
                 if cfg.once {
                     return;
                 }
@@ -196,6 +207,29 @@ fn capabilities(cfg: &Config) -> Vec<String> {
     match std::os::unix::net::UnixStream::connect(&cfg.sock) {
         Ok(_) => modules::capabilities(),
         Err(_) => Vec::new(),
+    }
+}
+
+// isUnauthorized 判断是不是「凭据不被认可」。
+//
+// 这种情况必须自愈：本地 state.json 里的 agent_id/secret 和库里的对不上（换过库、
+// 换过加入令牌、重装时沿用旧状态、从别的机器拷过目录），后续每个请求都会 401，
+// 而 agent 会一直重试 —— 现象就是「重装完还是离线」，且日志里只有一行 401。
+// 处理办法是丢掉凭据退出，让 systemd 拉起后重新 enroll（加入令牌还在环境变量里）。
+fn is_unauthorized(e: &str) -> bool {
+    e.contains("HTTP 401")
+}
+
+// forget_creds 清掉本地凭据，保留 recent_done（已完成任务记录还要用来防重复执行）。
+fn forget_creds(store: &Store, st: &mut State) {
+    if st.agent_id.is_empty() && st.secret.is_empty() {
+        return;
+    }
+    eprintln!("本地凭据不被服务端认可，清除后重新登记");
+    st.agent_id.clear();
+    st.secret.clear();
+    if let Err(e) = store.save(st) {
+        eprintln!("清除凭据失败: {e}");
     }
 }
 
