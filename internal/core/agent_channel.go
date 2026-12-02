@@ -329,7 +329,10 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			maxPar = 1
 		}
 
-		if _, err := s.db.Exec(r.Context(), `
+		// 心跳写失败必须让 agent 知道。
+		// 之前这里只记服务端日志、照样返回 200 —— 结果是 agent 认为自己活得好好的、
+		// 而平台眼里它已经离线，两边日志都「正常」，排查会绕很久。
+		tag, err := s.db.Exec(r.Context(), `
 			UPDATE core_agents
 			SET last_seen = now(),
 			    mem_used_bytes = CASE WHEN $2 > 0 THEN $2 ELSE mem_used_bytes END,
@@ -338,8 +341,17 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			    max_parallel = $5,
 			    running_tasks = $6::jsonb
 			WHERE agent_id = $1`,
-			agentID, req.MemUsedBytes, req.AgentVersion, string(caps), maxPar, string(running)); err != nil {
+			agentID, req.MemUsedBytes, req.AgentVersion, string(caps), maxPar, string(running))
+		if err != nil {
 			log.Printf("agent 心跳写入失败 id=%s: %v", agentID, err)
+			writeErr(w, http.StatusInternalServerError, "心跳写入失败")
+			return
+		}
+		if tag.RowsAffected() == 0 {
+			// agent_id 在库里不存在：本地凭据是旧的（换过库、被清理过）。让 agent 重新登记。
+			log.Printf("心跳命中 0 行 id=%s —— agent_id 与库不一致，要求重新登记", agentID)
+			writeErr(w, http.StatusConflict, "agent_id 与库不一致，请重新登记")
+			return
 		}
 
 		// 运行中的任务顺手续租，减少 reaper 的续租压力

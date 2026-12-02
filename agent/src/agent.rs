@@ -217,7 +217,9 @@ fn capabilities(cfg: &Config) -> Vec<String> {
 // 而 agent 会一直重试 —— 现象就是「重装完还是离线」，且日志里只有一行 401。
 // 处理办法是丢掉凭据退出，让 systemd 拉起后重新 enroll（加入令牌还在环境变量里）。
 fn is_unauthorized(e: &str) -> bool {
-    e.contains("HTTP 401")
+    // 401 = 凭据不被认可；409 = agent_id 在库里不存在（心跳命中 0 行）。
+    // 两者都只能靠「重新登记」恢复，继续重试没有意义。
+    e.contains("HTTP 401") || e.contains("HTTP 409")
 }
 
 // forget_creds 清掉本地凭据，保留 recent_done（已完成任务记录还要用来防重复执行）。
