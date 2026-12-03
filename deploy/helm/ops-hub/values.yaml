@@ -106,9 +106,7 @@ opsHub:
   # Deployment：cored 发版重启不打断调查，告警高峰时可以单独加副本
   # （领取任务用 FOR UPDATE SKIP LOCKED，多副本天然安全）。
   rcad:
-    # 首次上线先 0：等 CI 把 ops-hub-rcad 镜像构建出来、tag 回写后再开。
-    # 否则 ArgoCD 会先用一个不存在的 tag 建 Pod，卡在 ImagePullBackOff。
-    replicas: 0
+    replicas: 1
     configVersion: "1"
     holmesURL: "http://holmes-holmes.holmes.svc"
     holmesModel: "deepseek"
