@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 )
 
 // AlertEvent 是 alertengine 投过来的一次评估结果。
@@ -63,7 +66,8 @@ func appOf(labels map[string]string) (appID, service, owner, tier string) {
 //   - 触发：没有未关闭的单就建；已解决的单（resolved）自动重开为 open 并记一笔 reopen；
 //     正在处理的单只更新触发值与标签，不刷事件（否则每 30 秒一条）。
 //   - 恢复：只在工单上加一条评论「告警已恢复，待确认」，**不改状态**。
-//     告警恢复不等于问题解决 —— 指标回落可能只是流量走了，根因还在。
+//   - 分诊：规则标成 evidence 的告警不建单，挂到宿主单（找不到宿主就建孤儿单）；
+//     上游抑制边成立时同理。这一层决定工单量，和 portal 语义一致。
 //
 // 并单靠唯一索引（status <> 'closed' + fingerprint）保证并发下只有一张。
 func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error) {
@@ -94,7 +98,27 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		}
 	}
 
-	return s.onFiring(ctx, ev, labels, appID, appService, appTier)
+	return s.onFiring(ctx, ev, labels, appID, appService, appTier, s.route(ctx, ev))
+}
+
+// routeDecision 建单前对这条规则的分诊结论。
+type routeDecision struct {
+	class    string
+	notify   faulttree.Notify
+	declared bool // 规则是否在 fault_rule_map 里显式配过
+}
+
+// route 查规则的分诊级别。未配过的规则按 page 处理——行为与改造前一致，
+// 漏配不会丢告警。
+func (s *Store) route(ctx context.Context, ev AlertEvent) routeDecision {
+	if s.faultTree == nil {
+		return routeDecision{notify: faulttree.NotifyPage}
+	}
+	class, notify, declared := s.faultTree.Route(ctx, ev.RuleName)
+	if !notify.Valid() {
+		notify = faulttree.NotifyPage
+	}
+	return routeDecision{class: class, notify: notify, declared: declared}
 }
 
 // openTicketOf 取该 fingerprint 下唯一一张未关闭的工单（加行锁）。
@@ -110,12 +134,65 @@ func openTicketOf(ctx context.Context, tx pgx.Tx, fingerprint string) (id, statu
 }
 
 func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
-	appID, appService, appTier string) (string, bool, error) {
+	appID, appService, appTier string, dec routeDecision) (string, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	// ① 分诊为证据：不建新单。先找宿主（上游根因所在的单），
+	//    找不到就建一张孤儿单——它可能是某个还没建单的故障的第一条线索，
+	//    丢了就永远看不到。
+	if dec.notify.IsEvidence() {
+		causes := []string{}
+		if s.faultTree != nil {
+			causes = s.faultTree.CauseOf(ctx, dec.class)
+		}
+		host, err := s.findHost(ctx, tx, ev, causes, "")
+		if err != nil {
+			return "", false, err
+		}
+		if host != "" {
+			if err := s.attachEvidence(ctx, tx, host, ev, dec.class, appID, appService, labels,
+				"证据告警并入（分诊为 evidence）"); err != nil {
+				return "", false, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return "", false, err
+			}
+			return host, false, nil
+		}
+		return s.createEvidenceOrphan(ctx, tx, ev, labels, dec, appID, appService, appTier)
+	}
+
+	// ② 抑制检查：上游顶事件已经成立时，下游降级为证据，不建新单。
+	//    必须在普通建单之前——把一条本该被吸收的告警建成新单，会让值班人
+	//    以为又多了一个独立故障。
+	if s.faultTree != nil {
+		for _, e := range s.faultTree.Suppressors(ctx, dec.class) {
+			// 空 equal 不参与抑制（失败即不抑制）。portal 的教训：没有维度
+			// 约束时，一台机器挂掉会把全站的下游告警全部抑制掉。
+			if strings.TrimSpace(e.Equal) == "" {
+				continue
+			}
+			host, err := s.findHost(ctx, tx, ev, []string{e.From}, e.Equal)
+			if err != nil {
+				return "", false, err
+			}
+			if host == "" {
+				continue
+			}
+			if err := s.attachEvidence(ctx, tx, host, ev, dec.class, appID, appService, labels,
+				"被上游抑制（"+e.From+" → "+e.To+"）"); err != nil {
+				return "", false, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return "", false, err
+			}
+			return host, false, nil
+		}
+	}
 
 	id, status, err := openTicketOf(ctx, tx, ev.Fingerprint)
 	if err != nil {
@@ -127,20 +204,21 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		err = tx.QueryRow(ctx, `
 			INSERT INTO core_tickets (id, code, title, description, status, severity, source,
 				team_name, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
-				app_id, app_service, app_tier)
+				app_id, app_service, app_tier, fault_class, needs_eval, needs_eval_at)
 			VALUES (gen_random_uuid(),
 			        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, now())
 			RETURNING id::text`,
 			ev.Title, ev.Description, ev.Severity, ev.TeamName, "告警系统",
-			ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier).Scan(&newID)
+			ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier,
+			dec.class).Scan(&newID)
 		if err != nil {
 			return "", false, fmt.Errorf("建单失败: %w", err)
 		}
 		if err := addEvent(ctx, tx, newID, "create", "", "告警系统", "", "", "open"); err != nil {
 			return "", false, err
 		}
-		if err := s.linkAlert(ctx, tx, newID, ev, appID, appService, s.classify(ctx, ev.RuleName)); err != nil {
+		if _, err := s.linkAlert(ctx, tx, newID, ev, appID, appService, s.classify(ctx, ev.RuleName), ""); err != nil {
 			return "", false, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -170,8 +248,18 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 			return "", false, err
 		}
 	}
-	if err := s.linkAlert(ctx, tx, id, ev, appID, appService, s.classify(ctx, ev.RuleName)); err != nil {
+	inserted, err := s.linkAlert(ctx, tx, id, ev, appID, appService, s.classify(ctx, ev.RuleName), "")
+	if err != nil {
 		return "", false, err
+	}
+	// 新规则进单才重算类别：同类续报每次都重算会让类别来回漂，
+	// 值班人会以为故障性质变了。
+	if inserted {
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_tickets SET fault_class = '', needs_eval = true, needs_eval_at = now()
+			WHERE id = $1`, id); err != nil {
+			return "", false, err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -180,23 +268,160 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 	return id, false, nil
 }
 
+// findHost 找「这条证据该挂到哪张单」。
+//
+// fromClasses 是上游根因类别；equal 是抑制边的维度约束（逗号分隔）。
+// 同一团队、未关闭、上游告警还在响、30 分钟内有活动才算宿主。
+func (s *Store) findHost(ctx context.Context, tx pgx.Tx, ev AlertEvent, fromClasses []string, equal string) (string, error) {
+	if len(fromClasses) == 0 {
+		return "", nil
+	}
+	args := []any{ev.TeamName, fromClasses}
+	q := `
+		SELECT t.id::text
+		FROM core_tickets t
+		JOIN core_ticket_alerts a ON a.ticket_id = t.id
+		WHERE t.team_name = $1
+		  AND t.status IN ('open', 'in_progress')
+		  AND a.status = 'firing'
+		  AND a.fault_class = ANY($2::text[])
+		  AND a.last_seen > now() - interval '30 minutes'`
+	if strings.TrimSpace(equal) != "" {
+		dims := map[string]string{}
+		for _, d := range strings.Split(equal, ",") {
+			d = strings.TrimSpace(d)
+			if d != "" && ev.Labels[d] != "" {
+				dims[d] = ev.Labels[d]
+			}
+		}
+		// 维度取不到就不能抑制：宁可多建一张单，也不要错误地把别人的
+		// 告警吞进不相干的单里。
+		if len(dims) == 0 {
+			return "", nil
+		}
+		b, _ := json.Marshal(dims)
+		args = append(args, string(b))
+		q += fmt.Sprintf(" AND a.labels @> $%d::jsonb", len(args))
+	}
+	q += " ORDER BY t.updated_at DESC LIMIT 1"
+
+	var id string
+	err := tx.QueryRow(ctx, q, args...).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// attachEvidence 把一条证据告警挂到宿主单上。
+//
+// 不走 create/reopen：宿主单的状态、处理人都不该因为一条证据改变。
+// 挂上之后必须重算类别（证据集合变了），所以清空 fault_class 并打 needs_eval。
+func (s *Store) attachEvidence(ctx context.Context, tx pgx.Tx, host string, ev AlertEvent,
+	class, appID, appService string, labels []byte, why string) error {
+	inserted, err := s.linkAlert(ctx, tx, host, ev, appID, appService, class, "evidence")
+	if err != nil {
+		return err
+	}
+	if inserted {
+		// 只有出现新规则才清类别并重算；同类续报每次都清会让类别来回漂。
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_tickets
+			SET updated_at = now(), fault_class = '',
+			    needs_eval = true, needs_eval_at = now()
+			WHERE id = $1`, host); err != nil {
+			return err
+		}
+		body := fmt.Sprintf("%s：规则 %s，对象 %s。已并为本单证据，不单独建单。",
+			why, ev.RuleName, firstNonEmpty(ev.Target, "未知"))
+		if err := addEvent(ctx, tx, host, "comment", "", "告警系统", body, "", ""); err != nil {
+			return err
+		}
+	} else if _, err := tx.Exec(ctx, `UPDATE core_tickets SET updated_at = now() WHERE id = $1`, host); err != nil {
+		return err
+	}
+	return nil
+}
+
+// createEvidenceOrphan 没有宿主时建一张安静的孤儿单，等宿主出现后再被吸收。
+// 丢弃是不行的：它可能是某个还没建单的故障的第一条线索。
+func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEvent, labels []byte,
+	dec routeDecision, appID, appService, appTier string) (string, bool, error) {
+	// 同一 fingerprint 已经有未关闭的孤儿单 → 复用它，别再插一张。
+	// 直接 INSERT 会撞 uk_core_tickets_open_fp，整条告警就丢了。
+	if id, _, err := openTicketOf(ctx, tx, ev.Fingerprint); err != nil {
+		return "", false, err
+	} else if id != "" {
+		if _, err := s.linkAlert(ctx, tx, id, ev, appID, appService, dec.class, "evidence"); err != nil {
+			return "", false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return "", false, err
+		}
+		return id, false, nil
+	}
+	var id string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO core_tickets (id, code, title, description, status, severity, source,
+			team_name, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
+			app_id, app_service, app_tier, fault_class, needs_eval, needs_eval_at)
+		VALUES (gen_random_uuid(),
+		        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
+		        $1, $2, 'open', $3, 'alert_evidence', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, now())
+		RETURNING id::text`,
+		ev.Title, "证据暂存：未找到宿主工单，等宿主出现后并入", ev.Severity, ev.TeamName, "告警系统",
+		ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier,
+		dec.class).Scan(&id)
+	if err != nil {
+		return "", false, fmt.Errorf("建证据单失败: %w", err)
+	}
+	if err := addEvent(ctx, tx, id, "create", "", "告警系统", "", "", "open"); err != nil {
+		return "", false, err
+	}
+	if _, err := s.linkAlert(ctx, tx, id, ev, appID, appService, dec.class, "evidence"); err != nil {
+		return "", false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", false, err
+	}
+	return id, true, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // linkAlert 把告警挂到工单上（关联告警表）。
 //
 // 同一张单、同一条告警重复触发只更新状态和触发值 —— 这张表是「当前这单
 // 牵扯到哪些告警」的快照，不是事件流水（流水在 core_alert_events）。
-func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev AlertEvent, appID, appService, faultClass string) error {
+func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev AlertEvent,
+	appID, appService, faultClass, roleOverride string) (bool, error) {
 	role := "root"
-	// 归因：app 层告警如果同团队有 infra 层告警在响，降为证据
-	if s.faultTree != nil && !s.faultTree.IsRoot(ctx, faultClass) {
+	if roleOverride != "" {
+		role = roleOverride
+	} else if s.faultTree != nil && !s.faultTree.IsRoot(ctx, faultClass) {
+		// 归因：app 层告警如果同团队有 infra 层告警在响，降为证据
 		if hasInfraFiring(ctx, tx, ev.TeamName) {
 			role = "evidence"
 		}
+	}
+	var existed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM core_ticket_alerts WHERE ticket_id = $1 AND fingerprint = $2)`,
+		ticketID, ev.Fingerprint).Scan(&existed); err != nil {
+		return false, err
 	}
 	// 标签单独序列化：RCA 靠它定位 pod / 节点 / namespace，
 	// 传空 map 时 pgx 会写成 'null'，查询侧要当心。
 	labels, err := json.Marshal(ev.Labels)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO core_ticket_alerts (ticket_id, fingerprint, rule_id, rule_name, app_id, app_service,
@@ -212,7 +437,10 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 		    rule_note = EXCLUDED.rule_note`,
 		ticketID, ev.Fingerprint, ev.RuleID, ev.RuleName, appID, appService, ev.Value, faultClass, role,
 		ev.Severity, ev.Target, labels, ev.At, int(ev.RuleFor.Seconds()), ev.RuleNote)
-	return err
+	if err != nil {
+		return false, err
+	}
+	return !existed, nil
 }
 
 // hasInfraFiring 同一团队 30 分钟内有 infra 层告警在响（排除自己）。

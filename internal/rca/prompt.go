@@ -43,10 +43,16 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 	if strings.TrimSpace(t.Description) != "" {
 		fmt.Fprintf(&b, "描述：%s\n", strings.TrimSpace(t.Description))
 	}
-	// 故障类别：规则树判出来的「这是哪一类问题」。作用域只是缩小搜索空间，
-	// 不是结论——写成「仅供参考」是为了让模型去验证，而不是照着编。
-	if classes := alertClasses(alerts); len(classes) > 0 {
-		fmt.Fprintf(&b, "故障类别（规则树判定，仅供参考，需自行验证）：%s\n", strings.Join(classes, "、"))
+	// 故障类别：规则树按整单求值的结果。作用域只是缩小搜索空间，不是结论——
+	// 写成「仅供参考」是为了让模型去验证，而不是照着编。
+	// 优先用整单求值的结果；老单没有（功能上线前建的）就退回按告警汇总。
+	if fc := strings.TrimSpace(t.FaultClass); fc != "" {
+		fmt.Fprintf(&b, "故障类别（规则树按整单求值，仅供参考，需自行验证）：%s\n", fc)
+		if rb := strings.TrimSpace(t.FaultRunbook); rb != "" {
+			fmt.Fprintf(&b, "该类别的处置建议（规则树配置，不是结论）：%s\n", truncate(rb, 300))
+		}
+	} else if classes := alertClasses(alerts); len(classes) > 0 {
+		fmt.Fprintf(&b, "故障类别（按告警规则分类汇总，仅供参考，需自行验证）：%s\n", strings.Join(classes, "、"))
 	}
 
 	if len(alerts) > 0 {

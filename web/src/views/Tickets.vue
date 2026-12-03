@@ -41,6 +41,8 @@ const STATUS = {
   closed: { label: '已关闭', cls: 'idle' },
 };
 const SEVERITY_CLS = { S1: 'bad', S2: 'warn', S3: 'idle', S4: 'idle' };
+// 故障树的类别 id → 中文名（页面只展示，编辑在故障树页）
+const FAULT_CLASS = { node: '节点', k8s: '控制面', dependency: '依赖', service: '服务', traffic: '流量与容量' };
 
 const statusOf = (s) => STATUS[s] || { label: s, cls: 'idle' };
 
@@ -421,6 +423,13 @@ watch(
               <span v-else-if="detail.acknowledged_at" class="pill ok">已接手</span>
             </div>
             <div v-if="detail.reopen_count" class="tiny" style="margin-top:4px">重开过 {{ detail.reopen_count }} 次</div>
+          </div>
+          <div class="dsec" v-if="detail.fault_class">
+            <h3>故障类别<span class="tiny">规则树按整单求值</span></h3>
+            <div><span class="pill idle">{{ FAULT_CLASS[detail.fault_class] || detail.fault_class }}</span></div>
+            <div v-if="detail.fault_runbook" class="tiny" style="margin-top:6px;line-height:1.7">
+              处置建议：{{ detail.fault_runbook }}
+            </div>
           </div>
           <div class="dsec" v-if="linkedAlerts.length">
             <h3>关联告警<span class="tiny">{{ linkedAlerts.filter(a => a.status === 'firing').length }}/{{ linkedAlerts.length }} 在响</span></h3>

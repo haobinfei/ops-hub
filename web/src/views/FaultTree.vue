@@ -13,6 +13,27 @@ const classes = ref([]);   // fault_classes
 const edges = ref([]);     // fault_edges
 const rules = ref([]);     // fault_rule_map
 const selectedId = ref(null);
+// 关系编辑：kind=causes 是「导致」，suppresses 是「抑制」（下游不建单）
+const newEdge = ref({ from: '', to: '', kind: 'causes', equal: '' });
+const newRule = ref({ pattern: '', class: '', notify: 'page' });
+
+async function saveEdge(e) {
+  try {
+    await api.upsertFaultEdge({ from: e.from, to: e.to, kind: e.kind, equal: e.equal || '' });
+    toast('已保存');
+    await load();
+  } catch (err) {
+    toast(err.message || '保存失败', 'bad');
+  }
+}
+
+async function addEdge() {
+  const e = newEdge.value;
+  if (!e.from || !e.to || e.from === e.to) return toast('from/to 必填且不能相同', 'bad');
+  if (e.kind === 'suppresses' && !e.equal.trim()) return toast('抑制边必须填维度（如 node）', 'bad');
+  await saveEdge(e);
+  newEdge.value = { from: '', to: '', kind: 'causes', equal: '' };
+}
 
 const colorOf = (c) => (c.layer === 'infra' ? '#e5484d' : '#f59e0b');
 
@@ -45,8 +66,10 @@ function buildGraph() {
     });
   });
   const edgeList = edges.value.map((e) => ({
-    id: e.id, source: e.from, target: e.to, label: '导致',
-    animated: true,
+    id: e.from + '-' + e.to,
+    source: e.from, target: e.to,
+    label: e.kind === 'suppresses' ? '抑制' : '导致',
+    animated: e.kind !== 'suppresses',
     style: { stroke: '#9aa0a6', strokeWidth: 2 },
     markerEnd: { type: 'arrowclosed', color: '#9aa0a6' },
   }));
@@ -124,7 +147,7 @@ onMounted(load);
 
 <template>
   <div class="page">
-    <PageHead title="故障树" sub="故障类别 + 因果边：左边根因、右边症状，边表示「根因触发症状」">
+    <PageHead title="故障树" sub="规则分诊（page/ticket/evidence）+ 因果/抑制边 + 按单求值；左边根因、右边症状">
       <button class="btn sm ghost" @click="adding = true">＋ 类别</button>
       <button class="btn sm" @click="load">刷新</button>
     </PageHead>
@@ -160,12 +183,8 @@ onMounted(load);
             </select>
           </div>
           <div class="fld">
-            <label>通知级别</label>
-            <select v-model="selectedClass.notify" class="sel">
-              <option value="page">page（立即叫）</option>
-              <option value="ticket">ticket（建单不叫）</option>
-              <option value="evidence">evidence（只记证据）</option>
-            </select>
+            <label>说明</label>
+            <div class="tiny">建不建单看下方「规则 → 类别映射」里的响应级别；类别本身不决定分诊。</div>
           </div>
           <div class="fld">
             <label>处置动作</label>
@@ -185,16 +204,92 @@ onMounted(load);
 
     <!-- 规则映射（点开管理） -->
     <div class="card" style="margin-top:14px">
-      <div class="sec"><h2>规则 → 类别映射</h2><span class="tiny">用 glob 模式（* 通配）把规则名归到故障类别，长模式优先</span></div>
+      <div class="sec"><h2>规则 → 类别映射</h2><span class="tiny">glob 模式（* 通配），长模式优先；evidence 的告警不建单，挂宿主单或建孤儿单</span></div>
       <table>
-        <thead><tr><th>模式</th><th>类别</th><th></th></tr></thead>
+        <thead><tr><th>模式</th><th>类别</th><th style="width:170px">响应级别</th><th></th></tr></thead>
         <tbody>
           <tr v-for="r in rules" :key="r.pattern">
             <td class="mono">{{ r.pattern }}</td>
             <td>{{ classes.find((c) => c.id === r.class)?.name || r.class }}</td>
+            <td>
+              <select :value="r.notify || 'page'" class="sel"
+                      @change="api.upsertFaultRule({ pattern: r.pattern, class: r.class, notify: $event.target.value }).then(load)">
+                <option value="page">page（建单+叫人）</option>
+                <option value="ticket">ticket（建单不叫人）</option>
+                <option value="evidence">evidence（不建单，只做证据）</option>
+              </select>
+            </td>
             <td style="text-align:right">
               <button class="btn ghost sm" @click="api.deleteFaultRule(r.pattern).then(load)">删除</button>
             </td>
+          </tr>
+          <tr>
+            <td><input v-model="newRule.pattern" placeholder="*磁盘*" class="mono" style="width:100%" /></td>
+            <td>
+              <select v-model="newRule.class" class="sel">
+                <option value="" disabled>选择类别</option>
+                <option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option>
+              </select>
+            </td>
+            <td>
+              <select v-model="newRule.notify" class="sel">
+                <option value="page">page</option>
+                <option value="ticket">ticket</option>
+                <option value="evidence">evidence</option>
+              </select>
+            </td>
+            <td style="text-align:right">
+              <button class="btn sm" :disabled="!newRule.pattern || !newRule.class"
+                      @click="api.upsertFaultRule({ ...newRule }).then(() => { newRule = { pattern: '', class: '', notify: 'page' }; load(); })">添加</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 类别关系：因果 / 抑制 -->
+    <div class="card" style="margin-top:14px">
+      <div class="sec"><h2>类别关系</h2><span class="tiny">causes=导致（仍建单）；suppresses=抑制（下游不建单，必须同维度）</span></div>
+      <table>
+        <thead><tr><th>上游</th><th>下游</th><th style="width:150px">类型</th><th style="width:120px">同维度</th><th>备注</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="e in edges" :key="e.from + '-' + e.to">
+            <td>{{ classes.find((c) => c.id === e.from)?.name || e.from }}</td>
+            <td>{{ classes.find((c) => c.id === e.to)?.name || e.to }}</td>
+            <td>
+              <select v-model="e.kind" class="sel" @change="saveEdge(e)">
+                <option value="causes">导致</option>
+                <option value="suppresses">抑制</option>
+              </select>
+            </td>
+            <td><input v-model="e.equal" placeholder="node" @change="saveEdge(e)" style="width:100%" /></td>
+            <td class="tiny">{{ e.note }}</td>
+            <td style="text-align:right">
+              <button class="btn ghost sm" @click="api.deleteFaultEdge(e.from, e.to).then(load)">删除</button>
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <select v-model="newEdge.from" class="sel">
+                <option value="" disabled>上游类别</option>
+                <option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option>
+              </select>
+            </td>
+            <td>
+              <select v-model="newEdge.to" class="sel">
+                <option value="" disabled>下游类别</option>
+                <option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option>
+              </select>
+            </td>
+            <td>
+              <select v-model="newEdge.kind" class="sel">
+                <option value="causes">导致</option>
+                <option value="suppresses">抑制</option>
+              </select>
+            </td>
+            <td><input v-model="newEdge.equal" placeholder="node" style="width:100%" /></td>
+            <td class="tiny">抑制边必填维度</td>
+            <td style="text-align:right"><button class="btn sm" @click="addEdge">添加</button></td>
           </tr>
         </tbody>
       </table>

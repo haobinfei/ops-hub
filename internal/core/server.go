@@ -91,8 +91,11 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 
 func (s *Server) Handler() http.Handler { return s.mux }
 
-// Start 启动后台任务（租约回收）。ctx 取消即停止。
-func (s *Server) Start(ctx context.Context) { s.startReaper(ctx) }
+// Start 启动后台任务（租约回收、按单求值）。ctx 取消即停止。
+func (s *Server) Start(ctx context.Context) {
+	s.startReaper(ctx)
+	s.startFaultEval(ctx)
+}
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {

@@ -1,16 +1,18 @@
-// Package faulttree 故障树（简化版）：故障分类 + 因果归因。
+// Package faulttree 故障树：规则分诊 + 因果归因 + 按单求值。
 //
-// 不搬 portal 的完整树引擎，只做两件事：
+// 对齐 portal 的判定逻辑，但保留 ops-hub 的组织模型（团队，不引入业务组/多棵树）：
 //
-//	分类（Classify）：规则名 → 故障类别（node/k8s/dependency/service/traffic）
-//	归因（RootCause）：因果边 from → to，from 成立时 to 的告警降级为 evidence
+//	分诊（Route）：规则名 → 类别 + 响应级别（page/ticket/evidence）
+//	归因（CauseOf / Suppressors）：因果边与抑制边
+//	求值（Evaluate）：拿到整单告警集合后按分支条件判定类别，指标条件必须验证
 //
-// 配置存 DB（fault_classes / fault_edges / fault_rule_map 三张表），
+// 配置存 DB（fault_classes / fault_edges / fault_rule_map / fault_branches），
 // 进程内存缓存 + 30s 轮询失效，页面改完半分钟内生效，不发版。
 package faulttree
 
 import (
 	"context"
+	"encoding/json"
 	"path"
 	"sort"
 	"strings"
@@ -19,6 +21,26 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// Notify 响应级别：决定建不建单、叫不叫人。
+//
+// 与 portal 一致——判据是「半夜只有这一条告警，你会起床吗」：
+// 会 → page；不会但明天要处理 → ticket；看一眼继续睡 → evidence。
+type Notify string
+
+const (
+	NotifyPage     Notify = "page"
+	NotifyTicket   Notify = "ticket"
+	NotifyEvidence Notify = "evidence"
+)
+
+func (n Notify) Valid() bool {
+	return n == NotifyPage || n == NotifyTicket || n == NotifyEvidence
+}
+
+// IsEvidence 只有字面 evidence 为真。空值按 page 处理，存量数据不会因为
+// 加了这一层被误判成证据。
+func (n Notify) IsEvidence() bool { return n == NotifyEvidence }
 
 // FaultClass 一个故障类别（树节点）。
 type FaultClass struct {
@@ -31,30 +53,47 @@ type FaultClass struct {
 	Position    int    `json:"position"`
 }
 
-// Edge 因果边：From 成立时 To 的告警降级为证据。
+// Edge 类别间关系。
+//
+//	causes     from 成立时 to 的告警降级为证据（仍然建单/挂到 from 的单）
+//	suppresses from 成立时 to 的告警被抑制（不建单），必须带 equal 维度
 type Edge struct {
-	ID   string `json:"id"`
-	From string `json:"from"`
-	To   string `json:"to"`
-	Kind string `json:"kind"`
-	Note string `json:"note"`
+	ID    string `json:"id"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Kind  string `json:"kind"` // causes | suppresses
+	When  string `json:"when,omitempty"`
+	Equal string `json:"equal,omitempty"` // 逗号分隔维度，如 node
+	Note  string `json:"note"`
 }
 
-// ruleMap 一条规则名 → 类别的匹配（glob 模式）。
+// Branch 类别分支（与门）。conditions 见 eval.go 的 BranchSpec。
+type Branch struct {
+	ID         string          `json:"id"`
+	FaultClass string          `json:"fault_class"`
+	Conditions json.RawMessage `json:"conditions"`
+	Runbook    string          `json:"runbook"`
+	Position   int             `json:"position"`
+	Enabled    bool            `json:"enabled"`
+}
+
+// ruleMap 一条规则名 → 类别的匹配（glob 模式）+ 响应级别。
 type ruleMap struct {
 	Pattern string
 	Class   string
+	Notify  Notify
 }
 
 // Resolver 分类器：内存缓存 + 轮询失效。
 type Resolver struct {
-	pool    *pgxpool.Pool
-	mu      sync.RWMutex
-	classes map[string]FaultClass // id → class
-	edges   []Edge
-	rules   []ruleMap // 按 pattern 长度降序，长模式优先匹配
-	loaded  time.Time
-	ttl     time.Duration
+	pool     *pgxpool.Pool
+	mu       sync.RWMutex
+	classes  map[string]FaultClass // id → class
+	edges    []Edge
+	rules    []ruleMap // 按 pattern 长度降序，长模式优先匹配
+	branches []Branch  // 按 position 升序
+	loaded   time.Time
+	ttl      time.Duration
 }
 
 const defaultTTL = 30 * time.Second
@@ -63,7 +102,7 @@ func NewResolver(pool *pgxpool.Pool) *Resolver {
 	return &Resolver{pool: pool, ttl: defaultTTL}
 }
 
-// reload 从 DB 重载三类配置。
+// reload 从 DB 重载全部配置。
 func (r *Resolver) reload(ctx context.Context) error {
 	classes := map[string]FaultClass{}
 	rows, err := r.pool.Query(ctx, `
@@ -83,13 +122,13 @@ func (r *Resolver) reload(ctx context.Context) error {
 	rows.Close()
 
 	var edges []Edge
-	rows, err = r.pool.Query(ctx, `SELECT id, "from", "to", kind, note FROM fault_edges`)
+	rows, err = r.pool.Query(ctx, `SELECT id, "from", "to", kind, equal, note FROM fault_edges`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var e Edge
-		if err := rows.Scan(&e.ID, &e.From, &e.To, &e.Kind, &e.Note); err != nil {
+		if err := rows.Scan(&e.ID, &e.From, &e.To, &e.Kind, &e.Equal, &e.Note); err != nil {
 			rows.Close()
 			return err
 		}
@@ -98,15 +137,18 @@ func (r *Resolver) reload(ctx context.Context) error {
 	rows.Close()
 
 	var rules []ruleMap
-	rows, err = r.pool.Query(ctx, `SELECT pattern, fault_class FROM fault_rule_map`)
+	rows, err = r.pool.Query(ctx, `SELECT pattern, fault_class, notify FROM fault_rule_map`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var m ruleMap
-		if err := rows.Scan(&m.Pattern, &m.Class); err != nil {
+		if err := rows.Scan(&m.Pattern, &m.Class, &m.Notify); err != nil {
 			rows.Close()
 			return err
+		}
+		if !m.Notify.Valid() {
+			m.Notify = NotifyPage
 		}
 		rules = append(rules, m)
 	}
@@ -115,8 +157,25 @@ func (r *Resolver) reload(ctx context.Context) error {
 	// 长模式优先（"serving 单副本流量倾斜" 比 "serving*" 更具体）
 	sort.Slice(rules, func(i, j int) bool { return len(rules[i].Pattern) > len(rules[j].Pattern) })
 
+	var branches []Branch
+	rows, err = r.pool.Query(ctx, `
+		SELECT id, fault_class, conditions, runbook, position, enabled
+		FROM fault_branches WHERE enabled ORDER BY position, id`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var b Branch
+		if err := rows.Scan(&b.ID, &b.FaultClass, &b.Conditions, &b.Runbook, &b.Position, &b.Enabled); err != nil {
+			rows.Close()
+			return err
+		}
+		branches = append(branches, b)
+	}
+	rows.Close()
+
 	r.mu.Lock()
-	r.classes, r.edges, r.rules = classes, edges, rules
+	r.classes, r.edges, r.rules, r.branches = classes, edges, rules, branches
 	r.loaded = time.Now()
 	r.mu.Unlock()
 	return nil
@@ -134,17 +193,26 @@ func (r *Resolver) ensure(ctx context.Context) error {
 
 // Classify 规则名 → 故障类别。匹配不到返回空串。
 func (r *Resolver) Classify(ctx context.Context, ruleName string) string {
+	class, _, _ := r.Route(ctx, ruleName)
+	return class
+}
+
+// Route 规则名 → 类别 + 响应级别 + 是否显式声明过。
+//
+// 「是否声明」要单独返回：落库时只记录显式声明过的级别，未声明留空，
+// 以后回看历史才能分清「当时配的是 page」和「当时根本还没这一层」。
+func (r *Resolver) Route(ctx context.Context, ruleName string) (string, Notify, bool) {
 	if err := r.ensure(ctx); err != nil {
-		return ""
+		return "", NotifyPage, false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, m := range r.rules {
 		if ok, _ := path.Match(m.Pattern, ruleName); ok {
-			return m.Class
+			return m.Class, m.Notify, true
 		}
 	}
-	return ""
+	return "", NotifyPage, false
 }
 
 // Class 取类别详情。
@@ -164,8 +232,7 @@ func (r *Resolver) IsRoot(ctx context.Context, classID string) bool {
 	return ok && c.Layer == "infra"
 }
 
-// CauseOf 返回「哪些根因会导致 to 这个类别」（from → to 的边）。
-// 用于归因：to 类别的告警在 from 成立时降为 evidence。
+// CauseOf 返回「哪些根因会导致 to 这个类别」（kind=causes 的边）。
 func (r *Resolver) CauseOf(ctx context.Context, to string) []string {
 	if err := r.ensure(ctx); err != nil {
 		return nil
@@ -174,23 +241,42 @@ func (r *Resolver) CauseOf(ctx context.Context, to string) []string {
 	defer r.mu.RUnlock()
 	var from []string
 	for _, e := range r.edges {
-		if e.To == to {
+		if e.To == to && e.Kind == "causes" {
 			from = append(from, e.From)
 		}
 	}
 	return from
 }
 
+// Suppressors 返回「哪些上游会抑制 to」（kind=suppresses 的边）。
+// 调用方必须按 Equal 比对维度，空 Equal 不参与匹配（失败即不抑制）。
+func (r *Resolver) Suppressors(ctx context.Context, to string) []Edge {
+	if err := r.ensure(ctx); err != nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []Edge
+	for _, e := range r.edges {
+		if e.To == to && e.Kind == "suppresses" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // Snapshot 返回完整配置（给前端编辑器）。
 type Snapshot struct {
-	Classes []FaultClass `json:"classes"`
-	Edges   []Edge       `json:"edges"`
-	Rules   []RuleEntry  `json:"rules"`
+	Classes  []FaultClass `json:"classes"`
+	Edges    []Edge       `json:"edges"`
+	Rules    []RuleEntry  `json:"rules"`
+	Branches []Branch     `json:"branches"`
 }
 
 type RuleEntry struct {
 	Pattern string `json:"pattern"`
 	Class   string `json:"class"`
+	Notify  string `json:"notify"`
 }
 
 func (r *Resolver) Snapshot(ctx context.Context) (*Snapshot, error) {
@@ -206,9 +292,9 @@ func (r *Resolver) Snapshot(ctx context.Context) (*Snapshot, error) {
 	sort.Slice(classes, func(i, j int) bool { return classes[i].Position < classes[j].Position })
 	rules := make([]RuleEntry, 0, len(r.rules))
 	for _, m := range r.rules {
-		rules = append(rules, RuleEntry{Pattern: m.Pattern, Class: m.Class})
+		rules = append(rules, RuleEntry{Pattern: m.Pattern, Class: m.Class, Notify: string(m.Notify)})
 	}
-	return &Snapshot{Classes: classes, Edges: r.edges, Rules: rules}, nil
+	return &Snapshot{Classes: classes, Edges: r.edges, Rules: rules, Branches: r.branches}, nil
 }
 
 // ---------- 写入（页面编辑） ----------
@@ -229,11 +315,15 @@ func (r *Resolver) UpsertEdge(ctx context.Context, e Edge) error {
 	if e.ID == "" {
 		e.ID = e.From + "-" + e.To
 	}
+	if e.Kind == "" {
+		e.Kind = "causes"
+	}
 	_, err := r.pool.Exec(ctx, `
-		INSERT INTO fault_edges (id, "from", "to", kind, note)
-		VALUES ($1,$2,$3,$4,$5)
-		ON CONFLICT ("from","to") DO UPDATE SET note=$5`,
-		e.ID, e.From, e.To, e.Kind, e.Note)
+		INSERT INTO fault_edges (id, "from", "to", kind, equal, note)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT ("from","to") DO UPDATE
+		SET kind=$4, equal=$5, note=$6`,
+		e.ID, e.From, e.To, e.Kind, e.Equal, e.Note)
 	if err == nil {
 		r.loaded = time.Time{}
 	}
@@ -248,10 +338,13 @@ func (r *Resolver) DeleteEdge(ctx context.Context, from, to string) error {
 	return err
 }
 
-func (r *Resolver) UpsertRule(ctx context.Context, pattern, class string) error {
+func (r *Resolver) UpsertRule(ctx context.Context, pattern, class string, notify Notify) error {
+	if !notify.Valid() {
+		notify = NotifyPage
+	}
 	_, err := r.pool.Exec(ctx, `
-		INSERT INTO fault_rule_map (pattern, fault_class) VALUES ($1,$2)
-		ON CONFLICT (pattern) DO UPDATE SET fault_class=$2`, pattern, class)
+		INSERT INTO fault_rule_map (pattern, fault_class, notify) VALUES ($1,$2,$3)
+		ON CONFLICT (pattern) DO UPDATE SET fault_class=$2, notify=$3`, pattern, class, string(notify))
 	if err == nil {
 		r.loaded = time.Time{}
 	}

@@ -64,6 +64,7 @@ func (r *Resolver) HandleUpsertRule(w http.ResponseWriter, req *http.Request) {
 	var body struct {
 		Pattern string `json:"pattern"`
 		Class   string `json:"class"`
+		Notify  string `json:"notify"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
@@ -73,7 +74,7 @@ func (r *Resolver) HandleUpsertRule(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pattern/class 必填"})
 		return
 	}
-	if err := r.UpsertRule(req.Context(), body.Pattern, body.Class); err != nil {
+	if err := r.UpsertRule(req.Context(), body.Pattern, body.Class, Notify(body.Notify)); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败"})
 		return
 	}
