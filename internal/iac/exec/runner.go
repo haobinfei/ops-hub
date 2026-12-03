@@ -304,7 +304,9 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 			r.failWithLog(parent, run, sink, err.Error())
 			return err
 		}
-	default: // plan / drift
+	case iac.KindDrift:
+		return r.detectDrift(ctx, tf, sink, run, ws, sha, filepath.Join(work, "drift.tfplan"), logKey)
+	default: // plan
 		if err := r.runPlan(ctx, tf, sink, planFile, false, varFiles); err != nil {
 			r.failWithLog(parent, run, sink, err.Error())
 			return err
@@ -400,16 +402,81 @@ func (r *Runner) finishPlan(ctx context.Context, tf *tfRunner, sink io.Writer,
 	if err := r.cfg.Store.FinishPlan(ctx, run.ID, sha, serial, sum, planKey, logKey, iac.StatePlanned, 0); err != nil {
 		log.Printf("写入 plan 结果失败: %v", err)
 	}
-	if run.Kind == iac.KindDrift {
-		st := iac.DriftClean
-		if sum.Add+sum.Change+sum.Destroy > 0 {
-			st = iac.DriftDrifted
+	return nil
+}
+
+// detectDrift 只做检测：refresh-only 的计划，不产出可 apply 的产物。
+//
+// 为什么不用普通 plan：
+//   - 普通 plan 会算出「要 create/update/delete 什么」，那是**修复方案**；
+//   - 我们只想回答「现实和 state 是否一致」。一旦生成了计划文件，
+//     就有人会去 apply 它 —— 而漂移的原因是「有人在控制台手改了东西」，
+//     直接 apply 等于把对方的改动覆盖掉，这种决定必须人来做。
+//
+// 退出码语义（-detailed-exitcode）：
+//
+//	0 = 无漂移，2 = 有漂移，1 = 出错（错不等于漂移，绝不能标 drifted）。
+func (r *Runner) detectDrift(ctx context.Context, tf *tfRunner, sink io.Writer,
+	run iac.Run, ws iac.Workspace, sha, driftFile, logKey string) error {
+	fmt.Fprintf(sink, "\n== 漂移检测（refresh-only，不生成计划）\n")
+
+	code, err := tf.run(ctx, "plan", "-input=false", "-no-color", "-lock=false",
+		"-refresh-only", "-detailed-exitcode", "-out="+driftFile)
+	if err != nil {
+		return r.failWithLog(ctx, run, sink, err.Error())
+	}
+
+	var changes []iac.Change
+	switch code {
+	case 0:
+		fmt.Fprintf(sink, "\n没有漂移。\n")
+	case 2:
+		raw, err := tf.output(ctx, "show", "-json", driftFile)
+		if err != nil {
+			return r.failWithLog(ctx, run, sink, "解析漂移失败: "+err.Error())
 		}
-		if err := r.cfg.Store.SetDriftResult(ctx, ws.ID, st, sum.Changes); err != nil {
-			log.Printf("写入漂移结果失败: %v", err)
+		changes, err = iac.ParseDrift(raw)
+		if err != nil {
+			return r.failWithLog(ctx, run, sink, "解析漂移失败: "+err.Error())
+		}
+		fmt.Fprintf(sink, "\n发现 %d 处漂移。\n", len(changes))
+		for _, c := range changes {
+			fmt.Fprintf(sink, "  %s %s\n", c.Actions, c.Address)
+		}
+	default:
+		// 检测失败不是漂移：保持原 drift_state 不变，只把这次 run 标失败。
+		return r.failWithLog(ctx, run, sink, fmt.Sprintf("漂移检测失败（terraform exit %d），详见日志", code))
+	}
+
+	// 计划文件用完即删：它只用于解析 resource_drift，不该留在桶里被人 apply
+	_ = os.Remove(driftFile)
+
+	sum := summarizeChanges(changes)
+	st := iac.DriftClean
+	if len(changes) > 0 {
+		st = iac.DriftDrifted
+	}
+	if err := r.cfg.Store.SetDriftResult(ctx, ws.ID, st, changes); err != nil {
+		log.Printf("写入漂移结果失败: %v", err)
+	}
+	_ = r.cfg.Store.FinishDrift(ctx, run.ID, sha, logKey, sum)
+	return nil
+}
+
+func summarizeChanges(cs []iac.Change) iac.Summary {
+	var s iac.Summary
+	for _, c := range cs {
+		switch c.Actions {
+		case "create":
+			s.Add++
+		case "delete":
+			s.Destroy++
+		default:
+			s.Change++
 		}
 	}
-	return nil
+	s.Changes = cs
+	return s
 }
 
 func (r *Runner) runPlan(ctx context.Context, tf *tfRunner, sink io.Writer, planFile string,

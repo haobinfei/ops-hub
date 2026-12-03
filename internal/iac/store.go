@@ -433,6 +433,17 @@ func (s *Store) Fail(ctx context.Context, id, state, msg string, exit *int) erro
 	return err
 }
 
+// FinishDrift 收尾一次漂移检测：state=detected，不写 plan_key ——
+// 没有计划产物，apply 就不能引用它。
+func (s *Store) FinishDrift(ctx context.Context, id, sha, logKey string, sum Summary) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE core_iac_runs
+		SET state = $2, commit_sha = $3, log_key = $4,
+		    add_count = $5, change_count = $6, destroy_count = $7, finished_at = now()
+		WHERE id = $1`, id, StateDetected, sha, logKey, sum.Add, sum.Change, sum.Destroy)
+	return err
+}
+
 // SetLogKey 只更新日志位置（执行中滚动上传时用）。
 func (s *Store) SetLogKey(ctx context.Context, id, key string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE core_iac_runs SET log_key = $2 WHERE id = $1`, id, key)

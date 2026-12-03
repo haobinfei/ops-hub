@@ -35,9 +35,12 @@ const (
 	StatePlanned   = "planned"
 	StateApplying  = "applying"
 	StateSucceeded = "succeeded"
-	StateFailed    = "failed"
-	StateCanceled  = "canceled"
-	StateStale     = "stale"
+	// StateDetected 是漂移检测的终态：只说明「查过了」，不产出可 apply 的计划。
+	// 不用 planned 是为了让「能不能点应用」这件事由状态本身说清楚。
+	StateDetected = "detected"
+	StateFailed   = "failed"
+	StateCanceled = "canceled"
+	StateStale    = "stale"
 )
 
 // 漂移状态。unknown 必须独立存在：检测没跑成（凭证过期、限流）和「没有漂移」

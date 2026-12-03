@@ -127,3 +127,29 @@ func TestParseResourcesUsesAddress(t *testing.T) {
 		t.Errorf("名字里应带索引，实际 %q", rs[0].Name)
 	}
 }
+
+func TestParseDrift(t *testing.T) {
+	raw := []byte(`{"resource_drift":[
+      {"address":"module.ecs.alicloud_security_group_rule.ingress[\"0\"]","type":"alicloud_security_group_rule","change":{"actions":["delete"]}},
+      {"address":"module.ecs.alicloud_instance.this","type":"alicloud_instance","change":{"actions":["update"]}}
+    ]}`)
+	cs, err := ParseDrift(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 2 {
+		t.Fatalf("应有 2 条漂移，实际 %d", len(cs))
+	}
+	if cs[0].Actions != "delete" || cs[1].Actions != "update" {
+		t.Errorf("动作映射不对: %s / %s", cs[0].Actions, cs[1].Actions)
+	}
+	if !strings.Contains(cs[0].Address, "security_group_rule") {
+		t.Errorf("地址丢了: %s", cs[0].Address)
+	}
+
+	// 没有漂移时必须是空切片，不能是 nil（前端按长度判断）
+	empty, err := ParseDrift([]byte(`{}`))
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("空计划应返回空切片: %v %v", empty, err)
+	}
+}
