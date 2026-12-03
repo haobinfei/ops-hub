@@ -9,6 +9,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,5 +169,42 @@ func TestBackendType(t *testing.T) {
 	}
 	if got := backendType(dir); got != "local" {
 		t.Errorf("backend type = %q，期望 local", got)
+	}
+}
+
+// 用本地仓库跑一遍 checkout：这条路径曾经因为「stdout 既给日志又给 Output()」
+// 直接报 exec: Stdout already set，而手工 git clone 验不出来 —— 它不走这段代码。
+func TestCheckoutLocalRepo(t *testing.T) {
+	src := t.TempDir()
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = src
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(src, "main.tf"), []byte("# smoke\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".")
+	run("commit", "-q", "-m", "init")
+
+	var log bytes.Buffer
+	dst := filepath.Join(t.TempDir(), "dst")
+	sha, err := checkout(context.Background(), checkoutOpts{
+		RepoURL: src, Ref: "main", Dir: dst, Out: &log, Depth: 1,
+	})
+	if err != nil {
+		t.Fatalf("checkout 失败: %v", err)
+	}
+	if len(sha) != 40 {
+		t.Fatalf("应返回完整 commit sha，实际 %q", sha)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "main.tf")); err != nil {
+		t.Errorf("检出后应有 main.tf: %v", err)
 	}
 }

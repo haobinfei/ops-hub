@@ -84,15 +84,21 @@ func checkout(ctx context.Context, o checkoutOpts) (string, error) {
 }
 
 func git(ctx context.Context, o checkoutOpts, args ...string) error {
-	_, err := runGit(ctx, o, args...)
+	_, err := runGit(ctx, o, false, args...)
 	return err
 }
 
 func gitOut(ctx context.Context, o checkoutOpts, args ...string) (string, error) {
-	return runGit(ctx, o, args...)
+	return runGit(ctx, o, true, args...)
 }
 
-func runGit(ctx context.Context, o checkoutOpts, args ...string) (string, error) {
+// runGit 的 capture 决定 stdout 去哪：
+//   - capture=true  ：命令输出要当返回值（rev-parse），必须独占 stdout；
+//   - capture=false ：输出直接进日志。
+//
+// 两者不能同时设置 —— cmd.Output() 内部会自己设 Stdout，外面再设一次就是
+// "exec: Stdout already set"，而这条错误曾经让所有 run 都卡在拉代码这一步。
+func runGit(ctx context.Context, o checkoutOpts, capture bool, args ...string) (string, error) {
 	all := append([]string{"-c", "credential.helper=", "-c", "core.askPass="}, args...)
 	if o.Token != "" {
 		user := o.User
@@ -104,20 +110,22 @@ func runGit(ctx context.Context, o checkoutOpts, args ...string) (string, error)
 	}
 	cmd := exec.CommandContext(ctx, "git", all...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/true")
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if o.Out != nil {
+	switch {
+	case capture:
+		cmd.Stdout = &stdout
+	case o.Out != nil:
 		cmd.Stdout = o.Out
 	}
-	out, err := cmd.Output()
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return string(out), fmt.Errorf("%s", msg)
+		return stdout.String(), fmt.Errorf("%s", msg)
 	}
-	return string(out), nil
+	return stdout.String(), nil
 }
 
 func short(sha string) string {
