@@ -140,7 +140,7 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 从 portal 搬来的是**判定逻辑**，组织模型仍是团队（没有业务组/多棵树）：
 
 - **规则分诊**：`fault_rule_map.notify` 决定建不建单——`page`/`ticket` 建单，`evidence` 不建单。未配置按 `page`，漏配不会丢告警。
-- **证据去向**：`evidence` 告警先找宿主（同团队、上游类别还在响、30 分钟内有活动）；找不到就建一张「证据暂存」孤儿单（`source=alert_evidence`），等宿主出现后再并入，不丢弃。
+- **证据去向**：`evidence` 告警先找宿主（同团队、上游类别还在响、30 分钟内有活动）；找不到就建一张「证据暂存」孤儿单（`source=alert_evidence`），**宿主出现后由后台每分钟自动吸收**（只有候选宿主恰好一个时才并，多个候选留给人工）。
 - **抑制**：`fault_edges.kind=suppresses` + `equal` 维度（如 `node`）。维度取不到不抑制——宁可多建一张单，也不要把别人的告警吞进不相干的单里。
 - **按单求值**：建单 / 新规则并入 / 证据挂载后打 `needs_eval`，45 秒后按 `fault_branches.position` 依次判定。指标条件查不到记 `skipped`、**不给类别**（未校验不算命中）；结果写 `core_tickets.fault_class` 与 `fault_runbook`，RCA 的 prompt 直接用。
 
@@ -231,7 +231,7 @@ public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_
 
 - 只做了认证与用户管理；`web` 里的「角色与权限 / 应用接入 / 变更记录」仍是示例数据
 - RCA 只做了核心闭环：没有追问 / 自由提问、没有排查手册管理页、没有历史结论的向量召回（当前退化成「同团队最近 5 条」）
-- 证据孤儿单目前不会在宿主出现后自动吸收（需要人工或后续补 Merge）；分支条件没有页面编辑器
+- 分支条件没有页面编辑器（SQL 维护）；证据单自动吸收只处理「唯一宿主」的情况，多候选需要人工判断
 - 没有 MFA、密码重置邮件、会话列表（踢下线）
 - 没有 SCIM / LDAP 联邦
 - 多副本时登录限速是进程内的，要全局一致得接 Redis

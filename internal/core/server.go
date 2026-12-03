@@ -95,6 +95,7 @@ func (s *Server) Handler() http.Handler { return s.mux }
 func (s *Server) Start(ctx context.Context) {
 	s.startReaper(ctx)
 	s.startFaultEval(ctx)
+	s.startOrphanAbsorb(ctx)
 }
 
 func (s *Server) routes() {
