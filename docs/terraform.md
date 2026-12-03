@@ -127,6 +127,7 @@ ACK 之外（k3s、自建 k8s）**没有 RRSA 可用**：集群自己的 issuer 
 | 客户端 | 机密客户端，注册时带 `machine` scope（没有它就没有机器身份） |
 | token 声明 | `sub` = `aud` = client_id，不含 email/name/groups，15 分钟过期，不发 refresh token |
 | 云侧 | RAM 的 OIDC 提供商（issuer 同上，客户端 ID = client_id）；角色信任 `oidc:sub` = client_id |
+| runner 侧 | 自己调 `AssumeRoleWithOIDC` 拿 1 小时临时凭证，再注入 `ALIBABA_CLOUD_ACCESS_KEY_ID/SECRET/SECURITY_TOKEN` |
 
 三个刻意的设计：
 
@@ -135,6 +136,11 @@ ACK 之外（k3s、自建 k8s）**没有 RRSA 可用**：集群自己的 issuer 
 - **不发 refresh token**：机器随时能用 secret 再换，refresh token 只会变成第二份长期凭据。
 - **`aud` 是字符串不是数组**：`Sign` 走的 `ClaimStrings` 会序列化成 `["x"]`，
   而阿里云按字符串校验，数组直接被拒且报错不提数组。所以机器 token 单独一套 claims。
+
+⚠️ 为什么要 runner 自己换：alicloud provider **1.x 没有 OIDC 参数**——provider 只认
+`access_key + security_token`（或 `credentials_uri`），不会替我们调 `AssumeRoleWithOIDC`。
+所以这一步必须自己做，注入的仍是 1 小时临时凭证，不是长期密钥。
+代价是一次 run 超过 1 小时会失效（超长 apply 要注意）。
 
 代价要认：这把身份不区分工作区。同一个客户端能扮演所有信任它的角色（prod / staging），
 隔离靠「每个环境一个角色 + 各自的信任策略」。要更强隔离就每环境一个客户端。

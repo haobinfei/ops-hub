@@ -53,9 +53,11 @@ type Config struct {
 type Runner struct {
 	cfg Config
 
-	// token 缓存按进程共享：一个 apply 可能跑几十分钟，中途不能因 token 过期失败。
+	// token 与 STS 凭据都按进程共享：一个 apply 可能跑几十分钟，
+	// 中途不能因为过期而失败。
 	tokenOnce sync.Once
 	tokens    *tokenSource
+	exchange  *oidcExchange
 }
 
 func New(cfg Config) *Runner {
@@ -577,13 +579,20 @@ func (r *Runner) tfEnv(ctx context.Context, work string, acct iac.Account) ([]st
 		if r.cfg.OIDCClientSecret == "" {
 			return nil, errors.New("缺少 OIDC 客户端密钥：检查 Secret 是否挂载")
 		}
-		tok, err := r.oidcTokens().token(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("换 OIDC 令牌失败: %w", err)
+		ex := r.oidcExchange()
+		if ex == nil {
+			return nil, errors.New("OIDC 兑换器未初始化")
 		}
+		creds, err := ex.credentials(ctx, acct.RoleARN)
+		if err != nil {
+			return nil, fmt.Errorf("换云角色失败: %w", err)
+		}
+		// alicloud provider 1.x 不认 role_arn / oidc_token，只认 AK + STS token，
+		// 所以这里注入的是换来的临时凭证（1 小时），不是长期密钥。
 		env = append(env,
-			"ALIBABA_CLOUD_OIDC_PROVIDER_ARN="+r.cfg.OIDCProviderARN,
-			"ALIBABA_CLOUD_OIDC_TOKEN="+tok,
+			"ALIBABA_CLOUD_ACCESS_KEY_ID="+creds.AccessKeyID,
+			"ALIBABA_CLOUD_ACCESS_KEY_SECRET="+creds.AccessKeySecret,
+			"ALIBABA_CLOUD_SECURITY_TOKEN="+creds.SecurityToken,
 		)
 	case "aws":
 		env = append(env, "AWS_ROLE_ARN="+acct.RoleARN)
@@ -597,8 +606,14 @@ func (r *Runner) tfEnv(ctx context.Context, work string, acct iac.Account) ([]st
 func (r *Runner) oidcTokens() *tokenSource {
 	r.tokenOnce.Do(func() {
 		r.tokens = newTokenSource(r.cfg.OIDCTokenURL, r.cfg.OIDCClientID, r.cfg.OIDCClientSecret)
+		r.exchange = newOIDCExchange(r.tokens, r.cfg.OIDCProviderARN)
 	})
 	return r.tokens
+}
+
+func (r *Runner) oidcExchange() *oidcExchange {
+	_ = r.oidcTokens() // 惰性初始化 tokens 与 exchange
+	return r.exchange
 }
 
 func (r *Runner) failWithLog(ctx context.Context, run iac.Run, sink io.Writer, msg string) error {

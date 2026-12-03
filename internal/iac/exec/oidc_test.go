@@ -89,3 +89,56 @@ func TestTokenSourceMissingAccessToken(t *testing.T) {
 		t.Fatal("没有 access_token 应报错，否则会把空串塞进环境变量")
 	}
 }
+
+func TestOIDCExchangeAssumesRole(t *testing.T) {
+	var gotAction, gotRole, gotProvider string
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotAction = r.PostForm.Get("Action")
+		gotRole = r.PostForm.Get("RoleArn")
+		gotProvider = r.PostForm.Get("OIDCProviderArn")
+		if r.PostForm.Get("Timestamp") == "" {
+			t.Error("STS 匿名接口必须带 Timestamp，否则返回 MissingTimestamp")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"Credentials":{"AccessKeyId":"STS.AK","AccessKeySecret":"SK","SecurityToken":"TOK","Expiration":"2099-01-01T00:00:00Z"}}`)
+	}))
+	defer sts.Close()
+
+	tok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"access_token":"oidc-token","expires_in":900}`)
+	}))
+	defer tok.Close()
+
+	ex := newOIDCExchange(newTokenSource(tok.URL, "cid", "secret"), "acs:ram::1:oidc-provider/p")
+	ex.stsURL = sts.URL
+	creds, err := ex.credentials(context.Background(), "acs:ram::1:role/r")
+	if err != nil {
+		t.Fatalf("兑换失败: %v", err)
+	}
+	if creds.AccessKeyID != "STS.AK" || creds.SecurityToken != "TOK" {
+		t.Errorf("凭证不对: %+v", creds)
+	}
+	if gotAction != "AssumeRoleWithOIDC" || gotRole != "acs:ram::1:role/r" || gotProvider != "acs:ram::1:oidc-provider/p" {
+		t.Errorf("请求参数不对: %s %s %s", gotAction, gotRole, gotProvider)
+	}
+}
+
+func TestOIDCExchangeSurfacesSTSError(t *testing.T) {
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 真实场景里最常见的就是 aud / sub 对不上
+		fmt.Fprint(w, `{"Code":"InvalidAudience","Message":"audience mismatch"}`)
+	}))
+	defer sts.Close()
+	tok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"access_token":"t","expires_in":900}`)
+	}))
+	defer tok.Close()
+
+	ex := newOIDCExchange(newTokenSource(tok.URL, "cid", "secret"), "acs:ram::1:oidc-provider/p")
+	ex.stsURL = sts.URL
+	_, err := ex.credentials(context.Background(), "acs:ram::1:role/r")
+	if err == nil || !strings.Contains(err.Error(), "InvalidAudience") {
+		t.Fatalf("应把 STS 的错误码带出来，实际: %v", err)
+	}
+}

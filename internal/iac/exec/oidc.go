@@ -102,3 +102,107 @@ func (t *tokenSource) token(ctx context.Context) (string, error) {
 	t.exp = time.Now().Add(ttl - early)
 	return t.tok, nil
 }
+
+// stsCredentials 是 AssumeRoleWithOIDC 换回来的临时凭证。
+type stsCredentials struct {
+	AccessKeyID     string
+	AccessKeySecret string
+	SecurityToken   string
+	Expires         time.Time
+}
+
+// oidcExchange 把「客户端凭据换 token」和「token 换云角色」两步串起来。
+//
+// 为什么要自己调 STS：alicloud provider 1.x 没有 role_arn / oidc_token 参数，
+// 只认 access_key + security_token（或 credentials_uri）。它不会替我们调
+// AssumeRoleWithOIDC，所以这一步必须由 runner 完成。
+//
+// 换回来的仍是临时凭证（默认 1 小时），不落长期密钥——这一点没有妥协。
+type oidcExchange struct {
+	tokens      *tokenSource
+	providerARN string
+	stsURL      string
+	hc          *http.Client
+
+	mu    sync.Mutex
+	creds *stsCredentials
+}
+
+func newOIDCExchange(tokens *tokenSource, providerARN string) *oidcExchange {
+	if tokens == nil || providerARN == "" {
+		return nil
+	}
+	return &oidcExchange{
+		tokens:      tokens,
+		providerARN: providerARN,
+		stsURL:      "https://sts.aliyuncs.com/",
+		hc:          &http.Client{Timeout: 20 * time.Second},
+	}
+}
+
+func (e *oidcExchange) credentials(ctx context.Context, roleARN string) (*stsCredentials, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.creds != nil && time.Now().Before(e.creds.Expires.Add(-5*time.Minute)) {
+		return e.creds, nil
+	}
+
+	tok, err := e.tokens.token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// STS 的匿名接口要求带 Timestamp（不带会返回 MissingTimestamp，
+	// 而不是「凭证无效」——第一次踩会以为是 token 的问题）。
+	form := url.Values{
+		"Action":          {"AssumeRoleWithOIDC"},
+		"Version":         {"2015-04-01"},
+		"Format":          {"JSON"},
+		"Timestamp":       {time.Now().UTC().Format("2006-01-02T15:04:05Z")},
+		"RoleSessionName": {"opshub-tfrun"},
+		"RoleArn":         {roleARN},
+		"OIDCProviderArn": {e.providerARN},
+		"OIDCToken":       {tok},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.stsURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := e.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("请求 STS: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+
+	var out struct {
+		Credentials struct {
+			AccessKeyID     string `json:"AccessKeyId"`
+			AccessKeySecret string `json:"AccessKeySecret"`
+			SecurityToken   string `json:"SecurityToken"`
+			Expiration      string `json:"Expiration"`
+		} `json:"Credentials"`
+		Code    string `json:"Code"`
+		Message string `json:"Message"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("解析 STS 响应: %w（原始: %s）", err, tail(string(body), 200))
+	}
+	if out.Credentials.AccessKeyID == "" {
+		// 常见 Code：InvalidAudience（RAM 里的客户端 ID 与 token aud 不一致）、
+		// InvalidSubject（信任策略 sub 不对）、NoPermission（角色没绑策略）
+		return nil, fmt.Errorf("AssumeRoleWithOIDC 失败: %s %s", out.Code, out.Message)
+	}
+
+	exp := time.Now().Add(time.Hour)
+	if t, err := time.Parse(time.RFC3339, out.Credentials.Expiration); err == nil {
+		exp = t
+	}
+	e.creds = &stsCredentials{
+		AccessKeyID:     out.Credentials.AccessKeyID,
+		AccessKeySecret: out.Credentials.AccessKeySecret,
+		SecurityToken:   out.Credentials.SecurityToken,
+		Expires:         exp,
+	}
+	return e.creds, nil
+}
