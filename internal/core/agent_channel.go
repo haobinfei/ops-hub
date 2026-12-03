@@ -751,7 +751,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 			FROM core_agents a, core_job_runs r
 			WHERE a.agent_id = t.agent_id
 			  AND r.id = t.run_id
-			  AND a.last_seen > now() - make_interval(secs => $2::double precision)
+			  AND a.last_seen > now() - make_interval(secs => $1::double precision)
 			  AND NOT jsonb_exists(a.running_tasks, t.id::text)
 			  AND t.state IN ('leased','running')
 			  AND t.lease_until < now()
@@ -759,7 +759,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		)
 		INSERT INTO core_job_task_events (task_id, kind, detail)
 		SELECT id, 'requeued', 'agent 在线但未上报该任务，回队列重派（已请求中止的记为取消）' FROM back`,
-		agentLeaseSec, agentStaleSec); err != nil {
+		agentStaleSec); err != nil {
 		log.Printf("reaper 回队失败: %v", err)
 	}
 
