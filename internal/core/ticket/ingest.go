@@ -24,6 +24,10 @@ type AlertEvent struct {
 	Value       float64
 	Labels      map[string]string
 	At          time.Time
+	// RuleFor / RuleNote 给根因分析用：反推症状起点要知道规则持续了多久，
+	// 模型判断「是不是误报」要看规则原文说明。
+	RuleFor  time.Duration
+	RuleNote string
 }
 
 // classify 用故障树给规则名分类。没有注入分类器时返回空串。
@@ -188,13 +192,26 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 			role = "evidence"
 		}
 	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO core_ticket_alerts (ticket_id, fingerprint, rule_id, rule_name, app_id, app_service, status, value, fault_class, role)
-		VALUES ($1,$2,$3,$4,$5,$6,'firing',$7,$8,$9)
+	// 标签单独序列化：RCA 靠它定位 pod / 节点 / namespace，
+	// 传空 map 时 pgx 会写成 'null'，查询侧要当心。
+	labels, err := json.Marshal(ev.Labels)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO core_ticket_alerts (ticket_id, fingerprint, rule_id, rule_name, app_id, app_service,
+			status, value, fault_class, role,
+			severity, target, labels, fired_at, rule_for_seconds, rule_note)
+		VALUES ($1,$2,$3,$4,$5,$6,'firing',$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		ON CONFLICT (ticket_id, fingerprint) DO UPDATE
-		SET status = 'firing', value = EXCLUDED.value, last_seen = now(),
-		    rule_name = EXCLUDED.rule_name, fault_class = EXCLUDED.fault_class, role = EXCLUDED.role`,
-		ticketID, ev.Fingerprint, ev.RuleID, ev.RuleName, appID, appService, ev.Value, faultClass, role)
+		SET status = 'firing', value = EXCLUDED.value, last_seen = now(), recovered_at = NULL,
+		    rule_name = EXCLUDED.rule_name, fault_class = EXCLUDED.fault_class, role = EXCLUDED.role,
+		    severity = EXCLUDED.severity, target = EXCLUDED.target, labels = EXCLUDED.labels,
+		    fired_at = COALESCE(core_ticket_alerts.fired_at, EXCLUDED.fired_at),
+		    rule_for_seconds = EXCLUDED.rule_for_seconds,
+		    rule_note = EXCLUDED.rule_note`,
+		ticketID, ev.Fingerprint, ev.RuleID, ev.RuleName, appID, appService, ev.Value, faultClass, role,
+		ev.Severity, ev.Target, labels, ev.At, int(ev.RuleFor.Seconds()), ev.RuleNote)
 	return err
 }
 
@@ -227,7 +244,7 @@ func (s *Store) onResolved(ctx context.Context, ev AlertEvent) error {
 	}
 	// 不管有没有提示，关联告警的状态都要更新：它已经恢复了
 	if _, err := tx.Exec(ctx, `
-		UPDATE core_ticket_alerts SET status = 'resolved', last_seen = now()
+		UPDATE core_ticket_alerts SET status = 'resolved', last_seen = now(), recovered_at = now()
 		WHERE fingerprint = $1`, ev.Fingerprint); err != nil {
 		return err
 	}

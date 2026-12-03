@@ -15,6 +15,7 @@ env:
   CORE_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core
   WEB_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
   TF_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun
+  RCAD_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad
 
 jobs:
   go:
@@ -29,6 +30,7 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: go build -o /tmp/authd ./cmd/authd
+      - run: go build -o /tmp/rcad ./cmd/rcad
 
   web:
     name: web · build
@@ -82,7 +84,7 @@ jobs:
           path: dist/
 
   image:
-    name: image · buildx → ACR（alertd / auth / core / web）
+    name: image · buildx → ACR（alertd / auth / core / web / tfrun / rcad）
     runs-on: ubuntu-latest
     needs: [go, web, agent]
     if: github.event_name == 'push'
@@ -184,6 +186,19 @@ jobs:
       - if: steps.guard.outputs.ready == 'true'
         uses: docker/build-push-action@v6
         with:
+          context: .
+          file: ./Dockerfile.rcad
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.RCAD_IMAGE }}:${{ steps.ver.outputs.ver }}
+          cache-from: type=gha,scope=rcad
+          cache-to: type=gha,mode=max,scope=rcad
+
+      - if: steps.guard.outputs.ready == 'true'
+        uses: docker/build-push-action@v6
+        with:
           context: ./web
           file: ./web/Dockerfile
           platforms: linux/amd64   # 集群现在只有 amd64；出现 arm 节点时改回 amd64,arm64
@@ -202,6 +217,7 @@ jobs:
           echo "  ${{ env.CORE_IMAGE }}"
           echo "  ${{ env.WEB_IMAGE }}"
           echo "  ${{ env.TF_IMAGE }}"
+          echo "  ${{ env.RCAD_IMAGE }}"
 
   # 镜像推成功后把 chart 里的 tag 改成刚构建的那个，ArgoCD 会自动同步。
   # 提交带 [skip ci]，否则这次提交又会触发一轮构建（自激）。
@@ -245,6 +261,7 @@ jobs:
           sed -i "s|ops-hub-core:.*|ops-hub-core:${tag}|" "$f"
           sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
           sed -i "s|ops-hub-tfrun:.*|ops-hub-tfrun:${tag}|" "$f"
+          sed -i "s|ops-hub-rcad:.*|ops-hub-rcad:${tag}|" "$f"
 
           # agent 自更新靠 sha256 比对，**必须分架构**：
           # amd64 和 arm64 是两个不同的二进制，hash 完全不同。
@@ -290,6 +307,7 @@ jobs:
             sed -i "s|ops-hub-core:.*|ops-hub-core:${tag}|" "$f"
             sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
             sed -i "s|ops-hub-tfrun:.*|ops-hub-tfrun:${tag}|" "$f"
+          sed -i "s|ops-hub-rcad:.*|ops-hub-rcad:${tag}|" "$f"
             sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
             sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
 

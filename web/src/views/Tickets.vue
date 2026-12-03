@@ -23,6 +23,11 @@ const me = computed(() => store.me);
 const detail = ref(null);
 const linkedAlerts = ref([]);
 const events = ref([]);
+// 根因分析：enabled=false 表示后端没配模型服务，整块不渲染。
+const rcaEnabled = ref(false);
+const findings = ref([]);
+const rcaBusy = ref(false);
+let rcaTimer = null;           // 有 pending/running 时的轮询定时器
 const creating = ref(null);
 const action = ref('');      // '' | 'resolve' | 'close'
 const actionText = ref('');
@@ -93,6 +98,8 @@ async function open(id) {
     detail.value = d.ticket || d;
     linkedAlerts.value = d.alerts || [];
     events.value = (await api.ticketEvents(id)).events || [];
+    findings.value = [];   // 先清空，避免上一张单的结果闪一下
+    await loadRCA(id);
     action.value = '';
     actionText.value = '';
     rootCause.value = '';
@@ -198,6 +205,88 @@ async function submitComment() {
   }
 }
 
+// ---------------------------------------------------------------- 根因分析
+//
+// 调查是异步的：触发只插一行 pending，rcad 到点才跑（手动立即，自动要等
+// 并列告警）。所以这里不做「点一下等结果」，而是轮询——有 pending/running
+// 时每 5 秒拉一次，全部终态就停。
+async function loadRCA(id) {
+  if (!id) return;
+  try {
+    const d = await api.ticketRCA(id);
+    rcaEnabled.value = !!d.enabled;
+    findings.value = d.findings || [];
+    const busy = findings.value.some((f) => f.status === 'pending' || f.status === 'running');
+    if (busy && !rcaTimer) {
+      rcaTimer = setInterval(() => loadRCA(id), 5000);
+    } else if (!busy && rcaTimer) {
+      clearInterval(rcaTimer);
+      rcaTimer = null;
+    }
+  } catch {
+    // 根因分析是增强项：拉不到不该挡住工单详情，也不弹 toast
+    rcaEnabled.value = false;
+    findings.value = [];
+  }
+}
+
+async function runRCA() {
+  if (!detail.value) return;
+  rcaBusy.value = true;
+  try {
+    await api.triggerRCA(detail.value.id);
+    await loadRCA(detail.value.id);
+  } catch (e) {
+    toast(e.message || '触发失败', 'bad');
+  } finally {
+    rcaBusy.value = false;
+  }
+}
+
+async function acceptRCA(f) {
+  if (!detail.value) return;
+  if (!confirm('把这条候选根因作为本单的根因结论？会覆盖当前的根因字段，并记录到时间线。')) return;
+  rcaBusy.value = true;
+  try {
+    await api.acceptRCA(detail.value.id, f.id);
+    await refresh();
+  } catch (e) {
+    toast(e.message || '采纳失败', 'bad');
+  } finally {
+    rcaBusy.value = false;
+  }
+}
+
+const RCA_STATUS = {
+  pending: { label: '排队中', cls: 'idle' },
+  running: { label: '调查中', cls: 'run' },
+  done: { label: '已完成', cls: 'ok' },
+  failed: { label: '失败', cls: 'bad' },
+};
+const rcaStatus = (s) => RCA_STATUS[s] || { label: s, cls: 'idle' };
+const VERDICT = {
+  real_incident: { label: '真故障', cls: 'bad' },
+  threshold: { label: '阈值问题', cls: 'warn' },
+  data_missing: { label: '证据不足', cls: 'idle' },
+};
+// 后端渲染的是轻 markdown（**结论**：…），页面按纯文本展示，去掉标记符号
+const plain = (s) => (s || '').replace(/\*\*/g, '');
+
+// 后端只存「查了什么、成败、耗时」，不带返回原文；这里摊平成可展示的行。
+function evidenceRows(f) {
+  return (f.evidence || []).map((e) => {
+    const res = e.result || {};
+    const params = res.params || {};
+    return {
+      desc: e.description || e.tool_name || '',
+      query: params.query || params.q || params.promql || params.command || '',
+      status: res.status || '',
+      elapsed: res.elapsed_seconds || 0,
+    };
+  });
+}
+const durationOf = (f) => (f.duration_ms > 0 ? `${(f.duration_ms / 1000).toFixed(1)}s` : '—');
+
 const KIND_META = {
   create: { label: '建单', cls: 'run' },
   claim: { label: '认领', cls: 'run' },
@@ -208,10 +297,19 @@ const KIND_META = {
   close: { label: '关闭', cls: 'idle' },
   comment: { label: '评论', cls: 'idle' },
   reopen: { label: '重开', cls: 'warn' },
+  rca: { label: 'AI 分析', cls: 'run' },
+  rca_failed: { label: 'AI 失败', cls: 'warn' },
+  rca_accepted: { label: 'AI 采纳', cls: 'ok' },
 };
 const kindOf = (k) => KIND_META[k] || { label: k, cls: 'idle' };
 
 function close() {
+  if (rcaTimer) {
+    clearInterval(rcaTimer);
+    rcaTimer = null;
+  }
+  findings.value = [];
+  rcaEnabled.value = false;
   detail.value = null;
   if (route.params.id) router.replace('/ticket');
 }
@@ -337,6 +435,62 @@ watch(
               <span v-if="a.role === 'evidence'" class="pill idle" style="flex:0 0 auto" title="连锁症状：由根因触发，不是根因本身">症状</span>
               <span v-else-if="a.role === 'root'" class="pill bad" style="flex:0 0 auto" title="根因">根因</span>
               <span class="mono tiny">{{ a.value.toFixed(2) }}</span>
+            </div>
+          </div>
+
+          <!-- AI 候选根因：分析在 rcad 里异步跑，这里只读结果 + 触发/采纳 -->
+          <div v-if="rcaEnabled || findings.length" class="dsec">
+            <h3 style="display:flex;align-items:center;gap:8px">
+              AI 候选根因
+              <span v-if="findings.length" class="tiny">{{ findings.length }} 次调查</span>
+              <button v-if="rcaEnabled" class="btn ghost sm" style="margin-left:auto"
+                      :disabled="rcaBusy || findings.some(f => f.status === 'pending' || f.status === 'running')"
+                      @click="runRCA">
+                {{ findings.length ? '重新分析' : '分析根因' }}
+              </button>
+            </h3>
+            <div v-if="!findings.length" class="tiny">
+              还没有分析结果。点「分析根因」后，模型会去查指标、日志和链路再给结论。
+            </div>
+            <div v-for="f in findings" :key="f.id" style="border-top:1px solid var(--border);padding-top:8px;margin-top:8px">
+              <div class="tiny" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+                <span>{{ fmt(f.started_at) }}</span>
+                <span class="mono">{{ f.model }}</span>
+                <span>{{ f.trigger === 'manual' ? '手动触发' : '自动触发' }}</span>
+                <span class="pill" :class="rcaStatus(f.status).cls">{{ rcaStatus(f.status).label }}</span>
+                <span v-if="f.accepted_at" class="pill ok">已采纳</span>
+                <!-- 真假判定比候选根因本身更该先看到：决定下一步是修系统还是调阈值 -->
+                <span v-if="VERDICT[f.verdict]" class="pill" :class="VERDICT[f.verdict].cls">{{ VERDICT[f.verdict].label }}</span>
+              </div>
+              <div v-if="f.status === 'failed'" class="tiny" style="color:#b91c1c">{{ f.error }}</div>
+              <template v-else-if="f.analysis">
+                <div style="font-size:12.5px;line-height:1.75;white-space:pre-wrap">{{ plain(f.summary) }}</div>
+                <details v-if="f.summary !== f.analysis" style="margin-top:6px">
+                  <summary class="tiny" style="cursor:pointer">展开完整分析（含证据与验证方法）</summary>
+                  <div style="font-size:12.5px;line-height:1.75;white-space:pre-wrap;margin-top:6px;border-left:2px solid var(--border);padding-left:10px">{{ plain(f.analysis) }}</div>
+                </details>
+                <div v-if="(f.alert_snapshot || []).length" class="tiny" style="margin-top:8px">
+                  本次结论基于 {{ f.alert_snapshot.length }} 条告警：
+                  <span v-for="(a, i) in f.alert_snapshot" :key="i" class="pill idle" style="margin:2px 4px 2px 0">[{{ a.severity || '—' }}] {{ a.rule }}</span>
+                </div>
+                <details style="margin-top:8px">
+                  <summary class="tiny" style="cursor:pointer">证据 {{ (f.evidence || []).length }} 条 · 耗时 {{ durationOf(f) }}</summary>
+                  <ol style="margin:8px 0 0 16px;padding:0">
+                    <li v-for="(e, i) in evidenceRows(f)" :key="i" style="margin-bottom:6px;font-size:12px">
+                      <span v-if="e.status && e.status !== 'success'" class="pill bad">{{ e.status }}</span>
+                      {{ e.desc }}
+                      <div v-if="e.query" class="mono tiny" style="word-break:break-all;margin-top:2px">{{ e.query }}</div>
+                    </li>
+                  </ol>
+                </details>
+                <div v-if="!f.accepted_at && f.status === 'done'" style="margin-top:8px;display:flex;align-items:center;gap:8px">
+                  <button class="btn ghost sm" :disabled="rcaBusy" @click="acceptRCA(f)">采纳为根因</button>
+                  <span class="tiny">填入根因字段，标记已解决时自动带出，可在那里改</span>
+                </div>
+              </template>
+              <div v-else class="tiny">
+                {{ f.status === 'pending' ? '排队中（等并列告警到齐）' : '调查中，稍后自动刷新' }}
+              </div>
             </div>
           </div>
 

@@ -10,6 +10,7 @@ package ticket
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -25,13 +26,30 @@ type TicketAlert struct {
 	FaultClass  string    `json:"fault_class"`
 	FirstSeen   time.Time `json:"first_seen"`
 	LastSeen    time.Time `json:"last_seen"`
+
+	// 以下是给根因分析用的证据字段，页面不依赖（缺了只是降级）。
+	Severity    string            `json:"severity"`
+	Target      string            `json:"target"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	FiredAt     *time.Time        `json:"fired_at,omitempty"`
+	RecoveredAt *time.Time        `json:"recovered_at,omitempty"`
+	// RuleForSeconds 规则要求条件持续多久才触发。反推症状起点失败时，
+	// 模型至少要按「触发时间 - for」估算，所以这个值本身就有用。
+	RuleForSeconds int    `json:"rule_for_seconds"`
+	RuleNote       string `json:"rule_note"`
+	// SymptomStartedAt 反推出来的指标真实起点；nil 表示没反推出来。
+	// SymptomSource=persistent 表示指标在可信窗口之前就已越界，不是本次故障起点。
+	SymptomStartedAt *time.Time `json:"symptom_started_at,omitempty"`
+	SymptomSource    string     `json:"symptom_source"`
 }
 
 // Alerts 取一张单关联的告警，正在响的排前面。
 func (s *Store) Alerts(ctx context.Context, ticketID string) ([]TicketAlert, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT fingerprint, rule_id, rule_name, app_id, app_service, status, value,
-		       role, fault_class, first_seen, last_seen
+		       role, fault_class, first_seen, last_seen,
+		       severity, target, labels, fired_at, recovered_at,
+		       rule_for_seconds, rule_note, symptom_started_at, symptom_source
 		FROM core_ticket_alerts
 		WHERE ticket_id = $1
 		ORDER BY (status = 'firing') DESC, first_seen`, ticketID)
@@ -43,13 +61,30 @@ func (s *Store) Alerts(ctx context.Context, ticketID string) ([]TicketAlert, err
 	out := make([]TicketAlert, 0, 4)
 	for rows.Next() {
 		var a TicketAlert
+		var labels []byte
 		if err := rows.Scan(&a.Fingerprint, &a.RuleID, &a.RuleName, &a.AppID, &a.AppService,
-			&a.Status, &a.Value, &a.Role, &a.FaultClass, &a.FirstSeen, &a.LastSeen); err != nil {
+			&a.Status, &a.Value, &a.Role, &a.FaultClass, &a.FirstSeen, &a.LastSeen,
+			&a.Severity, &a.Target, &labels, &a.FiredAt, &a.RecoveredAt,
+			&a.RuleForSeconds, &a.RuleNote, &a.SymptomStartedAt, &a.SymptomSource); err != nil {
 			return nil, err
 		}
+		a.Labels = decodeLabels(labels)
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// decodeLabels 把 jsonb 解成 map。解析失败当空：标签是增强信息，
+// 坏了不该让整张工单打不开。
+func decodeLabels(b []byte) map[string]string {
+	if len(b) == 0 {
+		return nil
+	}
+	var m map[string]string
+	if json.Unmarshal(b, &m) != nil {
+		return nil
+	}
+	return m
 }
 
 // AlertCounts 批量取「关联告警总数 / 其中还在响的」。列表页据此显示 1/3。

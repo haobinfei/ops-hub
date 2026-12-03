@@ -1,0 +1,23 @@
+# 根因分析执行器镜像：只有 rcad 二进制。
+#
+# 与 cored 分开打镜像的理由不是「微服务化」，是生命周期：
+#   - RCA 是长任务，cored 发版重启不该打断正在跑的调查；
+#   - 它要访问 Holmes / VM / Loki，任何一个变慢都不该占住工单接口的协程；
+#   - 单独扩缩：告警高峰时可以只加 rcad 副本（领取靠 SKIP LOCKED，天然安全）。
+#
+# 不需要 terraform / git，也没有任何云凭证，镜像保持最小。
+
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+RUN go env -w GOPROXY=https://goproxy.cn,direct GOTOOLCHAIN=local
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/rcad ./cmd/rcad
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates && adduser -D -u 10001 opshub
+WORKDIR /app
+COPY --from=build /out/rcad /app/rcad
+USER opshub
+ENTRYPOINT ["/app/rcad"]

@@ -38,6 +38,12 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 	// 而且按 service 聚合的规则根本没有 pod 可 join。
 	s.Apps.Enrich(ctx, ev.Labels)
 
+	// cluster 是 RCA 每条查询的过滤条件，不能靠「指标里刚好带了」。
+	// 规则文件里写了的，落到标签上；已经有的不覆盖（外部标签优先）。
+	if c := strings.TrimSpace(ev.Rule.Cluster); c != "" && ev.Labels != nil && ev.Labels["cluster"] == "" {
+		ev.Labels["cluster"] = c
+	}
+
 	if ev.Rule.TeamName == "" {
 		return fmt.Errorf("规则 %s 没写 team_name（团队名）", ev.Rule.ID)
 	}
@@ -80,7 +86,7 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		Fingerprint: ticketFingerprint(ev),
 		RuleName:    name,
 		RuleID:      ev.Rule.ID,
-		TeamName:   ev.Rule.TeamName,
+		TeamName:    ev.Rule.TeamName,
 		Status:      status,
 		Severity:    sev,
 		Title:       title,
@@ -89,6 +95,8 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		Value:       ev.Value,
 		Labels:      ev.Labels,
 		At:          ev.At,
+		RuleFor:     ev.Rule.For,
+		RuleNote:    strings.TrimSpace(ev.Rule.Annotations["summary"]),
 	})
 	if err != nil {
 		return err

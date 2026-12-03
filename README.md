@@ -10,8 +10,10 @@ web/        前端：Vue 3 + Vite + vue-router（hash 路由）
   src/data/       尚未接后端的示例数据
 cmd/authd   认证服务入口
 cmd/tfrun   Terraform 执行器：抢任务、跑 terraform、回写结果
+cmd/rcad    根因分析执行器：自动入队、反推症状起点、调 Holmes、写结果
 internal/auth           登录、会话、OIDC、用户与组、OIDC 客户端
 internal/iac            基础设施域：工作区/运行/云账号、执行器、日志存储
+internal/rca            根因分析：证据组装、模型调用、症状反推、排查手册
 internal/platform/...   config / db（含迁移）
 ```
 
@@ -39,6 +41,7 @@ internal/platform/...   config / db（含迁移）
 | `ss-vip/ops-hub-auth` | authd 二进制（只做认证） | 8080（只对内） |
 | `ss-vip/ops-hub-web` | nginx + Vite 产物 | 8080（对外） |
 | `ss-vip/ops-hub-tfrun` | tfrun + terraform + git（不对外） | 无 |
+| `ss-vip/ops-hub-rcad` | rcad：根因分析 worker（不对外） | 无 |
 
 web 的 nginx 把 `/api`、`/oauth`、`/.well-known` 反代到 auth——**必须同源**，否则会话 cookie 要改成 `SameSite=None` 并配 CORS。
 
@@ -97,6 +100,37 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 | `TF_BIN` | `terraform` | terraform 二进制路径 |
 | `PLAN_TIMEOUT` / `APPLY_TIMEOUT` | `20m` / `60m` | 超时先 SIGINT 保存 state，再 SIGKILL |
 
+## 根因分析（RCA）
+
+工单详情页的「AI 候选根因」：模型（Holmes，带指标 / 日志 / 链路工具）给出 1~3 条候选根因、证据和真假判定（真故障 / 阈值问题 / 证据不足），人工采纳后写回 `root_cause`。
+
+**不是「一键出结论」，三个角色刻意分开：**
+
+- `cored` 只做短动作：手动触发插一行 `rca_finding`（pending）、读结果、采纳
+- `rcad` 常驻 worker：给最近 30 分钟内、还没有调查记录的 S1/S2 告警单自动入队 → 排队期间反推症状起点 → 到点领取 → 调 Holmes → 写结果
+- 前端只轮询：有 pending/running 时每 5 秒拉一次，全部终态就停
+
+为什么拆进程：调查几十秒到几分钟，放在 API 进程里任何一个外部依赖变慢都会拖住工单接口，而且 cored 每次发版都会打断正在跑的调查。两者只通过 PG 通信，不引消息队列。
+
+**平台自己先查一遍**（不消耗模型的工具预算）：preflight（集群标签 / Redis / PG / Pod / 节点 / 重启 / 熔断日志）、服务拓扑（Istio 或 OTel）、症状起点反推（规则 `expr` + `for` 反查 VM）、按规则名匹配排查手册、同团队历史根因。
+
+降级是逐项的：没配 VM 就没有拓扑 / preflight / 反推；没配 Loki 就跳过熔断探测；`HOLMES_URL` 为空则整块关闭，建单与工单流程完全不受影响。
+
+运维注意：`rca_finding` 里 `status='pending' AND not_before < now() - 10min` 持续大于 0，说明 rcad 没在跑（或 Holmes 不可达），应当告警——否则表现只是「AI 分析怎么不出了」。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `HOLMES_URL` | 必填（rcad） | 模型服务地址；为空 = 整块关闭（cored 的接口返回 503） |
+| `HOLMES_MODEL` | `deepseek` | modelList 里的别名 |
+| `RCA_MIN_SEVERITY` | `S2` | 自动调查的最低级别；S1 立即跑，S2 排队 |
+| `RCA_DELAY` | `90s` | S2 的排队延迟，等同一团队的并列告警到齐 |
+| `RCA_TIMEOUT` | `180s` | 单次调查上限 |
+| `VICTORIAMETRICS_URL` | 空 | 拓扑 / preflight / 症状反推；空则跳过 |
+| `LOKI_URL` | 空 | 熔断日志探测；空则跳过 |
+| `ALERT_RULES_DIR` | `/etc/alerts` | 与 alertd 同一份规则 ConfigMap |
+
+排查手册存在 `rca_playbook`，本版没有管理页，用 SQL 维护；命中的规则名由 PG 正则 `~` 匹配。目前只种子了 OOM 一类，其余按现场经验逐步补。
+
 ## 接口
 
 **会话**
@@ -132,6 +166,14 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 apply **不是**独立接口：必须带 `plan_run_id`，指向一条 `planned` 的计划。
 能力：`iac:read` / `iac:plan` / `iac:apply` / `iac:admin`（destroy 另需工作区开启 `allow_destroy`）。
 
+**根因分析**
+
+- `GET  /api/v1/tickets/{id}/rca` → `{enabled, findings}`（要 `ticket:read`）
+- `POST /api/v1/tickets/{id}/rca` 手动触发一次调查（要 `rca:analyze`；已有调查在跑返回 409）
+- `POST /api/v1/tickets/{id}/rca/{fid}/accept` 采纳为根因结论（要 `rca:analyze`）
+
+`rca:analyze` 与 `ticket:write` 分开：发起调查会消耗模型额度、采纳会改工单结论，只读审计角色能看到历史结论但不该顺手点一下。
+
 支持的 scope：`openid` `profile` `email` `groups` `offline_access`。
 public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_basic` 与 `client_secret_post`。
 
@@ -154,6 +196,7 @@ public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_
 - 会话校验在路由守卫里：刷新任何深链先打一次 `/api/v1/auth/me`，401 就跳登录并带上 `next`
 - 能力清单只用于渲染导航与按钮；`can()` 是体验优化，不是权限边界
 - 「用户」tab 已接真实接口（列表 / 新建 / 改角色 / 启停 / 重置密码）；其余 tab 仍是示例数据，页面右上角有标注
+- 工单抽屉里的「AI 候选根因」接真实接口：状态、真假判定、摘要/完整分析、证据链、告警快照、采纳
 
 ## 扩展点（加东西时改哪里）
 
@@ -172,6 +215,7 @@ public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_
 ## 还没做
 
 - 只做了认证与用户管理；`web` 里的「角色与权限 / 应用接入 / 变更记录」仍是示例数据
+- RCA 只做了核心闭环：没有追问 / 自由提问、没有排查手册管理页、没有历史结论的向量召回（当前退化成「同团队最近 5 条」）
 - 没有 MFA、密码重置邮件、会话列表（踢下线）
 - 没有 SCIM / LDAP 联邦
 - 多副本时登录限速是进程内的，要全局一致得接 Redis

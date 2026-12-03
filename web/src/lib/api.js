@@ -60,6 +60,10 @@ export const api = {
   },
   getTicket: (id) => request(`/api/v1/tickets/${id}`),
   ticketEvents: (id) => request(`/api/v1/tickets/${id}/events`),
+  ticketRCA: (id) => request(`/api/v1/tickets/${id}/rca`),
+  triggerRCA: (id) => request(`/api/v1/tickets/${id}/rca`, { method: 'POST' }),
+  acceptRCA: (id, fid) =>
+    request(`/api/v1/tickets/${id}/rca/${fid}/accept`, { method: 'POST' }),
   createTicket: (payload) => request('/api/v1/tickets', { method: 'POST', body: JSON.stringify(payload) }),
   claimTicket: (id) => request(`/api/v1/tickets/${id}/claim`, { method: 'POST' }),
   assignTicket: (id, assignee_email, assignee_name) =>

@@ -28,6 +28,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
+	"github.com/haobinfei/ops-hub/internal/rca"
 )
 
 type Config struct {
@@ -47,6 +48,7 @@ type Server struct {
 	authz       *authz.Engine
 	groups      *authz.Store
 	faultTree   *faulttree.Resolver
+	rca         *rca.Service
 	iac         *iac.Store
 	artifacts   artifact.Store
 	mux         *http.ServeMux
@@ -64,9 +66,10 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		return nil, err
 	}
 	ft := faulttree.NewResolver(pool)
+	ts := ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool))
 	s := &Server{
 		cfg:         cfg,
-		tickets:     ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool)),
+		tickets:     ts,
 		vm:          newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
 		gl:          newGitlabClient(os.Getenv("GITLAB_URL"), os.Getenv("GITLAB_TOKEN")),
 		effiProject: envOr("EFFI_PROJECT_ID", "9"),
@@ -74,6 +77,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		authz:       engine,
 		groups:      as,
 		faultTree:   ft,
+		rca:         rca.New(pool, ts, rcaConfig()),
 		iac:         iac.NewStore(pool),
 		artifacts:   openArtifacts(),
 		mux:         http.NewServeMux(),
@@ -106,6 +110,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/close", s.handleCloseTicket)
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/comments", s.handleCommentTicket)
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/events", s.handleTicketEvents)
+	// 根因分析：读/触发/采纳。执行在 rcad，这里只做短动作。
+	s.mux.HandleFunc("GET /api/v1/tickets/{id}/rca", s.handleListRCA)
+	s.mux.HandleFunc("POST /api/v1/tickets/{id}/rca", s.handleTriggerRCA)
+	s.mux.HandleFunc("POST /api/v1/tickets/{id}/rca/{fid}/accept", s.handleAcceptRCA)
 	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
 	s.mux.HandleFunc("GET /api/v1/silences", s.handleListSilences)
 	s.mux.HandleFunc("POST /api/v1/silences", s.handleCreateSilence)

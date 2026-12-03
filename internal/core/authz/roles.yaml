@@ -24,6 +24,7 @@ roles:
       - asset:read
       - ticket:read
       - ticket:write
+      - rca:analyze
       - iac:read
       - iac:plan
 

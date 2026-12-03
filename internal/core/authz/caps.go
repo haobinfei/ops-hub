@@ -20,6 +20,9 @@ const (
 
 	TicketRead  = "ticket:read"
 	TicketWrite = "ticket:write"
+	// 根因分析会消耗模型额度，和「能改工单」分开：
+	// 只读审计、发布工程师不该顺手点一下就把钱花掉。
+	RCAnalyze = "rca:analyze"
 
 	// 基础设施域（Terraform）。apply 与 destroy 是「会改变云上资源」的动作，
 	// 与「能看」严格分开：只读审计角色不该有 iac:plan 之外的东西。
@@ -38,7 +41,7 @@ var All = map[string]struct{}{
 	JobRead: {}, JobExecute: {},
 	ReleaseRead: {}, ReleaseCreate: {},
 	AssetRead: {}, AssetExport: {}, AssetWrite: {},
-	TicketRead: {}, TicketWrite: {},
+	TicketRead: {}, TicketWrite: {}, RCAnalyze: {},
 	IACRead: {}, IACPlan: {}, IACApply: {}, IACManage: {},
 	IAMManage: {}, AuditRead: {},
 }

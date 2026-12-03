@@ -12,6 +12,7 @@ opsHub:
   coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-1f66b58
   webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-1f66b58
   tfrunImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun:sha-1f66b58
+  rcadImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad:sha-1f66b58
 
   domain: hub.ss-vip.cn
   # OIDC issuer 必须是浏览器能访问的地址，token 里的 iss 用它
@@ -96,6 +97,29 @@ opsHub:
     resources:
       requests: { cpu: 100m, memory: 256Mi }
       limits: { cpu: "2", memory: 2Gi }
+
+  # 根因分析执行器。空 holmesURL = 整体关闭（cored 的 RCA 接口返回 503），
+  # 建单、工单流程完全不受影响。
+  #
+  # Holmes 是带工具集的模型服务，部署在 gitops 的 templates/80-holmes.yaml
+  # （namespace holmes，只有 ClusterIP）。模型调用是长任务，所以单独一个
+  # Deployment：cored 发版重启不打断调查，告警高峰时可以单独加副本
+  # （领取任务用 FOR UPDATE SKIP LOCKED，多副本天然安全）。
+  rcad:
+    # 首次上线先 0：等 CI 把 ops-hub-rcad 镜像构建出来、tag 回写后再开。
+    # 否则 ArgoCD 会先用一个不存在的 tag 建 Pod，卡在 ImagePullBackOff。
+    replicas: 0
+    configVersion: "1"
+    holmesURL: "http://holmes-holmes.holmes.svc"
+    holmesModel: "deepseek"
+    # 自动调查的最低级别：S1 立即跑，S2 排队 delay 等同一团队的并列告警。
+    # S3 只能手动触发——避免把模型额度花在大量低优先级告警上。
+    minSeverity: "S2"
+    delay: 90s
+    timeout: 180s
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 512Mi }
 
   web:
     replicas: 1

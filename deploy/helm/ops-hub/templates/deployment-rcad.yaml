@@ -1,0 +1,75 @@
+# 根因分析执行器（rcad）。
+#
+# 它不对外提供 HTTP，只做三件事：自动入队、反推症状起点、调 Holmes 写结果。
+# 因此没有 Service、没有探针——挂了 K8s 会重启，堆积的 pending 在下一轮被领取。
+#
+# 与 cored 共用数据库和告警规则 ConfigMap，但不共享进程：
+# RCA 是长任务，不能因为一次模型调用慢就把工单接口拖住。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-hub-rcad
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-rcad
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  replicas: {{ .Values.opsHub.rcad.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ops-hub-rcad
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ops-hub-rcad
+        app.kubernetes.io/part-of: ops-hub
+      annotations:
+        # 改这个值 = 让 rcad 滚动重启。改了 Secret 里的模型凭据后必须 +1，
+        # 否则进程里还是旧的环境变量。
+        ops-hub.io/config-version: {{ .Values.opsHub.rcad.configVersion | default "1" | quote }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: rcad
+          image: {{ .Values.opsHub.rcadImage }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.dbSecret }}
+                  key: DATABASE_DSN
+            # 空 = 整体关闭：rcad 启动即退出，cored 的 RCA 接口返回 503。
+            - name: HOLMES_URL
+              value: {{ .Values.opsHub.rcad.holmesURL | quote }}
+            - name: HOLMES_MODEL
+              value: {{ .Values.opsHub.rcad.holmesModel | default "deepseek" | quote }}
+            # 自动触发门槛与排队延迟：S1 立即跑，S2 等 delay 让并列告警到齐。
+            - name: RCA_MIN_SEVERITY
+              value: {{ .Values.opsHub.rcad.minSeverity | default "S2" | quote }}
+            - name: RCA_DELAY
+              value: {{ .Values.opsHub.rcad.delay | default "90s" | quote }}
+            - name: RCA_TIMEOUT
+              value: {{ .Values.opsHub.rcad.timeout | default "180s" | quote }}
+            # 与 alertd / core 共用同一份规则 ConfigMap：症状反推要读规则的
+            # expr 与 for，读的是配置即代码的那一份，不是数据库。
+            - name: ALERT_RULES_DIR
+              value: /etc/alerts
+            - name: VICTORIAMETRICS_URL
+              value: {{ .Values.opsHub.alertd.vmURL | quote }}
+            - name: LOKI_URL
+              value: {{ .Values.opsHub.alertd.lokiURL | quote }}
+          resources: {{- toYaml .Values.opsHub.rcad.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: alert-rules, mountPath: /etc/alerts, readOnly: true }
+      volumes:
+        - name: alert-rules
+          configMap:
+            name: {{ .Values.opsHub.alertd.rulesConfigMap }}
+            optional: true
