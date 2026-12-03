@@ -14,7 +14,7 @@ type AlertView struct {
 	Fingerprint  string            `json:"fingerprint"`
 	RuleName     string            `json:"rule_name"`
 	RuleID       string            `json:"rule_id"`
-	TeamName  string            `json:"team_name"`
+	TeamName     string            `json:"team_name"`
 	Value        float64           `json:"value"`
 	Target       string            `json:"target"`
 	Labels       map[string]string `json:"labels"`
@@ -30,16 +30,16 @@ type AlertView struct {
 
 // AlertEventView 是事件流，用于「最近触发」列表。
 type AlertEventView struct {
-	Fingerprint string `json:"fingerprint"`
-	RuleName    string `json:"rule_name"`
-	RuleID      string `json:"rule_id"`
-	TeamName string `json:"team_name"`
-	Status      string `json:"status"`
+	Fingerprint string  `json:"fingerprint"`
+	RuleName    string  `json:"rule_name"`
+	RuleID      string  `json:"rule_id"`
+	TeamName    string  `json:"team_name"`
+	Status      string  `json:"status"`
 	Value       float64 `json:"value"`
-	Target      string `json:"target"`
-	AppID       string `json:"app_id"`
-	AppService  string `json:"app_service"`
-	At          string `json:"at"`
+	Target      string  `json:"target"`
+	AppID       string  `json:"app_id"`
+	AppService  string  `json:"app_service"`
+	At          string  `json:"at"`
 }
 
 // AppRollup 是「一个应用现在有几条告警」的聚合视图。

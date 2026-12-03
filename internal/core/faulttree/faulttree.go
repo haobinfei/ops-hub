@@ -1,8 +1,9 @@
 // Package faulttree 故障树（简化版）：故障分类 + 因果归因。
 //
 // 不搬 portal 的完整树引擎，只做两件事：
-//   分类（Classify）：规则名 → 故障类别（node/k8s/dependency/service/traffic）
-//   归因（RootCause）：因果边 from → to，from 成立时 to 的告警降级为 evidence
+//
+//	分类（Classify）：规则名 → 故障类别（node/k8s/dependency/service/traffic）
+//	归因（RootCause）：因果边 from → to，from 成立时 to 的告警降级为 evidence
 //
 // 配置存 DB（fault_classes / fault_edges / fault_rule_map 三张表），
 // 进程内存缓存 + 30s 轮询失效，页面改完半分钟内生效，不发版。

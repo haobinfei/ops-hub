@@ -83,10 +83,10 @@ func (s *Server) handleEffiApps(w http.ResponseWriter, r *http.Request) {
 			cCPU += u.CPUCores
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"apps":         apps,
-			"unmanaged":    unmanaged,
-			"cluster_mem":  cMem,
-			"cluster_cpu":  cCPU,
+			"apps":        apps,
+			"unmanaged":   unmanaged,
+			"cluster_mem": cMem,
+			"cluster_cpu": cCPU,
 		})
 	})(w, r)
 }

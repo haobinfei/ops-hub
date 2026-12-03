@@ -18,22 +18,22 @@ func TestLoadRolesValidatesCaps(t *testing.T) {
 
 func TestMatchScope(t *testing.T) {
 	scopes := []Scope{
-		{Type: "team", ID: "serving", Caps: []string{"job:approve"}},
+		{Type: "team", ID: "serving", Caps: []string{"job:execute"}},
 		{Type: "team", ID: "data", Caps: []string{"job:read"}},
 	}
 
 	cases := []struct {
-		name    string
-		global  []string
-		group   string
-		cap     string
-		want    bool
+		name   string
+		global []string
+		group  string
+		cap    string
+		want   bool
 	}{
 		{"全局通配放行任何资源", []string{"*"}, "serving", "asset:write", true},
 		{"全局具体能力放行", []string{"job:read"}, "anything", "job:read", true},
-		{"组内能力只在组内生效", []string{"job:read"}, "serving", "job:approve", true},
-		{"组内能力不外溢", []string{"job:read"}, "data", "job:approve", false},
-		{"没有归属就只剩全局", []string{"job:read"}, "", "job:approve", false},
+		{"组内能力只在组内生效", []string{"job:read"}, "serving", "job:execute", true},
+		{"组内能力不外溢", []string{"job:read"}, "data", "job:execute", false},
+		{"没有归属就只剩全局", []string{"job:read"}, "", "job:execute", false},
 		{"没有任何角色的人一律拒绝", nil, "serving", "asset:write", false},
 	}
 	for _, c := range cases {

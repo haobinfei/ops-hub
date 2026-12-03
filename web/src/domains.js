@@ -8,10 +8,6 @@ export const DOMAINS = [
     cap: null, pages: [], view: () => import('./views/Home.vue'),
   },
   {
-    key: 'approve', name: '审批', path: '/approve', pattern: '/approve/:id?', icon: 'inbox', group: 'workbench', kind: 'shell',
-    cap: null, pages: [], badge: 'approvals', view: () => import('./views/Approve.vue'),
-  },
-  {
     key: 'ticket', name: '工单', path: '/ticket', pattern: '/ticket/:id?', icon: 'ticket', group: 'domain', kind: 'service',
     cap: 'ticket:read', pages: [], view: () => import('./views/Tickets.vue'),
   },

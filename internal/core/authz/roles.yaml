@@ -33,7 +33,6 @@ roles:
       - job:read
       - release:read
       - release:create
-      - release:approve
       - asset:read
       - ticket:read
 

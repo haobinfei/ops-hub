@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	ErrBadState = errors.New("当前状态不允许这个操作")
+	ErrBadState  = errors.New("当前状态不允许这个操作")
 	ErrForbidden = errors.New("无权操作")
 )
 
@@ -29,7 +29,7 @@ type Event struct {
 type NewTicket struct {
 	Title       string
 	Description string
-	TeamName string
+	TeamName    string
 	Severity    string
 	CreatorMail string
 	CreatorName string

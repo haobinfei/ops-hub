@@ -23,7 +23,7 @@ type RuleView struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Severity   string `json:"severity"`
-	TeamName  string `json:"team"`
+	TeamName   string `json:"team"`
 	Datasource string `json:"datasource"`
 	Expr       string `json:"expr"`
 	ForSec     int    `json:"for_sec"`

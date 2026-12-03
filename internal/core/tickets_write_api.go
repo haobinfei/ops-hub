@@ -22,7 +22,7 @@ func (s *Server) canWrite(r *http.Request, id *Identity, groupID string) bool {
 type createTicketReq struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
-	TeamName string `json:"team_name"`
+	TeamName    string `json:"team_name"`
 	Severity    string `json:"severity"`
 }
 

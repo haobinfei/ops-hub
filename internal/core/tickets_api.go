@@ -84,12 +84,12 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"tickets":   list,
-			"groups":    allowed,     // 当前筛选后可见的团队
+			"tickets":    list,
+			"groups":     allowed,    // 当前筛选后可见的团队
 			"all_groups": allAllowed, // 全部可见团队（新建工单下拉）
-			"my_teams":  id.Groups,   // 我所属的团队（默认值给前端）
-			"total":     total,
-			"offset":    offset,
+			"my_teams":   id.Groups,  // 我所属的团队（默认值给前端）
+			"total":      total,
+			"offset":     offset,
 		})
 	})(w, r)
 }

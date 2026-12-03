@@ -80,8 +80,8 @@ type Subject struct {
 // 这里指的是**团队**作用域。值本身不改：工单/告警/规则/绑定里存的全是这个
 // 字符串，改了要全量迁移，且外部调用方会断。
 type Scope struct {
-	Type  string   `json:"type"`  // global | team_name（= 团队作用域，见上）
-	ID    string   `json:"id"`    // 团队 id，global 时为空
+	Type  string   `json:"type"` // global | team_name（= 团队作用域，见上）
+	ID    string   `json:"id"`   // 团队 id，global 时为空
 	Caps  []string `json:"caps"`
 	Roles []string `json:"roles"`
 }

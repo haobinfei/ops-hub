@@ -4,11 +4,10 @@
 // 约定：每个方法返回纯数据，不做权限过滤（过滤在视图/store 里用 can() 做）。
 import { api } from './api';
 import {
-  APPROVALS, ALERTS, RELEASES, ASSETS, CLIENTS, CHANGES, ROLES, PEOPLE, INDEX,
+  ALERTS, RELEASES, ASSETS, CLIENTS, CHANGES, ROLES, PEOPLE, INDEX,
 } from '../data/mock';
 
 export const ds = {
-  approvals: () => [...APPROVALS],
   alerts: () => ALERTS,
   releases: () => RELEASES,
   assets: () => ASSETS,

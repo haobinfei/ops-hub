@@ -26,11 +26,11 @@ import (
 
 // Middleware 一个中间件实例。
 type Middleware struct {
-	Kind      string  `json:"kind"` // postgresql / redis
-	Name      string  `json:"name"` // pod 名
-	Namespace string  `json:"namespace"`
-	Team      string  `json:"team"`
-	Up        bool    `json:"up"`
+	Kind      string `json:"kind"` // postgresql / redis
+	Name      string `json:"name"` // pod 名
+	Namespace string `json:"namespace"`
+	Team      string `json:"team"`
+	Up        bool   `json:"up"`
 	// 通用健康指标（按 kind 取值，缺的留 0）
 	SizeBytes  float64 `json:"size_bytes,omitempty"`  // PG 数据量
 	Conns      float64 `json:"conns,omitempty"`       // PG 连接数
@@ -48,10 +48,10 @@ type Middleware struct {
 //
 // 这样服务器管理只有一套机制：所有机器（含集群内节点）都装 agent。
 type Node struct {
-	Name        string  `json:"name"`
-	CPUCores    float64 `json:"cpu_cores"`
-	MemBytes    float64 `json:"mem_bytes"`
-	MemUsed     float64 `json:"mem_used"`
+	Name     string  `json:"name"`
+	CPUCores float64 `json:"cpu_cores"`
+	MemBytes float64 `json:"mem_bytes"`
+	MemUsed  float64 `json:"mem_used"`
 	// agent 上报（机器自报的事实）
 	Agent         bool       `json:"agent"`
 	AgentOnline   bool       `json:"agent_online"`

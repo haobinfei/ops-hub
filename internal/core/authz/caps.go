@@ -10,11 +10,9 @@ const (
 
 	JobRead    = "job:read"
 	JobExecute = "job:execute"
-	JobApprove = "job:approve"
 
-	ReleaseRead    = "release:read"
-	ReleaseCreate  = "release:create"
-	ReleaseApprove = "release:approve"
+	ReleaseRead   = "release:read"
+	ReleaseCreate = "release:create"
 
 	AssetRead   = "asset:read"
 	AssetExport = "asset:export"
@@ -30,8 +28,8 @@ const (
 // All 是全部能力的白名单，用于校验 roles.yaml 里没有拼错的名字。
 var All = map[string]struct{}{
 	AlertRead: {}, AlertSilence: {},
-	JobRead: {}, JobExecute: {}, JobApprove: {},
-	ReleaseRead: {}, ReleaseCreate: {}, ReleaseApprove: {},
+	JobRead: {}, JobExecute: {},
+	ReleaseRead: {}, ReleaseCreate: {},
 	AssetRead: {}, AssetExport: {}, AssetWrite: {},
 	TicketRead: {}, TicketWrite: {},
 	IAMManage: {}, AuditRead: {},

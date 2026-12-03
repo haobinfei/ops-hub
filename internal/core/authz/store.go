@@ -22,11 +22,11 @@ type Binding struct {
 // Team 团队。团队概念已消掉：团队（groups 表）是唯一身份，
 // 它既管成员（group_members）又管资源作用域（core_team_ns.team_name）。
 type Team struct {
-	ID          string      `json:"id"`   // groups.id 的 uuid 字符串
-	Name        string      `json:"name"` // groups.name，如 serving/platform
-	Description string      `json:"description"`
-	Source      string      `json:"source"` // manual / feishu / ldap
-	Namespaces  []string    `json:"namespaces"`
+	ID          string       `json:"id"`   // groups.id 的 uuid 字符串
+	Name        string       `json:"name"` // groups.name，如 serving/platform
+	Description string       `json:"description"`
+	Source      string       `json:"source"` // manual / feishu / ldap
+	Namespaces  []string     `json:"namespaces"`
 	Members     []TeamMember `json:"members"`
 }
 

@@ -21,7 +21,6 @@ const groups = computed(() => {
     .filter((g) => g.items.length);
 });
 
-const todoCount = computed(() => store.approvals.filter((a) => can(a.cap)).length);
 const capCount = computed(() =>
   store.caps.includes('*') ? `全部 ${ALL_CAPS.length} 项` : `${store.caps.length} / ${ALL_CAPS.length}`,
 );
@@ -90,28 +89,9 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
     </div>
 
     <div class="tools">
-      <button class="iconbtn" title="待办" @click.stop="toggle('bell')">
-        <Icon name="bell" :size="16" />
-        <span v-if="todoCount" class="badge">{{ todoCount }}</span>
-      </button>
       <button class="iconbtn" title="账号" @click.stop="toggle('user')">
         <span class="avatar">{{ initials() }}</span>
       </button>
-    </div>
-
-    <div class="panel" :class="{ on: store.panels.bell }" id="panel-bell" @click.stop>
-      <div class="ph"><h3>待我处理</h3><span>{{ todoCount }} 条</span></div>
-      <template v-if="todoCount">
-        <div v-for="a in store.approvals.filter((x) => can(x.cap))" :key="a.id" class="taskrow">
-          <span class="dtag">{{ a.d }}</span>
-          <div>
-            <div class="tt">{{ a.t }}</div>
-            <div class="ts">{{ a.by }} · 等待 {{ a.wait }} 分钟</div>
-          </div>
-          <button class="btn ghost sm go" @click="openResult('/approve/' + a.id)">处理</button>
-        </div>
-      </template>
-      <div v-else class="taskrow"><div class="ts">没有需要你处理的事。你的能力清单里不含审批类权限。</div></div>
     </div>
 
     <div class="panel" :class="{ on: store.panels.user }" id="panel-user" @click.stop>

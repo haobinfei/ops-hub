@@ -6,9 +6,9 @@ package ticket
 
 import (
 	"context"
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"errors"
 	"fmt"
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,7 +23,7 @@ type Ticket struct {
 	Status        string     `json:"status"`
 	Severity      string     `json:"severity"`
 	Source        string     `json:"source"`
-	TeamName   string     `json:"team_name"`
+	TeamName      string     `json:"team_name"`
 	AppID         string     `json:"app_id"`
 	AppService    string     `json:"app_service"`
 	AppTier       string     `json:"app_tier"`
@@ -35,15 +35,15 @@ type Ticket struct {
 	AssignedAt    *time.Time `json:"assigned_at,omitempty"`
 	ReopenCount   int        `json:"reopen_count"`
 	// 关联告警统计，列表页显示「1/3 在响」。不落库，列表时批量算。
-	AlertTotal  int `json:"alert_total"`
-	AlertFiring int `json:"alert_firing"`
-	Resolution    string     `json:"resolution"`
-	Review        string     `json:"review"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	AckedAt       *time.Time `json:"acknowledged_at,omitempty"`
-	ResolvedAt    *time.Time `json:"resolved_at,omitempty"`
-	ClosedAt      *time.Time `json:"closed_at,omitempty"`
+	AlertTotal  int        `json:"alert_total"`
+	AlertFiring int        `json:"alert_firing"`
+	Resolution  string     `json:"resolution"`
+	Review      string     `json:"review"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	AckedAt     *time.Time `json:"acknowledged_at,omitempty"`
+	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
+	ClosedAt    *time.Time `json:"closed_at,omitempty"`
 }
 
 var ErrNotFound = errors.New("工单不存在")

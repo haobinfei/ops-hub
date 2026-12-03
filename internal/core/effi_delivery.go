@@ -64,14 +64,14 @@ func (g *gitlabClient) get(ctx context.Context, path string, out any) error {
 }
 
 type glPipeline struct {
-	ID        int     `json:"id"`
-	Status    string  `json:"status"`
-	Ref       string  `json:"ref"`
-	Source    string  `json:"source"`
-	SHA       string  `json:"sha"`
-	CreatedAt string  `json:"created_at"` // RFC3339
-	UpdatedAt string  `json:"updated_at"`
-	Duration  *int    `json:"duration"`
+	ID        int    `json:"id"`
+	Status    string `json:"status"`
+	Ref       string `json:"ref"`
+	Source    string `json:"source"`
+	SHA       string `json:"sha"`
+	CreatedAt string `json:"created_at"` // RFC3339
+	UpdatedAt string `json:"updated_at"`
+	Duration  *int   `json:"duration"`
 }
 
 type glCommit struct {

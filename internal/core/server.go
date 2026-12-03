@@ -1,6 +1,6 @@
 // Package core 是运维中枢的业务服务（模块化单体）。
 //
-// 现在只有审批域。后续工单/告警/资产各自一个子包，包之间只通过接口调用，
+// 工单/告警/资产各自一个子包，包之间只通过接口调用，
 // 不跨包读表 —— 这样将来要拆进程时是搬运，不是重写。
 //
 // 认证：core 不自己管登录。它拿浏览器带来的会话 cookie 去问 authd「这是谁」，
@@ -22,7 +22,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/haobinfei/ops-hub/internal/core/approval"
 	"github.com/haobinfei/ops-hub/internal/core/audit"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
@@ -36,7 +35,6 @@ type Config struct {
 
 type Server struct {
 	cfg         Config
-	approvals   *approval.Store
 	tickets     *ticket.Store
 	vm          *vmClient
 	gl          *gitlabClient
@@ -64,7 +62,6 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	ft := faulttree.NewResolver(pool)
 	s := &Server{
 		cfg:         cfg,
-		approvals:   approval.NewStore(pool),
 		tickets:     ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool)),
 		vm:          newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
 		gl:          newGitlabClient(os.Getenv("GITLAB_URL"), os.Getenv("GITLAB_TOKEN")),
@@ -91,9 +88,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
-	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListApprovals)
-	s.mux.HandleFunc("GET /api/v1/approvals/{id}", s.handleGetApproval)
-	s.mux.HandleFunc("POST /api/v1/approvals/{id}/decide", s.handleDecide)
 	s.mux.HandleFunc("GET /api/v1/audit", s.handleAudit)
 	s.mux.HandleFunc("GET /api/v1/tickets", s.handleListTickets)
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}", s.handleGetTicket)
@@ -318,141 +312,6 @@ func (s *Server) requireIdentity(next func(http.ResponseWriter, *http.Request, *
 		}
 		next(w, r, id)
 	}
-}
-
-// ---------- 审批 ----------
-
-func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
-	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		all, err := s.approvals.ListPending(r.Context())
-		if err != nil {
-			log.Printf("查询审批失败: %v", err)
-			writeErr(w, http.StatusInternalServerError, "查询失败")
-			return
-		}
-		// 按「能力 + 资源归属」过滤：有 job:read 但只限某个团队的人，
-		// 不该看到别的组的单子。
-		out := make([]*approval.Approval, 0, len(all))
-		for _, a := range all {
-			ok, err := s.authz.Can(r.Context(), id.subject(), a.Cap, a.Namespace)
-			if err != nil {
-				log.Printf("判定失败 approval=%s: %v", a.ID, err)
-				continue
-			}
-			if ok {
-				out = append(out, a)
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
-	})(w, r)
-}
-
-func (s *Server) handleGetApproval(w http.ResponseWriter, r *http.Request) {
-	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		a, err := s.approvals.Get(r.Context(), r.PathValue("id"))
-		if errors.Is(err, approval.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "审批单不存在")
-			return
-		}
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "查询失败")
-			return
-		}
-		ok, err := s.authz.Can(r.Context(), id.subject(), a.Cap, a.Namespace)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "判定失败")
-			return
-		}
-		if !ok {
-			writeErr(w, http.StatusForbidden, "缺少能力 "+a.Cap)
-			return
-		}
-		writeJSON(w, http.StatusOK, a)
-	})(w, r)
-}
-
-type decideReq struct {
-	Decision string `json:"decision"` // approve | reject
-	Comment  string `json:"comment"`
-}
-
-func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
-	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		approvalID := r.PathValue("id")
-
-		var req decideReq
-		if err := readJSON(r, &req); err != nil {
-			writeErr(w, http.StatusBadRequest, "请求格式错误")
-			return
-		}
-		if req.Decision != "approve" && req.Decision != "reject" {
-			writeErr(w, http.StatusBadRequest, "decision 只能是 approve 或 reject")
-			return
-		}
-		if req.Decision == "reject" && len([]rune(strings.TrimSpace(req.Comment))) < 4 {
-			writeErr(w, http.StatusBadRequest, "驳回要写清原因，至少 4 个字")
-			return
-		}
-
-		a, err := s.approvals.Get(r.Context(), approvalID)
-		if errors.Is(err, approval.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "审批单不存在")
-			return
-		}
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "查询失败")
-			return
-		}
-		ok, err := s.authz.Can(r.Context(), id.subject(), a.Cap, a.Namespace)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "判定失败")
-			return
-		}
-		if !ok {
-			writeErr(w, http.StatusForbidden, "缺少能力 "+a.Cap)
-			return
-		}
-		// 不能批自己发的单。双人审批下这条更是硬要求：
-		// 允许自批，就等于把「两个人」退化成「一个人点两次」。
-		if a.RequesterID != "" && a.RequesterID == id.ID {
-			writeErr(w, http.StatusForbidden, "不能审批自己发起的单子")
-			return
-		}
-
-		updated, err := s.approvals.Decide(r.Context(), approvalID, req.Decision, id.Email, id.ID, req.Comment)
-		if errors.Is(err, approval.ErrConflict) {
-			writeErr(w, http.StatusConflict, "这张单已被处理")
-			return
-		}
-		if errors.Is(err, approval.ErrAlreadyDecided) {
-			writeErr(w, http.StatusConflict, "你已经批过这张单了（双人审批需要另一个人的票）")
-			return
-		}
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "处理失败")
-			return
-		}
-
-		// 票数够了 → 把单据背后的对象真正放出去。
-		// 这一步放在审批域之外，是为了让 approval 包不依赖作业域（否则以后拆进程要返工）。
-		if updated.Status == "approved" && updated.Ref != "" && updated.Domain == jobDomain {
-			if err := s.enqueueRun(r.Context(), updated.Ref); err != nil {
-				// 已批准但没发出去：状态会停在 pending/待下发，作业页能看到并重试。
-				// 不能在这里回滚审批 —— 审批人的决定不能被系统撤销。
-				log.Printf("审批通过但入队失败 approval=%s run=%s: %v", approvalID, updated.Ref, err)
-			}
-		}
-
-		// 审计写失败不影响主流程，但要留痕到日志 —— 别让"批了但没记录"变成静默事件
-		if err := s.audit.Record(r.Context(), id.Email, id.ID, "approval."+req.Decision,
-			"approval", approvalID, map[string]any{
-				"title": a.Title, "domain": a.Domain, "risk": a.Risk, "comment": req.Comment,
-			}); err != nil {
-			log.Printf("审计写入失败 approval=%s: %v", approvalID, err)
-		}
-
-		writeJSON(w, http.StatusOK, updated)
-	})(w, r)
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {

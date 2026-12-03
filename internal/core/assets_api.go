@@ -32,10 +32,10 @@ type Asset struct {
 	// Pods 是实际在跑的 Pod 数（来自 recording rule app:kube_pod_info:count，
 	// 比 kube_deployment_status_replicas_available 可靠 —— 后者在 VM 里查不到）。
 	// Desired 是期望副本数；为 0 表示指标缺失，前端就不显示对比。
-	Pods    float64 `json:"pods"`
-	Desired float64 `json:"desired"`
-	FiringAlerts      int     `json:"firing_alerts"`
-	OpenTickets       int     `json:"open_tickets"`
+	Pods         float64 `json:"pods"`
+	Desired      float64 `json:"desired"`
+	FiringAlerts int     `json:"firing_alerts"`
+	OpenTickets  int     `json:"open_tickets"`
 	// Cataloged 是否带 catalog 身份（没带的算「未纳管」）
 	Cataloged bool `json:"cataloged"`
 }

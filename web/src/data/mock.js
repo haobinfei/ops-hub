@@ -3,7 +3,6 @@
 
 export const SITES = {
   home:    { name: '概览', path: '/home', cap: null },
-  approve: { name: '审批', path: '/approve', cap: null },
   alert:   { name: '告警', path: '/alert', cap: 'alert:read' },
   job:     { name: '作业', path: '/job', cap: 'job:read' },
   release: { name: '效能', path: '/release', cap: 'release:read' },
@@ -19,12 +18,10 @@ export const DOMAINS = [
   { key: 'job', name: '作业', caps: [
     { c: 'job:read', d: '查看模板与执行记录' },
     { c: 'job:execute', d: '发起作业' },
-    { c: 'job:approve', d: '审批他人提交的作业' },
   ]},
   { key: 'release', name: '效能', caps: [
     { c: 'release:read', d: '查看发布单与灰度' },
     { c: 'release:create', d: '创建发布单' },
-    { c: 'release:approve', d: '审批发布' },
   ]},
   { key: 'asset', name: '资产', caps: [
     { c: 'asset:read', d: '查看台账与依赖' },
@@ -45,8 +42,8 @@ export const CAP_DOMAIN = DOMAINS.reduce((acc, d) => {
 }, {});
 
 export const ROLES = [
-  { id: 'sre', name: 'SRE', builtin: true, desc: '平台与中间件的全部能力，可审批高风险作业', caps: [...ALL_CAPS] },
-  { id: 'oncall', name: '值班 oncall', builtin: true, desc: '能处置告警、执行常规作业，不参与审批',
+  { id: 'sre', name: 'SRE', builtin: true, desc: '平台与中间件的全部能力', caps: [...ALL_CAPS] },
+  { id: 'oncall', name: '值班 oncall', builtin: true, desc: '能处置告警、执行常规作业',
     caps: ['alert:read', 'alert:silence', 'job:read', 'job:execute', 'release:read', 'asset:read'] },
   { id: 'release', name: '发布工程师', builtin: true, desc: '负责发布单与灰度，作业域只读',
     caps: ['alert:read', 'job:read', 'release:read', 'release:create', 'release:approve', 'asset:read'] },
@@ -166,8 +163,8 @@ export const JOBS = [
 
 export const TPLS = [
   { n: 'PG 表 VACUUM', d: '回收死元组，对账慢了先跑这个', r: 'low', tag: '低风险' },
-  { n: '建索引（CONCURRENTLY）', d: '在线建索引，不锁表，需审批', r: 'mid', tag: '中风险' },
-  { n: '清 Redis 缓存', d: '按前缀删除，必须双人审批', r: 'high', tag: '高风险' },
+  { n: '建索引（CONCURRENTLY）', d: '在线建索引，不锁表', r: 'mid', tag: '中风险' },
+  { n: '清 Redis 缓存', d: '按前缀删除，影响面大', r: 'high', tag: '高风险' },
   { n: '调整副本数', d: '写 Git 改副本，注意池子乘积', r: 'high', tag: '高风险' },
   { n: '滚动重启', d: 'restartedAt 属于 drift，窗口是两段', r: 'high', tag: '高风险' },
   { n: '清理已完成 Job', d: '清掉 Completed / Failed 的 Job', r: 'low', tag: '低风险' },
@@ -175,7 +172,7 @@ export const TPLS = [
 
 export const RELEASES = [
   { v: 'v1.8.3', app: 'serving-next', st: 'run', sl: '灰度 10% 观察中', by: '费皓斌', tm: '21 分钟' },
-  { v: 'v1.9.0', app: 'home-edge', st: 'warn', sl: '待审批', by: '王锐', tm: '1 小时' },
+  { v: 'v1.9.0', app: 'home-edge', st: 'warn', sl: '待发布', by: '王锐', tm: '1 小时' },
   { v: 'v1.8.2', app: 'serving', st: 'ok', sl: '已完成', by: '李维', tm: '昨天' },
   { v: 'v1.7.9', app: 'home-edge', st: 'bad', sl: '已回滚', by: '王锐', tm: '2 天前' },
 ];
@@ -188,44 +185,7 @@ export const ASSETS = [
   { n: 'gitops', k: '平台组件', env: '本地集群', own: '费皓斌', in: '—', dep: '—', ch: '8 分钟前' },
 ];
 
-export const APPROVALS = [
-  { id: 'AP-2211', d: '作业', domain: 'job', cap: 'job:approve', go: '/job/runs/1022',
-    t: '调整副本数 · serving-next', by: '李维', wait: 27, sla: 30, risk: 'high',
-    reason: '压测要跑 500 并发，绿侧先加一个副本。',
-    impact: '绿侧 2 → 3 副本，连接池 3 × 101 = 303，超过 PG 的 max_connections(200)',
-    params: [{ k: '目标', v: 'serving-next', def: 'serving' }, { k: '副本数', v: '3', def: '2' }],
-    hist: { n: 6, ok: 5, avg: '42s', note: '上一次未同步调 PG 参数，连接被拒，5 分钟后恢复' } },
-  { id: 'AP-2210', d: '作业', domain: 'job', cap: 'job:approve', go: '/job/runs/1025',
-    t: '清 Redis 缓存 · redis-0', by: '王锐', wait: 22, sla: 30, risk: 'high',
-    reason: '大促预热，清掉旧 session 前缀，预计释放 8200 个 key。',
-    impact: '按 session: 前缀删除 8204 个 key，redis-0 上的用户会被踢下线重新登录',
-    params: [{ k: '实例', v: 'redis-0', def: 'redis-0' }, { k: '前缀', v: 'session:', def: '（空）' }, { k: 'dry-run', v: '否', def: '是' }],
-    hist: { n: 9, ok: 9, avg: '12s', note: '近 30 天无事故' } },
-  { id: 'AP-2209', d: '效能', domain: 'release', cap: 'release:approve', go: '/release/list',
-    t: 'v1.9.0 home-edge · 升主侧', by: '王锐', wait: 68, sla: 60, risk: 'mid',
-    reason: '绿侧观察 40 分钟，5xx 0.02%，p99 210ms，判据全过。',
-    impact: '主侧 100% 流量切到 v1.9.0，旧版本保留 30 分钟可回滚',
-    params: [{ k: '版本', v: 'v1.9.0', def: 'v1.8.7' }, { k: '目标', v: 'serving', def: 'serving-next' }],
-    hist: { n: 12, ok: 11, avg: '—', note: '1 次回滚：v1.8.4 因 5xx 超阈值' } },
-  { id: 'AP-2208', d: '资产', domain: 'asset', cap: 'asset:write', go: '/asset/list',
-    t: 'pg-ha 归属变更', by: '王锐', wait: 180, sla: 240, risk: 'low',
-    reason: '李维接手中间件，把 owner 从王锐转给李维。',
-    impact: '只改台账里的 owner 字段，不影响运行中的实例',
-    params: [{ k: '对象', v: 'pg-ha', def: '（空）' }, { k: 'owner', v: '李维', def: '王锐' }],
-    hist: { n: 3, ok: 3, avg: '—', note: '归属变更不影响可用性' } },
-  { id: 'AP-2207', d: '作业', domain: 'job', cap: 'job:approve', go: '/job/runs',
-    t: '清理已完成 Job · fault-demo', by: '定时任务', wait: 4, sla: 60, risk: 'low',
-    reason: '每日清理，保留最近 3 个。',
-    impact: '删除 fault-demo 下 12 个 Completed 状态的 Job，不影响运行中的',
-    params: [{ k: '命名空间', v: 'fault-demo', def: '（空）' }, { k: '保留', v: '3', def: '3' }],
-    hist: { n: 30, ok: 30, avg: '11s', note: '同类作业从未失败' } },
-  { id: 'AP-2206', d: '作业', domain: 'job', cap: 'job:approve', go: '/job/runs',
-    t: '清理已完成 Job · obs', by: '定时任务', wait: 4, sla: 60, risk: 'low',
-    reason: '每日清理，保留最近 3 个。',
-    impact: '删除 obs 下 7 个 Completed 状态的 Job',
-    params: [{ k: '命名空间', v: 'obs', def: '（空）' }, { k: '保留', v: '3', def: '3' }],
-    hist: { n: 30, ok: 29, avg: '9s', note: '1 次超时，重跑成功' } },
-];
+
 
 export const CLIENTS = [
   { name: '运维中枢（壳）', clientId: 'ops-shell', type: 'public + PKCE',
@@ -251,16 +211,15 @@ export const INDEX = [
   { d: '告警', cap: 'alert:read', t: '证书 21 天后到期', s: 'P3 · *.ss-vip.cn', go: '/alert/active' },
   { d: '作业', cap: 'job:read', t: 'PG 表 VACUUM', s: '模板 · pg-ha · 低风险', go: '/job/library' },
   { d: '作业', cap: 'job:read', t: '#1024 PG 表 VACUUM', s: '成功 · 费皓斌 · 1m 12s', go: '/job/runs/1024' },
-  { d: '作业', cap: 'job:read', t: '滚动重启', s: '模板 · 高风险 · 需双人审批', go: '/job/library' },
+  { d: '作业', cap: 'job:read', t: '滚动重启', s: '模板 · 高风险', go: '/job/library' },
   { d: '效能', cap: 'release:read', t: 'v1.8.3 serving-next', s: '灰度 10% 观察中', go: '/release/list' },
-  { d: '效能', cap: 'release:read', t: 'v1.9.0 home-edge', s: '待审批 · 王锐', go: '/release/list' },
+  { d: '效能', cap: 'release:read', t: 'v1.9.0 home-edge', s: '待发布 · 王锐', go: '/release/list' },
   { d: '资产', cap: 'asset:read', t: 'serving', s: '服务 · k8s-test · owner 费皓斌', go: '/asset/list' },
   { d: '资产', cap: 'asset:read', t: 'pg-ha', s: '中间件 · 本地集群 · owner 李维', go: '/asset/list' },
   { d: '资产', cap: 'asset:read', t: 'redis-0', s: '中间件 · 本地集群 · owner 李维', go: '/asset/list' },
 ];
 
 export const STATE_META = {
-  pending_approval: { cls: 'warn', label: '待审批' },
   queued: { cls: 'idle', label: '排队中' },
   running: { cls: 'run', label: '运行中' },
   succeeded: { cls: 'ok', label: '成功' },
@@ -275,8 +234,8 @@ export const STATE_META = {
   unknown: { cls: 'warn', label: '结果未知' },
   ok: { cls: 'ok', label: '成功' },
   run: { cls: 'run', label: '运行中' },
-  pending: { cls: 'warn', label: '待审批' },
+  pending: { cls: 'warn', label: '待下发' },
   bad: { cls: 'bad', label: '失败' },
-  warn: { cls: 'warn', label: '待审批' },
+  warn: { cls: 'warn', label: '关注' },
   idle: { cls: 'idle', label: '已结束' },
 };

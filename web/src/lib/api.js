@@ -52,13 +52,6 @@ export const api = {
   setPassword: (id, password) =>
     request(`/api/v1/users/${id}/password`, { method: 'POST', body: JSON.stringify({ password }) }),
 
-  listApprovals: () => request('/api/v1/approvals'),
-  decideApproval: (id, decision, comment) =>
-    request(`/api/v1/approvals/${id}/decide`, {
-      method: 'POST',
-      body: JSON.stringify({ decision, comment }),
-    }),
-
   listTickets: ({ status = '', team = '', limit = 50, offset = 0 } = {}) => {
     const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (status) q.set('status', status);

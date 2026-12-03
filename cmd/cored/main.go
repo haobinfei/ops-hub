@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core"
-	"github.com/haobinfei/ops-hub/internal/core/approval"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -132,7 +131,6 @@ func env(k, def string) string {
 // reset 为 true 时先清空审批表再写入示例（仅用于演示环境重建数据）。
 // 业务组与绑定不受影响 —— 它们是幂等 upsert。
 func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
-	store := approval.NewStore(pool)
 	as := authz.NewStore(pool)
 
 	// 业务组与初始绑定是**幂等 upsert**，不受"审批表是否为空"影响。
@@ -177,44 +175,5 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 		log.Printf("没找到管理员账号，跳过初始绑定: %v", err)
 	}
 
-	if reset {
-		if _, err := pool.Exec(ctx, `TRUNCATE core_approvals`); err != nil {
-			return err
-		}
-		log.Print("--reset：已清空审批表")
-	}
-
-	n, err := store.Count(ctx)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		log.Printf("审批表已有 %d 条示例单，跳过写入", n)
-		return nil
-	}
-
-	samples := []*approval.Approval{
-		{Domain: "作业", Title: "调整副本数 · serving-next", Requester: "李维", Risk: "high",
-			Cap: "job:approve", Namespace: "serving-next", SLAMinutes: 30,
-			Reason: "压测要跑 500 并发，绿侧先加一个副本。",
-			Impact: "绿侧 2 → 3 副本，连接池 3 × 101 = 303，超过 PG 的 max_connections(200)",
-			Params: []approval.Param{{K: "目标", V: "serving-next", Def: "serving"}, {K: "副本数", V: "3", Def: "2"}}},
-		{Domain: "效能", Title: "v1.9.0 home-edge · 升主侧", Requester: "王锐", Risk: "mid",
-			Cap: "release:approve", Namespace: "serving", SLAMinutes: 60,
-			Reason: "绿侧观察 40 分钟，5xx 0.02%，p99 210ms，判据全过。",
-			Impact: "主侧 100% 流量切到 v1.9.0，旧版本保留 30 分钟可回滚",
-			Params: []approval.Param{{K: "版本", V: "v1.9.0", Def: "v1.8.7"}, {K: "目标", V: "serving", Def: "serving-next"}}},
-		{Domain: "作业", Title: "清理已完成 Job · fault-demo", Requester: "定时任务", Risk: "low",
-			Cap: "job:approve", Namespace: "fault-demo", SLAMinutes: 60,
-			Reason: "每日清理，保留最近 3 个。",
-			Impact: "删除 fault-demo 下 12 个 Completed 状态的 Job，不影响运行中的",
-			Params: []approval.Param{{K: "命名空间", V: "fault-demo", Def: "（空）"}, {K: "保留", V: "3", Def: "3"}}},
-	}
-	for _, a := range samples {
-		if _, err := store.Create(ctx, a); err != nil {
-			return err
-		}
-	}
-	log.Printf("已写入 %d 条示例审批单", len(samples))
 	return nil
 }

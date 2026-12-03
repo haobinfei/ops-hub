@@ -16,10 +16,10 @@ const groups = computed(() =>
   })).filter((g) => g.items.length),
 );
 
-function badge(d) {
-  if (d.badge === 'approvals') return store.approvals.filter((a) => can(a.cap)).length;
-  if (d.key === 'alert') return can('alert:read') ? 2 : 0;
-  return store.approvals.filter((a) => can(a.cap) && a.domain === d.key).length;
+// 审批功能已移除，导航上不再有角标。告警本来那个数字是写死的 2（假的），
+// 一并去掉 —— 假角标比没有更糟，会让人以为"有 2 条要处理"。
+function badge() {
+  return 0;
 }
 </script>
 

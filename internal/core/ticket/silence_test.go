@@ -6,12 +6,12 @@ func TestSilenceMatches(t *testing.T) {
 	labels := map[string]string{"app_id": "serving", "tier": "P1"}
 
 	cases := []struct {
-		name    string
-		s       Silence
-		rule    string
-		team    string
-		labels  map[string]string
-		want    bool
+		name   string
+		s      Silence
+		rule   string
+		team   string
+		labels map[string]string
+		want   bool
 	}{
 		{
 			name: "精确规则名命中",

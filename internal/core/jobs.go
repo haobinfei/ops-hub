@@ -6,8 +6,8 @@ package core
 // 服务端把 template 的 spec/risk/idempotent **快照**进 run，之后模板怎么改都不影响
 // 历史记录的解释。
 //
-// 注意 risk 与 idempotent **不接受调用方覆盖**：能自己把 high 改成 low 的审批体系
-// 等于没有审批体系。
+// 注意 risk 与 idempotent **不接受调用方覆盖**：能自己把 high 改成 low 的风险体系
+// 等于没有风险体系。
 
 import (
 	"context"
@@ -23,7 +23,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/haobinfei/ops-hub/internal/core/approval"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 )
 
@@ -118,7 +117,7 @@ type createJobReq struct {
 
 // handleCreateJob POST /api/v1/jobs
 //
-// 提交即入队（审批在阶段 2 接）。三件事在服务端做掉，不留到执行时才发现：
+// 提交即入队。三件事在服务端做掉，不留到执行时才发现：
 //  1. 参数按 schema 校验并填默认值 —— 少填一个必填项，应该在这一步报错
 //  2. 目标必须是在线 agent —— 让用户提交时就看到「这台机器没装 agent」
 //  3. 能力要对得上 —— agent 说它不会 shell，就不该派 shell 过去
@@ -205,14 +204,8 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		paramsJSON, _ := json.Marshal(params)
 		targetsJSON, _ := json.Marshal(hosts)
 
-		// 审批强度由模板声明，不接受调用方覆盖
-		mode, need := approveMode(tpl.Approve)
+		// 审批已移除：提交即入队执行，没有等待确认的中间态。
 		initState := "pending"
-		startedAt := "now()"
-		if mode != "none" {
-			initState = "pending_approval"
-			startedAt = "NULL"
-		}
 
 		tx, err := s.db.Begin(ctx)
 		if err != nil {
@@ -226,7 +219,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 			INSERT INTO core_job_runs
 				(title, template_id, executor, spec, params, targets, requester, requester_id, reason,
 				 risk, idempotent, state, idem_key, batch_size, fail_fast, timeout_sec, started_at)
-			VALUES ($1,$2::uuid,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, `+startedAt+`)
+			VALUES ($1,$2::uuid,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, now())
 			RETURNING id::text`,
 			title, tpl.ID, tpl.Executor, spec, string(paramsJSON), string(targetsJSON),
 			id.DisplayName(), id.ID, req.Reason,
@@ -246,43 +239,15 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 不需要审批就直接入队；需要审批就先挂起，批准后由 handleDecide 触发入队。
-		// **注意这里是「先建 run 再建单」**：单子上要带 run id，反了就串不起来。
-		if mode == "none" {
-			if err := s.enqueueRun(ctx, runID); err != nil {
-				log.Printf("入队失败 run=%s: %v", runID, err)
-				writeErr(w, http.StatusInternalServerError, "入队失败")
-				return
-			}
-		} else {
-			ap, err := s.approvals.Create(ctx, &approval.Approval{
-				Domain:      jobDomain,
-				Title:       title,
-				Requester:   id.DisplayName(),
-				RequesterID: id.ID,
-				Reason:      req.Reason,
-				Risk:        tpl.Risk,
-				Impact:      impactText(tpl, hosts, req.DryRun),
-				Params:      approvalParams(tpl.Params, params),
-				Cap:         authz.JobApprove,
-				SLAMinutes:  60,
-				Required:    need,
-				Ref:         runID,
-			})
-			if err != nil {
-				log.Printf("创建审批单失败 run=%s: %v", runID, err)
-				writeErr(w, http.StatusInternalServerError, "创建审批单失败")
-				return
-			}
-			if _, err := s.db.Exec(ctx,
-				`UPDATE core_job_runs SET approval_id = $2 WHERE id = $1::uuid`, runID, ap.ID); err != nil {
-				log.Printf("回写 approval_id 失败 run=%s: %v", runID, err)
-			}
+		if err := s.enqueueRun(ctx, runID); err != nil {
+			log.Printf("入队失败 run=%s: %v", runID, err)
+			writeErr(w, http.StatusInternalServerError, "入队失败")
+			return
 		}
 
 		_ = s.audit.Record(ctx, id.Email, id.ID, "job.create", "job", runID, map[string]any{
 			"template": tpl.Name, "title": title, "targets": hosts,
-			"params": params, "dry_run": req.DryRun, "approve": mode,
+			"params": params, "dry_run": req.DryRun,
 		})
 
 		run, err := s.getRun(ctx, runID)
@@ -458,68 +423,6 @@ func (s *Server) unsupportedTargets(ctx context.Context, hosts []string, tpl *Jo
 	}
 	sort.Strings(bad)
 	return bad, nil
-}
-
-// jobDomain 审批单上的域标签。只用于展示与筛选，权限判定看 Cap。
-const jobDomain = "作业"
-
-// approveMode 解析模板的 approve 声明，返回模式与需要几个人批。
-//
-// 不信任任何外部传入的强度：模板说什么就是什么。默认 none（低风险模板
-// 不该被随手加上审批），dual 一律 2 人。
-func approveMode(raw json.RawMessage) (string, int) {
-	var v struct {
-		Mode string `json:"mode"`
-	}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &v)
-	}
-	switch v.Mode {
-	case "", "none":
-		return "none", 1
-	case "single":
-		return "single", 1
-	case "dual":
-		return "dual", 2
-	default:
-		// 拼错的 mode 绝不能静默放行。`singel` 被当成 none，等于高风险作业
-		// 免审批直接跑 —— 这种默认值错误不会报错，只会安静地把审批关掉。
-		// 回落取更严的一档：多要一个签名，比少要一个安全。
-		log.Printf("模板 approve.mode 无法识别: %q，按 single 处理（宁严不松）", v.Mode)
-		return "single", 1
-	}
-}
-
-// impactText 给审批人看的影响面。审批人只有看到「打在哪几台、要不要真改」才敢签字，
-// 所以这段文字是审批质量的直接决定因素，不能省。
-func impactText(tpl *JobTemplate, hosts []string, dryRun bool) string {
-	verb := "执行"
-	if dryRun {
-		verb = "试运行（不改动任何东西）"
-	}
-	head := hosts
-	if len(head) > 6 {
-		head = hosts[:6]
-	}
-	list := strings.Join(head, "、")
-	if len(hosts) > len(head) {
-		list += fmt.Sprintf(" 等 %d 台", len(hosts))
-	}
-	return fmt.Sprintf("在 %d 台机器上%s「%s」：%s", len(hosts), verb, tpl.Title, list)
-}
-
-// approvalParams 把参数摊成审批单上的键值对。
-// def 填模板默认值，审批抽屉据此高亮「和默认不一样」的项。
-func approvalParams(schema []ParamSpec, vals map[string]string) []approval.Param {
-	out := make([]approval.Param, 0, len(schema))
-	for _, p := range schema {
-		label := p.Label
-		if label == "" {
-			label = p.K
-		}
-		out = append(out, approval.Param{K: label, V: vals[p.K], Def: p.Default})
-	}
-	return out
 }
 
 // enqueueRun 把挂起的作业真正放出去：run → running，并为每个目标建 task。
@@ -708,19 +611,9 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 		runID := r.PathValue("id")
 		ctx := r.Context()
 
-		// 还在等审批：把单子关掉，否则审批人会在收件箱里看到一张永远不会生效的单子
-		var approvalID string
-		_ = s.db.QueryRow(ctx, `SELECT approval_id FROM core_job_runs WHERE id = $1::uuid`, runID).
-			Scan(&approvalID)
-		if approvalID != "" {
-			if err := s.approvals.Reject(ctx, approvalID, id.DisplayName(), "发起人取消作业"); err != nil {
-				log.Printf("关闭审批单失败 approval=%s: %v", approvalID, err)
-			}
-		}
-
 		if _, err := s.db.Exec(ctx, `
 			UPDATE core_job_runs SET cancel_requested = true WHERE id = $1::uuid
-			  AND state IN ('pending_approval','pending','running')`, runID); err != nil {
+			  AND state IN ('pending','running')`, runID); err != nil {
 			writeErr(w, http.StatusInternalServerError, "取消失败")
 			return
 		}
