@@ -701,6 +701,12 @@ backend 配置、日志截断。**没有在真实 PG + 真实云账号上端到�
 唯一要注意的是：回滚期间如果有 run 在跑，它的结果会停留在运行中（没有新版 tfrun 回写），
 人工把状态改成 failed 并确认云端实际状态。
 
+### 国内集群必须配 provider 镜像
+
+不配 `tfrun.providerMirror` 时，`terraform init` 会去 registry.terraform.io 下载 provider：
+在国内集群上**不报错，只是长时间卡住**，表现为 run 一直「运行中」、日志停在 init 那一行。
+镜像配置通过 ConfigMap 挂成 `TF_CLI_CONFIG_FILE`，默认指向阿里云镜像。
+
 ### 已知会不舒服但可以先接受的两点
 
 - `auto_plan` 字段还没有调度器：漂移检测只能手动点「计划」，或等下一阶段接 cron。

@@ -1,0 +1,21 @@
+# provider 镜像配置。
+#
+# 国内集群直连 registry.terraform.io 会在 init 阶段长时间卡住（不是报错，是挂着），
+# 表现为 run 一直「运行中」、日志停在 init。用网络镜像能把这个过程从几分钟降到几秒。
+{{- if .Values.opsHub.tfrun.providerMirror }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ops-hub-tfrun-terraformrc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-tfrun
+    app.kubernetes.io/part-of: ops-hub
+data:
+  terraformrc: |
+    provider_installation {
+      network_mirror {
+        url = "{{ .Values.opsHub.tfrun.providerMirror }}"
+      }
+    }
+{{- end }}

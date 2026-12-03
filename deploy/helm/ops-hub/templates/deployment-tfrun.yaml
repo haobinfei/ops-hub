@@ -135,6 +135,12 @@ spec:
                   key: OIDC_CLIENT_SECRET
             {{- end }}
 
+            {{- if .Values.opsHub.tfrun.providerMirror }}
+            # 走 provider 镜像，否则 init 会卡在 registry.terraform.io
+            - name: TF_CLI_CONFIG_FILE
+              value: /etc/terraform/terraformrc
+            {{- end }}
+
             - name: PLAN_TIMEOUT
               value: {{ .Values.opsHub.tfrun.planTimeout | default "20m" | quote }}
             - name: APPLY_TIMEOUT
@@ -147,11 +153,19 @@ spec:
           volumeMounts:
             - { name: work, mountPath: /tmp }
             - { name: cache, mountPath: /var/lib/ops-hub/tf }
+            {{- if .Values.opsHub.tfrun.providerMirror }}
+            - { name: tfrc, mountPath: /etc/terraform, readOnly: true }
+            {{- end }}
       volumes:
         - name: work
           emptyDir: {}
         - name: cache
           emptyDir: {}
+        {{- if .Values.opsHub.tfrun.providerMirror }}
+        - name: tfrc
+          configMap:
+            name: ops-hub-tfrun-terraformrc
+        {{- end }}
       {{- with .Values.opsHub.tfrun.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

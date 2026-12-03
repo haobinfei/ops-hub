@@ -100,6 +100,10 @@ opsHub:
     # 客户端 ID 必须等于上面的 oidcClientID，否则 STS 会以「不匹配」拒绝。
     oidcProviderARN: "acs:ram::1643932227719123:oidc-provider/opshub-authd"
     oidcSecret: "ops-hub-tfrun-oidc"
+    # Terraform provider 网络镜像。国内集群不配这个，init 会长时间卡在
+    # registry.terraform.io（表现为 run 一直运行中、日志停在 init）。
+    # 海外集群可以留空。
+    providerMirror: "https://mirrors.aliyun.com/terraform/"
     planTimeout: 20m
     applyTimeout: 60m
     resources:
