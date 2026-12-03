@@ -1,0 +1,36 @@
+# 基础设施执行器镜像：tfrun + terraform + git。
+#
+# 为什么单独一个镜像而不是塞进 core：这个容器里放着三家云的临时凭证，
+# 它要能出公网、要能跑别人的代码，绝不能和对外提供 HTTP 的 cored 共用镜像
+# 和 ServiceAccount（详见 docs/terraform.md §7）。
+
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+RUN go env -w GOPROXY=https://goproxy.cn,direct GOTOOLCHAIN=local
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/tfrun ./cmd/tfrun
+
+FROM alpine:3.20
+
+# 版本必须钉死：同一份代码在不同 terraform 版本下可能产出不同 plan，
+# 而差异只在日志的一行里。升级走一次有意识的 PR。
+ARG TF_VERSION=1.10.5
+ARG TARGETARCH=amd64
+
+RUN apk add --no-cache ca-certificates git unzip \
+ && wget -q -O /tmp/tf.zip \
+      "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_${TARGETARCH}.zip" \
+ && unzip -q /tmp/tf.zip -d /usr/local/bin \
+ && rm -f /tmp/tf.zip \
+ && chmod +x /usr/local/bin/terraform \
+ && adduser -D -u 10001 opshub \
+ && mkdir -p /var/lib/ops-hub/tf /tmp/opshub-tf \
+ && chown -R opshub /var/lib/ops-hub /tmp/opshub-tf
+
+COPY --from=build /out/tfrun /app/tfrun
+
+USER opshub
+WORKDIR /app
+ENTRYPOINT ["/app/tfrun"]

@@ -1,0 +1,142 @@
+# 基础设施执行器（tfrun）。
+#
+# 三条与其他 workload 不同的地方，改之前先读 docs/terraform.md §7：
+#   1. 它需要出公网（云 API / GitLab / 对象存储），网络策略要单独放行；
+#   2. 它不需要 k8s API 权限 —— 这里不挂 RoleBinding，靠 RBAC 为空来保证；
+#   3. ServiceAccount 必须能拿到投影 token：IRSA/RRSA 用它换云侧临时凭证。
+#      所以 automountServiceAccountToken 是 true，隔离靠「这个 SA 没有任何权限」。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-hub-tfrun
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-tfrun
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  replicas: {{ .Values.opsHub.tfrun.replicas }}
+  # 同一工作区的串行由数据库保证；副本之间不共享状态，可以滚动升级。
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 1, maxSurge: 0 }
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ops-hub-tfrun
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ops-hub-tfrun
+        app.kubernetes.io/part-of: ops-hub
+      annotations:
+        ops-hub.io/config-version: {{ .Values.opsHub.tfrun.configVersion | default "1" | quote }}
+    spec:
+      serviceAccountName: {{ .Values.opsHub.tfrun.serviceAccount }}
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: tfrun
+          image: {{ .Values.opsHub.tfrunImage }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.dbSecret }}
+                  key: DATABASE_DSN
+            - name: TF_BIN
+              value: /usr/local/bin/terraform
+            - name: TF_WORK_DIR
+              value: /tmp/opshub-tf
+            # provider 缓存放在 emptyDir：每个 Pod 一份，避免多副本写同一目录
+            # 装出半截二进制（表现为随机的 "inconsistent provider"）。
+            - name: TF_PLUGIN_CACHE_DIR
+              value: /var/lib/ops-hub/tf/plugins
+
+            # ---- state 后端（S3 兼容：MinIO / OSS / COS / S3）----
+            - name: TF_BACKEND_BUCKET
+              value: {{ .Values.opsHub.tfrun.backendBucket | quote }}
+            - name: TF_BACKEND_ENDPOINT
+              value: {{ .Values.opsHub.tfrun.backendEndpoint | quote }}
+            - name: TF_BACKEND_REGION
+              value: {{ .Values.opsHub.tfrun.backendRegion | default "us-east-1" | quote }}
+            {{- if .Values.opsHub.tfrun.backendSecret }}
+            - name: TF_BACKEND_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.backendSecret }}
+                  key: TF_BACKEND_ACCESS_KEY
+            - name: TF_BACKEND_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.backendSecret }}
+                  key: TF_BACKEND_SECRET_KEY
+            {{- end }}
+
+            # ---- 日志与 plan 文件 ----
+            - name: ARTIFACT_DIR
+              value: /var/lib/ops-hub/tf/artifacts
+            {{- if .Values.opsHub.tfrun.artifactS3Endpoint }}
+            - name: ARTIFACT_S3_ENDPOINT
+              value: {{ .Values.opsHub.tfrun.artifactS3Endpoint | quote }}
+            - name: ARTIFACT_S3_BUCKET
+              value: {{ .Values.opsHub.tfrun.artifactS3Bucket | quote }}
+            - name: ARTIFACT_S3_REGION
+              value: {{ .Values.opsHub.tfrun.backendRegion | default "us-east-1" | quote }}
+            - name: ARTIFACT_S3_USE_SSL
+              value: {{ .Values.opsHub.tfrun.artifactS3UseSSL | default false | quote }}
+            {{- if .Values.opsHub.tfrun.backendSecret }}
+            - name: ARTIFACT_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.backendSecret }}
+                  key: TF_BACKEND_ACCESS_KEY
+            - name: ARTIFACT_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.backendSecret }}
+                  key: TF_BACKEND_SECRET_KEY
+            {{- end }}
+            {{- end }}
+
+            # 拉私有仓库的只读令牌。没有它就只能跑公开仓库。
+            # 用 GitLab deploy token（scope 只有 read_repository），它的用户名
+            # 是 gitlab+deploy-token-N，不是 oauth2 —— 用户名错就是 401。
+            - name: GIT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.gitSecret | default .Values.opsHub.auth.adminSecret }}
+                  key: IAC_GIT_TOKEN
+                  optional: true
+            - name: GIT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.gitSecret | default .Values.opsHub.auth.adminSecret }}
+                  key: IAC_GIT_USER
+                  optional: true
+
+            - name: PLAN_TIMEOUT
+              value: {{ .Values.opsHub.tfrun.planTimeout | default "20m" | quote }}
+            - name: APPLY_TIMEOUT
+              value: {{ .Values.opsHub.tfrun.applyTimeout | default "60m" | quote }}
+          resources: {{- toYaml .Values.opsHub.tfrun.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: work, mountPath: /tmp }
+            - { name: cache, mountPath: /var/lib/ops-hub/tf }
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: cache
+          emptyDir: {}
+      {{- with .Values.opsHub.tfrun.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.opsHub.tfrun.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

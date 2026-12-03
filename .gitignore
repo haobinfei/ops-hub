@@ -1,5 +1,7 @@
 # Go
 /authd
+/cored
+/tfrun
 /*.test
 /.keys/
 .env

@@ -1,0 +1,601 @@
+package iac
+
+// 数据访问集中在这里：cored 与 tfrun 共用同一份 SQL。
+//
+// 一条硬规则：**只有本文件能写 core_iac_* 表**。执行器不直接拼 SQL，
+// 这样状态机只有一个入口，将来拆成独立服务时改的是连接方式，不是逻辑。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Store struct{ pool *pgxpool.Pool }
+
+func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// ---------- 云账号 ----------
+
+func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.id::text, a.provider, a.name, a.account_id, a.default_region,
+		       a.cred_mode, a.role_arn, a.secret_ref, a.max_parallel, a.created_by, a.created_at,
+		       (SELECT count(*) FROM core_iac_workspaces w WHERE w.account_id = a.id)
+		FROM core_iac_cloud_accounts a ORDER BY a.provider, a.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Account
+	for rows.Next() {
+		var a Account
+		if err := rows.Scan(&a.ID, &a.Provider, &a.Name, &a.AccountID, &a.DefaultRegion,
+			&a.CredMode, &a.RoleARN, &a.SecretRef, &a.MaxParallel, &a.CreatedBy, &a.CreatedAt,
+			&a.Workspaces); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Account(ctx context.Context, id string) (Account, error) {
+	var a Account
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text, provider, name, account_id, default_region, cred_mode, role_arn,
+		       secret_ref, max_parallel, created_by, created_at
+		FROM core_iac_cloud_accounts WHERE id = $1`, id).
+		Scan(&a.ID, &a.Provider, &a.Name, &a.AccountID, &a.DefaultRegion, &a.CredMode,
+			&a.RoleARN, &a.SecretRef, &a.MaxParallel, &a.CreatedBy, &a.CreatedAt)
+	return a, err
+}
+
+func (s *Store) CreateAccount(ctx context.Context, a *Account) error {
+	// id 由数据库生成后回填：前端创建完立刻要用它建工作区。
+	return s.pool.QueryRow(ctx, `
+		INSERT INTO core_iac_cloud_accounts
+			(provider, name, account_id, default_region, cred_mode, role_arn, secret_ref, max_parallel, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		RETURNING id::text, created_at`,
+		a.Provider, a.Name, a.AccountID, a.DefaultRegion, a.CredMode, a.RoleARN, a.SecretRef,
+		a.MaxParallel, a.CreatedBy).Scan(&a.ID, &a.CreatedAt)
+}
+
+// ---------- 工作区 ----------
+
+// Workspaces 按可见团队过滤。global=true 时返回全部。
+//
+// 不按 owner_team 做「空团队对所有人可见」：那等于把未归属的工作区暴露给全公司。
+func (s *Store) Workspaces(ctx context.Context, teams []string, global bool) ([]Workspace, error) {
+	q := `
+		SELECT w.id::text, w.name, w.repo_url, w.path, w.default_ref, w.account_id::text,
+		       a.name, a.provider, w.env, w.tf_version, w.backend_key, w.vars, w.secret_refs,
+		       w.auto_plan, w.allow_destroy, w.owner_team, w.enabled, w.last_applied_sha,
+		       w.drift_state, w.drift_checked_at, w.created_by, w.created_at, w.updated_at,
+		       (SELECT count(*) FROM core_iac_drift_items d
+		         WHERE d.workspace_id = w.id AND d.state = 'open')
+		FROM core_iac_workspaces w JOIN core_iac_cloud_accounts a ON a.id = w.account_id`
+	args := []any{}
+	if !global {
+		q += ` WHERE w.owner_team = ANY($1)`
+		args = append(args, teams)
+	}
+	q += ` ORDER BY w.env, w.name`
+
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Workspace
+	for rows.Next() {
+		w, err := scanWorkspace(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Workspace(ctx context.Context, id string) (Workspace, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT w.id::text, w.name, w.repo_url, w.path, w.default_ref, w.account_id::text,
+		       a.name, a.provider, w.env, w.tf_version, w.backend_key, w.vars, w.secret_refs,
+		       w.auto_plan, w.allow_destroy, w.owner_team, w.enabled, w.last_applied_sha,
+		       w.drift_state, w.drift_checked_at, w.created_by, w.created_at, w.updated_at,
+		       (SELECT count(*) FROM core_iac_drift_items d
+		         WHERE d.workspace_id = w.id AND d.state = 'open')
+		FROM core_iac_workspaces w JOIN core_iac_cloud_accounts a ON a.id = w.account_id
+		WHERE w.id = $1`, id)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return Workspace{}, pgx.ErrNoRows
+	}
+	return scanWorkspace(rows)
+}
+
+func scanWorkspace(rows pgx.Rows) (Workspace, error) {
+	var w Workspace
+	var vars, secrets []byte
+	if err := rows.Scan(&w.ID, &w.Name, &w.RepoURL, &w.Path, &w.DefaultRef, &w.AccountID,
+		&w.AccountName, &w.Provider, &w.Env, &w.TFVersion, &w.BackendKey, &vars, &secrets,
+		&w.AutoPlan, &w.AllowDestroy, &w.OwnerTeam, &w.Enabled, &w.LastAppliedSHA,
+		&w.DriftState, &w.DriftCheckedAt, &w.CreatedBy, &w.CreatedAt, &w.UpdatedAt,
+		&w.OpenDrift); err != nil {
+		return Workspace{}, err
+	}
+	_ = json.Unmarshal(vars, &w.Vars)
+	_ = json.Unmarshal(secrets, &w.SecretRefs)
+	if w.Vars == nil {
+		w.Vars = map[string]string{}
+	}
+	if w.SecretRefs == nil {
+		w.SecretRefs = map[string]string{}
+	}
+	return w, nil
+}
+
+// CreateWorkspace 插入工作区。backend_key 由调用方按 provider/env/name 推导后传入。
+func (s *Store) CreateWorkspace(ctx context.Context, w *Workspace) error {
+	// nil map 会 marshal 成 "null"，而列是 NOT NULL —— 直接插会报约束错误。
+	if w.Vars == nil {
+		w.Vars = map[string]string{}
+	}
+	if w.SecretRefs == nil {
+		w.SecretRefs = map[string]string{}
+	}
+	vars, _ := json.Marshal(w.Vars)
+	secrets, _ := json.Marshal(w.SecretRefs)
+	return s.pool.QueryRow(ctx, `
+		INSERT INTO core_iac_workspaces
+			(name, repo_url, path, default_ref, account_id, env, tf_version, backend_key,
+			 vars, secret_refs, auto_plan, allow_destroy, owner_team, created_by)
+		VALUES ($1,$2,$3,$4,$5::uuid,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$13,$14)
+		RETURNING id::text, created_at, updated_at`,
+		w.Name, w.RepoURL, w.Path, w.DefaultRef, w.AccountID, w.Env, w.TFVersion, w.BackendKey,
+		string(vars), string(secrets), w.AutoPlan, w.AllowDestroy, w.OwnerTeam, w.CreatedBy).
+		Scan(&w.ID, &w.CreatedAt, &w.UpdatedAt)
+}
+
+// WorkspacePatch 只允许改「不改变 state 位置」的字段。
+//
+// name / repo / path / account 都不在可改列表里：它们任一变更都等于换了一个工作区，
+// 应该新建一个再迁移，而不是在原记录上悄悄改掉历史。
+type WorkspacePatch struct {
+	AutoPlan     *string
+	AllowDestroy *bool
+	OwnerTeam    *string
+	Enabled      *bool
+	Vars         *map[string]string
+	SecretRefs   *map[string]string
+}
+
+func (s *Store) UpdateWorkspace(ctx context.Context, id string, p WorkspacePatch) error {
+	sets := []string{"updated_at = now()"}
+	args := []any{id}
+	add := func(expr string, v any) {
+		args = append(args, v)
+		sets = append(sets, fmt.Sprintf(expr, len(args)))
+	}
+	if p.AutoPlan != nil {
+		add("auto_plan = $%d", *p.AutoPlan)
+	}
+	if p.AllowDestroy != nil {
+		add("allow_destroy = $%d", *p.AllowDestroy)
+	}
+	if p.OwnerTeam != nil {
+		add("owner_team = $%d", *p.OwnerTeam)
+	}
+	if p.Enabled != nil {
+		add("enabled = $%d", *p.Enabled)
+	}
+	if p.Vars != nil {
+		v := *p.Vars
+		if v == nil {
+			v = map[string]string{}
+		}
+		b, _ := json.Marshal(v)
+		add("vars = $%d::jsonb", string(b))
+	}
+	if p.SecretRefs != nil {
+		v := *p.SecretRefs
+		if v == nil {
+			v = map[string]string{}
+		}
+		b, _ := json.Marshal(v)
+		add("secret_refs = $%d::jsonb", string(b))
+	}
+	q := "UPDATE core_iac_workspaces SET " + joinComma(sets) + " WHERE id = $1"
+	ct, err := s.pool.Exec(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
+// ---------- 运行 ----------
+
+const runCols = `
+	r.id::text, r.workspace_id::text, w.name, r.kind, r.trigger, r.ref, r.commit_sha,
+	coalesce(r.plan_run_id::text,''), r.state_serial, r.summary,
+	r.add_count, r.change_count, r.destroy_count, r.state, r.exit_code, r.error,
+	r.log_key, r.reason, r.requested_by, r.created_at, r.started_at, r.finished_at`
+
+func (s *Store) Runs(ctx context.Context, workspaceID string, teams []string, global bool, limit int) ([]Run, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT ` + runCols + `
+		FROM core_iac_runs r JOIN core_iac_workspaces w ON w.id = r.workspace_id`
+	args := []any{}
+	where := []string{}
+	if workspaceID != "" {
+		args = append(args, workspaceID)
+		where = append(where, fmt.Sprintf("r.workspace_id = $%d", len(args)))
+	}
+	if !global {
+		args = append(args, teams)
+		where = append(where, fmt.Sprintf("w.owner_team = ANY($%d)", len(args)))
+	}
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += fmt.Sprintf(` ORDER BY r.created_at DESC LIMIT %d`, limit)
+
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Run(ctx context.Context, id string) (Run, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+runCols+`
+		FROM core_iac_runs r JOIN core_iac_workspaces w ON w.id = r.workspace_id
+		WHERE r.id = $1`, id)
+	if err != nil {
+		return Run{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return Run{}, pgx.ErrNoRows
+	}
+	return scanRun(rows)
+}
+
+func scanRun(rows pgx.Rows) (Run, error) {
+	var r Run
+	var summary []byte
+	err := rows.Scan(&r.ID, &r.WorkspaceID, &r.WorkspaceName, &r.Kind, &r.Trigger, &r.Ref,
+		&r.CommitSHA, &r.PlanRunID, &r.StateSerial, &summary, &r.AddCount, &r.ChangeCount,
+		&r.DestroyCount, &r.State, &r.ExitCode, &r.Error, &r.LogKey, &r.Reason, &r.RequestedBy,
+		&r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+	if err != nil {
+		return Run{}, err
+	}
+	r.Summary = json.RawMessage(summary)
+	if len(r.Summary) == 0 {
+		r.Summary = json.RawMessage(`{}`)
+	}
+	r.HasLog = r.LogKey != ""
+	return r, nil
+}
+
+// CreateRun 入队。
+func (s *Store) CreateRun(ctx context.Context, r *Run) error {
+	var planID any
+	if r.PlanRunID != "" {
+		planID = r.PlanRunID
+	}
+	return s.pool.QueryRow(ctx, `
+		INSERT INTO core_iac_runs
+			(workspace_id, kind, trigger, ref, plan_run_id, reason, requested_by, requested_id)
+		VALUES ($1::uuid,$2,$3,$4,$5::uuid,$6,$7,nullif($8,'')::uuid)
+		RETURNING id::text, created_at`,
+		r.WorkspaceID, r.Kind, r.Trigger, r.Ref, planID, r.Reason, r.RequestedBy, r.RequestedID).
+		Scan(&r.ID, &r.CreatedAt)
+}
+
+// Claim 取一条待执行的 run。返回空字符串表示暂时没活。
+//
+// 同一工作区串行：不能让 plan 与 apply 同时跑在同一份 state 上 —— 那正是
+// 「批的和跑的不是一份」的来源。互斥写在取任务的 SQL 里，而不是唯一索引：
+// 后者会在冲突时报错，而这里正确的语义是「排队等着」。
+func (s *Store) Claim(ctx context.Context) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		UPDATE core_iac_runs r SET state = 'running', started_at = now()
+		WHERE r.id = (
+			SELECT c.id FROM core_iac_runs c
+			WHERE c.state = 'queued'
+			  AND NOT EXISTS (
+			    SELECT 1 FROM core_iac_runs b
+			    WHERE b.workspace_id = c.workspace_id
+			      AND b.id <> c.id
+			      AND b.state IN ('running','applying')
+			  )
+			ORDER BY c.created_at
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		)
+		RETURNING r.id::text`).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// Cancel 标记取消。排队中的直接终结；在跑的交由执行器看 cancel_requested 发 SIGINT。
+func (s *Store) Cancel(ctx context.Context, id string) (bool, error) {
+	ct, err := s.pool.Exec(ctx, `
+		UPDATE core_iac_runs
+		SET cancel_requested = true,
+		    state = CASE WHEN state = 'queued' THEN 'canceled' ELSE state END,
+		    finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END
+		WHERE id = $1 AND state IN ('queued','running','applying')`, id)
+	if err != nil {
+		return false, err
+	}
+	return ct.RowsAffected() > 0, nil
+}
+
+// CancelRequested 由执行器轮询：取消不能只改 DB，得真的把进程收掉。
+func (s *Store) CancelRequested(ctx context.Context, id string) (bool, error) {
+	var v bool
+	err := s.pool.QueryRow(ctx, `SELECT cancel_requested FROM core_iac_runs WHERE id = $1`, id).Scan(&v)
+	return v, err
+}
+
+// StartPhase 把状态推进到 applying 之类的中间态。
+func (s *Store) StartPhase(ctx context.Context, id, state string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE core_iac_runs SET state = $2 WHERE id = $1`, id, state)
+	return err
+}
+
+// FinishPlan 落 plan 结果。commit_sha 必须在这里写死 —— 分支会移动，
+// 三个月后要能回答「当时跑的是哪份代码」。
+func (s *Store) FinishPlan(ctx context.Context, id, sha string, serial int64, sum Summary,
+	planKey, logKey, state string, exit int) error {
+	b, _ := json.Marshal(sum)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE core_iac_runs
+		SET state = $2, commit_sha = $3, state_serial = $4, summary = $5::jsonb,
+		    add_count = $6, change_count = $7, destroy_count = $8,
+		    plan_key = $9, log_key = $10, exit_code = $11, finished_at = now()
+		WHERE id = $1`,
+		id, state, sha, serial, string(b), sum.Add, sum.Change, sum.Destroy,
+		planKey, logKey, exit)
+	return err
+}
+
+// FinishApply 落 apply 结果，并推进漂移基线。
+//
+// last_applied_sha 只在这里前进：它是漂移检测的基线，如果被失败的 apply 覆盖，
+// 次日漂移检测会拿一个从没成功部署过的 commit 去比，报出一堆假漂移。
+func (s *Store) FinishApply(ctx context.Context, id, workspaceID, sha string, sum Summary,
+	logKey string, state string, exit int) error {
+	b, _ := json.Marshal(sum)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE core_iac_runs
+		SET state = $2, commit_sha = $3, summary = $4::jsonb,
+		    add_count = $5, change_count = $6, destroy_count = $7,
+		    log_key = $8, exit_code = $9, finished_at = now()
+		WHERE id = $1`,
+		id, state, sha, string(b), sum.Add, sum.Change, sum.Destroy, logKey, exit); err != nil {
+		return err
+	}
+	if state == StateSucceeded {
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_iac_workspaces
+			SET last_applied_sha = $2, drift_state = 'clean', drift_checked_at = now(), updated_at = now()
+			WHERE id = $1`, workspaceID, sha); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// Fail 落失败。state 允许是 failed / stale / canceled。
+func (s *Store) Fail(ctx context.Context, id, state, msg string, exit *int) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE core_iac_runs
+		SET state = $2, error = $3, exit_code = $4, finished_at = now()
+		WHERE id = $1`, id, state, msg, exit)
+	return err
+}
+
+// SetLogKey 只更新日志位置（执行中滚动上传时用）。
+func (s *Store) SetLogKey(ctx context.Context, id, key string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE core_iac_runs SET log_key = $2 WHERE id = $1`, id, key)
+	return err
+}
+
+// CommitSHAOfPlan 供 apply 校验：这份 plan 当时基于哪个 commit。
+func (s *Store) CommitSHAOfPlan(ctx context.Context, planID string) (string, error) {
+	var sha string
+	err := s.pool.QueryRow(ctx, `SELECT commit_sha FROM core_iac_runs WHERE id = $1`, planID).Scan(&sha)
+	return sha, err
+}
+
+// ---------- 资源快照 ----------
+
+func (s *Store) Resources(ctx context.Context, workspaceID string, teams []string, global bool) ([]Resource, error) {
+	q := `SELECT c.workspace_id::text, c.provider, c.rtype, c.rname, c.rid, c.region, c.attrs, c.updated_at
+	      FROM core_iac_resources c JOIN core_iac_workspaces w ON w.id = c.workspace_id`
+	args := []any{}
+	where := []string{}
+	if workspaceID != "" {
+		args = append(args, workspaceID)
+		where = append(where, fmt.Sprintf("c.workspace_id = $%d::uuid", len(args)))
+	}
+	if !global {
+		args = append(args, teams)
+		where = append(where, fmt.Sprintf("w.owner_team = ANY($%d)", len(args)))
+	}
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += ` ORDER BY c.rtype, c.rname`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Resource
+	for rows.Next() {
+		var r Resource
+		var attrs []byte
+		if err := rows.Scan(&r.WorkspaceID, &r.Provider, &r.Type, &r.Name, &r.ID, &r.Region,
+			&attrs, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(attrs, &r.Attrs)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceResources 用一次快照整体替换某工作区的资源清单。
+//
+// 为什么是「整体替换」而不是 upsert：state 里删掉的资源必须从清单消失，
+// 否则资产页会一直显示一台已经不存在的机器。
+func (s *Store) ReplaceResources(ctx context.Context, workspaceID, runID, provider string, rs []Resource) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM core_iac_resources WHERE workspace_id = $1`, workspaceID); err != nil {
+		return err
+	}
+	for _, r := range rs {
+		b, _ := json.Marshal(r.Attrs)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO core_iac_resources
+				(workspace_id, run_id, provider, rtype, rname, rid, region, attrs)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+			workspaceID, runID, provider, r.Type, r.Name, r.ID, r.Region, string(b)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// ---------- 漂移 ----------
+
+func (s *Store) DriftItems(ctx context.Context, workspaceID string) ([]DriftItem, error) {
+	q := `SELECT id::text, address, actions, attr_path, summary, state, first_seen, last_seen
+	      FROM core_iac_drift_items`
+	args := []any{}
+	if workspaceID != "" {
+		q += ` WHERE workspace_id = $1`
+		args = append(args, workspaceID)
+	}
+	q += ` ORDER BY state, last_seen DESC LIMIT 200`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DriftItem
+	for rows.Next() {
+		var d DriftItem
+		if err := rows.Scan(&d.ID, &d.Address, &d.Actions, &d.AttrPath, &d.Summary, &d.State,
+			&d.FirstSeen, &d.LastSeen); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// SetDriftResult 一次漂移检测的结论。
+//
+// 只更新状态与明细，**不自动 apply**：漂移说明有人绕过了平台，自动收敛会把证据
+// 抹掉，还可能覆盖对方正在做的紧急修复。
+func (s *Store) SetDriftResult(ctx context.Context, workspaceID, state string, changes []Change) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE core_iac_workspaces SET drift_state = $2, drift_checked_at = now(), updated_at = now()
+		WHERE id = $1`, workspaceID, state); err != nil {
+		return err
+	}
+	// 本轮没再出现的旧项标 resolved，保留历史但不参与「未处置」计数。
+	if _, err := tx.Exec(ctx, `
+		UPDATE core_iac_drift_items SET state = 'resolved'
+		WHERE workspace_id = $1 AND state = 'open'`, workspaceID); err != nil {
+		return err
+	}
+	for _, c := range changes {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO core_iac_drift_items (workspace_id, run_id, address, actions, summary)
+			VALUES ($1, gen_random_uuid(), $2, $3, $4)
+			ON CONFLICT (workspace_id, address, attr_path) DO UPDATE
+			SET actions = excluded.actions, summary = excluded.summary,
+			    state = 'open', last_seen = now()`,
+			workspaceID, c.Address, c.Actions, c.Type); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// MarkQueueTimeout 把排队超过 limit 的 run 收掉。
+// 没有这一步，一个没有 runner 在线的环境会让「运行中」永远转圈。
+func (s *Store) MarkQueueTimeout(ctx context.Context, limit time.Duration) (int64, error) {
+	ct, err := s.pool.Exec(ctx, `
+		UPDATE core_iac_runs
+		SET state = 'failed', error = '排队超时：没有可用的 runner', finished_at = now()
+		WHERE state = 'queued' AND created_at < now() - $1::interval`,
+		fmt.Sprintf("%d seconds", int(limit.Seconds())))
+	if err != nil {
+		return 0, err
+	}
+	return ct.RowsAffected(), nil
+}
+
+func joinComma(ss []string) string {
+	out := ""
+	for i, s := range ss {
+		if i > 0 {
+			out += ", "
+		}
+		out += s
+	}
+	return out
+}

@@ -26,6 +26,8 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
+	"github.com/haobinfei/ops-hub/internal/iac"
+	"github.com/haobinfei/ops-hub/internal/iac/artifact"
 )
 
 type Config struct {
@@ -45,6 +47,8 @@ type Server struct {
 	authz       *authz.Engine
 	groups      *authz.Store
 	faultTree   *faulttree.Resolver
+	iac         *iac.Store
+	artifacts   artifact.Store
 	mux         *http.ServeMux
 	db          *pgxpool.Pool
 	cache       *identityCache
@@ -70,6 +74,8 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		authz:       engine,
 		groups:      as,
 		faultTree:   ft,
+		iac:         iac.NewStore(pool),
+		artifacts:   openArtifacts(),
 		mux:         http.NewServeMux(),
 		db:          pool,
 		cache:       newIdentityCache(30 * time.Second),
@@ -163,6 +169,39 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/teams/{id}/namespaces/{ns}", s.handleDetachNamespace)
 	s.mux.HandleFunc("POST /api/v1/role-bindings", s.handleAddBinding)
 	s.mux.HandleFunc("DELETE /api/v1/role-bindings/{id}", s.handleDeleteBinding)
+
+	// 基础设施域（Terraform）。注意 apply 不是独立接口：它必须引用一条 plan run。
+	s.mux.HandleFunc("GET /api/v1/iac/accounts", s.handleIACAccounts)
+	s.mux.HandleFunc("POST /api/v1/iac/accounts", s.handleIACAccounts)
+	s.mux.HandleFunc("GET /api/v1/iac/workspaces", s.handleIACWorkspaces)
+	s.mux.HandleFunc("POST /api/v1/iac/workspaces", s.handleIACWorkspaces)
+	s.mux.HandleFunc("PATCH /api/v1/iac/workspaces/{id}", s.handleIACPatchWorkspace)
+	s.mux.HandleFunc("GET /api/v1/iac/runs", s.handleIACRuns)
+	s.mux.HandleFunc("POST /api/v1/iac/runs", s.handleIACRuns)
+	s.mux.HandleFunc("GET /api/v1/iac/runs/{id}", s.handleIACRun)
+	s.mux.HandleFunc("GET /api/v1/iac/runs/{id}/logs", s.handleIACRunLogs)
+	s.mux.HandleFunc("POST /api/v1/iac/runs/{id}/cancel", s.handleIACCancelRun)
+	s.mux.HandleFunc("GET /api/v1/iac/resources", s.handleIACResources)
+	s.mux.HandleFunc("GET /api/v1/iac/drift", s.handleIACDrift)
+}
+
+// openArtifacts 打开日志/plan 存储。cored 只读它，写由 tfrun 负责。
+// 配置缺失时返回 nil：日志接口会如实报「未配置」，而不是让整个 cored 起不来。
+func openArtifacts() artifact.Store {
+	st, err := artifact.Open(artifact.Config{
+		Dir:       envOr("ARTIFACT_DIR", "/var/lib/ops-hub/tf"),
+		Endpoint:  os.Getenv("ARTIFACT_S3_ENDPOINT"),
+		Bucket:    os.Getenv("ARTIFACT_S3_BUCKET"),
+		AccessKey: os.Getenv("ARTIFACT_S3_ACCESS_KEY"),
+		SecretKey: os.Getenv("ARTIFACT_S3_SECRET_KEY"),
+		UseSSL:    os.Getenv("ARTIFACT_S3_USE_SSL") == "true",
+		Region:    os.Getenv("ARTIFACT_S3_REGION"),
+	})
+	if err != nil {
+		log.Printf("日志存储不可用（日志页将显示为空）: %v", err)
+		return nil
+	}
+	return st
 }
 
 // ---------- 身份 ----------

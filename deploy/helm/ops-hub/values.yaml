@@ -11,6 +11,7 @@ opsHub:
   authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-3fdaad6
   coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-3fdaad6
   webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-3fdaad6
+  tfrunImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun:sha-3fdaad6
 
   domain: hub.ss-vip.cn
   # OIDC issuer 必须是浏览器能访问的地址，token 里的 iss 用它
@@ -58,6 +59,43 @@ opsHub:
     resources:
       requests: { cpu: 30m, memory: 48Mi }
       limits: { cpu: 500m, memory: 256Mi }
+
+  # 基础设施执行器：跑 terraform。默认 1 副本（每个副本一次只跑一个 run）。
+  # 它需要出公网访问云 API / GitLab / 对象存储 —— 网络策略要单独放行。
+  tfrun:
+    replicas: 1
+    # 该 SA 由 gitops 创建并绑定云角色（IRSA / RRSA / TKE-CAM）。
+    # 它不绑任何 Role：无 k8s 权限靠 RBAC 为空，不是靠关 token
+    # （关 token 会把 OIDC 联邦一起关掉，症状是拿不到云凭证）。
+    serviceAccount: ops-hub-tfrun
+    # chart 自己建这个 SA（不建的话 Pod 直接 Pending）。
+    # 如果 SA 已经由 gitops 侧建好并挂了云角色注解，把它设成 false 避免冲突。
+    serviceAccountCreate: true
+    # 云角色信任注解，按集群所在云填一个：
+    #   AWS    {eks.amazonaws.com/role-arn: "arn:aws:iam::<acct>:role/opshub-tfrun"}
+    #   阿里云  {pod-identity.alibabacloud.com/role-name: "opshub-tfrun"}
+    serviceAccountAnnotations: {}
+    configVersion: "1"
+    # state 桶。按 <云>/<环境>/<工作区> 存前缀；已开版本化。
+    backendBucket: ops-hub-tfstate
+    # 集群内 MinIO（ns minio，GitLab 也用它）。外网 443 只有 Console，
+    # S3 API 没对外暴露，所以 runner 必须走 Service DNS。
+    backendEndpoint: http://minio.minio.svc:9000
+    backendRegion: us-east-1
+    # 桶凭据 Secret（key: TF_BACKEND_ACCESS_KEY / TF_BACKEND_SECRET_KEY）。
+    # 用的是专用账号 tfrun（策略 ops-hub-tfrun，只能读写这两个桶），不是 root。
+    backendSecret: ops-hub-tfrun-minio
+    # 日志与 plan 文件。与 state 分开一个桶：一个是「不能丢」，一个是「可以过期」。
+    artifactS3Endpoint: http://minio.minio.svc:9000
+    artifactS3Bucket: ops-hub-tf-artifacts
+    artifactS3UseSSL: false
+    # 拉私有仓库的只读令牌所在的 Secret（key: IAC_GIT_TOKEN）
+    gitSecret: ""
+    planTimeout: 20m
+    applyTimeout: 60m
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "2", memory: 2Gi }
 
   web:
     replicas: 1

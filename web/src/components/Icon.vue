@@ -11,6 +11,7 @@ const PATHS = {
   search: '<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.4 13.4"/>',
   ticket: '<path d="M2.8 4.6h10.4v2.2a1.4 1.4 0 0 0 0 2.8v2.2H2.8V8.9a1.4 1.4 0 0 0 0-2.8z"/><path d="M8 6v4"/>',
   layers: '<path d="M8 2.6 13.8 5.5 8 8.4 2.2 5.5 8 2.6Z"/><path d="M2.2 8.2 8 11.1l5.8-2.9"/><path d="M2.2 10.9 8 13.8l5.8-2.9"/>',
+  cloud: '<path d="M4.7 12.2a2.7 2.7 0 0 1-.3-5.4 3.7 3.7 0 0 1 7.1-.6 2.5 2.5 0 0 1 .4 5z"/>',
   'git-branch': '<circle cx="5" cy="3.4" r="1.4"/><circle cx="5" cy="12.6" r="1.4"/><circle cx="11.6" cy="6.4" r="1.4"/><path d="M5 4.8v6.4M5 8c0-1 2.4-1.6 5.2-1.6"/><path d="M11.6 6.4v3"/>',
 };
 defineProps({ name: { type: String, required: true }, size: { type: Number, default: 15 } });

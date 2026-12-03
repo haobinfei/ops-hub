@@ -32,6 +32,14 @@ export const DOMAINS = [
     cap: 'asset:read', pages: PAGES.asset, view: () => import('./views/Asset.vue'),
   },
   {
+    key: 'iac', name: '基础设施', path: '/iac', pattern: '/iac/:page?/:id?', icon: 'cloud', group: 'domain', kind: 'service',
+    cap: 'iac:read', pages: [
+      { k: 'workspaces', n: '工作区', done: true },
+      { k: 'runs', n: '运行记录', done: true },
+      { k: 'accounts', n: '云账号', done: true },
+    ], view: () => import('./views/Iac.vue'),
+  },
+  {
     key: 'iam', name: '用户与权限', path: '/iam', pattern: '/iam/:tab?', icon: 'shield', group: 'admin', kind: 'shell',
     cap: 'iam:manage', pages: [], view: () => import('./views/Iam.vue'),
   },

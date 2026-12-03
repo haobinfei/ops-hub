@@ -24,6 +24,8 @@ roles:
       - asset:read
       - ticket:read
       - ticket:write
+      - iac:read
+      - iac:plan
 
   release:
     name: 发布工程师
@@ -35,6 +37,8 @@ roles:
       - release:create
       - asset:read
       - ticket:read
+      - iac:read
+      - iac:plan
 
   audit:
     name: 只读审计
@@ -45,3 +49,4 @@ roles:
       - asset:read
       - audit:read
       - ticket:read
+      - iac:read

@@ -235,6 +235,11 @@ export const STATE_META = {
   ok: { cls: 'ok', label: '成功' },
   run: { cls: 'run', label: '运行中' },
   pending: { cls: 'warn', label: '待下发' },
+  // 基础设施域。planned 是可执行的状态（点「应用」才有意义），
+  // stale 不是失败：它表示「世界在计划之后变了」，重跑一次就好。
+  planned: { cls: 'warn', label: '待应用' },
+  applying: { cls: 'run', label: '应用中' },
+  stale: { cls: 'warn', label: '计划过期' },
   bad: { cls: 'bad', label: '失败' },
   warn: { cls: 'warn', label: '关注' },
   idle: { cls: 'idle', label: '已结束' },

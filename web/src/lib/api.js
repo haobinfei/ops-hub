@@ -95,6 +95,27 @@ export const api = {
   agentInstallCommand: () => request('/api/v1/agents/install-command'),
   listAgents: () => request('/api/v1/agents'),
 
+  // 基础设施域（Terraform）
+  iacAccounts: () => request('/api/v1/iac/accounts'),
+  iacCreateAccount: (payload) =>
+    request('/api/v1/iac/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  iacWorkspaces: () => request('/api/v1/iac/workspaces'),
+  iacCreateWorkspace: (payload) =>
+    request('/api/v1/iac/workspaces', { method: 'POST', body: JSON.stringify(payload) }),
+  iacPatchWorkspace: (id, payload) =>
+    request(`/api/v1/iac/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  iacRuns: (workspaceId = '') =>
+    request('/api/v1/iac/runs' + (workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '')),
+  iacRun: (id) => request(`/api/v1/iac/runs/${id}`),
+  iacRunLogs: (id) => request(`/api/v1/iac/runs/${id}/logs`),
+  iacCreateRun: (payload) =>
+    request('/api/v1/iac/runs', { method: 'POST', body: JSON.stringify(payload) }),
+  iacCancelRun: (id) => request(`/api/v1/iac/runs/${id}/cancel`, { method: 'POST' }),
+  iacResources: (workspaceId = '') =>
+    request('/api/v1/iac/resources' + (workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '')),
+  iacDrift: (workspaceId = '') =>
+    request('/api/v1/iac/drift' + (workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '')),
+
   // 作业域
   listJobs: () => request('/api/v1/jobs'),
   getJob: (id) => request(`/api/v1/jobs/${id}`),

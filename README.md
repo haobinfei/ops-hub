@@ -9,7 +9,9 @@ web/        前端：Vue 3 + Vite + vue-router（hash 路由）
   src/lib/        api.js（fetch 封装）、store.js（会话与能力清单）
   src/data/       尚未接后端的示例数据
 cmd/authd   认证服务入口
+cmd/tfrun   Terraform 执行器：抢任务、跑 terraform、回写结果
 internal/auth           登录、会话、OIDC、用户与组、OIDC 客户端
+internal/iac            基础设施域：工作区/运行/云账号、执行器、日志存储
 internal/platform/...   config / db（含迁移）
 ```
 
@@ -36,6 +38,7 @@ internal/platform/...   config / db（含迁移）
 |---|---|---|
 | `ss-vip/ops-hub-auth` | authd 二进制（只做认证） | 8080（只对内） |
 | `ss-vip/ops-hub-web` | nginx + Vite 产物 | 8080（对外） |
+| `ss-vip/ops-hub-tfrun` | tfrun + terraform + git（不对外） | 无 |
 
 web 的 nginx 把 `/api`、`/oauth`、`/.well-known` 反代到 auth——**必须同源**，否则会话 cookie 要改成 `SameSite=None` 并配 CORS。
 
@@ -78,6 +81,22 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 | `WEB_DIST` | 空 | 设置后托管该目录的静态文件 |
 | `ALLOWED_ORIGINS` | 空 | 额外允许的 CORS 来源（逗号分隔） |
 
+## 基础设施执行器（tfrun）的环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DATABASE_URL` | 必填 | 与 cored 同一个库 |
+| `TF_BACKEND_BUCKET` | 必填 | state 桶（S3 兼容），**没有它 apply 会写本地盘** |
+| `TF_BACKEND_ENDPOINT` | 空 | MinIO/OSS/COS 的地址；空=标准 S3 |
+| `TF_BACKEND_REGION` | `us-east-1` | 桶区域 |
+| `TF_BACKEND_ACCESS_KEY` / `TF_BACKEND_SECRET_KEY` | 空 | 留空表示用实例/节点角色 |
+| `ARTIFACT_DIR` | `/var/lib/ops-hub/tf` | 日志与 plan 的本地目录（S3 未配时使用） |
+| `ARTIFACT_S3_ENDPOINT` / `_BUCKET` / `_USE_SSL` | 空 | 日志与 plan 的 S3 存储 |
+| `GIT_TOKEN` | 空 | 拉私有仓库的只读令牌（建议 GitLab deploy token，scope 只 read_repository） |
+| `GIT_USER` | `oauth2` | basic auth 用户名。deploy token 要用 `gitlab+deploy-token-N`，用错就是 401 |
+| `TF_BIN` | `terraform` | terraform 二进制路径 |
+| `PLAN_TIMEOUT` / `APPLY_TIMEOUT` | `20m` / `60m` | 超时先 SIGINT 保存 state，再 SIGKILL |
+
 ## 接口
 
 **会话**
@@ -101,6 +120,17 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 - `POST /oauth/revoke`
 - `GET  /.well-known/openid-configuration`
 - `GET  /.well-known/jwks.json`
+
+**基础设施（Terraform）**
+
+- `GET/POST /api/v1/iac/accounts`（写要 `iac:admin`）
+- `GET/POST /api/v1/iac/workspaces`、`PATCH /api/v1/iac/workspaces/{id}`
+- `GET/POST /api/v1/iac/runs`、`GET /api/v1/iac/runs/{id}`、`GET .../logs`
+- `POST /api/v1/iac/runs/{id}/cancel`
+- `GET /api/v1/iac/resources`、`GET /api/v1/iac/drift`
+
+apply **不是**独立接口：必须带 `plan_run_id`，指向一条 `planned` 的计划。
+能力：`iac:read` / `iac:plan` / `iac:apply` / `iac:admin`（destroy 另需工作区开启 `allow_destroy`）。
 
 支持的 scope：`openid` `profile` `email` `groups` `offline_access`。
 public 客户端强制 PKCE(S256)；confidential 客户端支持 `client_secret_basic` 与 `client_secret_post`。

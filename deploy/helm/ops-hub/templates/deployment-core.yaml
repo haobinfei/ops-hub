@@ -90,6 +90,31 @@ spec:
               value: {{ .Values.opsHub.core.agentSha256Amd64 | default "" | quote }}
             - name: AGENT_SHA256_ARM64
               value: {{ .Values.opsHub.core.agentSha256Arm64 | default "" | quote }}
+            # 基础设施域的运行日志：cored 只读，写由 tfrun 负责。
+            # 必须配成与 tfrun 同一个 S3 前缀，否则日志页永远为空 ——
+            # 两个 Pod 的本地盘不共享，这点很容易在演示时才发现。
+            {{- if .Values.opsHub.tfrun.artifactS3Endpoint }}
+            - name: ARTIFACT_S3_ENDPOINT
+              value: {{ .Values.opsHub.tfrun.artifactS3Endpoint | quote }}
+            - name: ARTIFACT_S3_BUCKET
+              value: {{ .Values.opsHub.tfrun.artifactS3Bucket | quote }}
+            - name: ARTIFACT_S3_REGION
+              value: {{ .Values.opsHub.tfrun.backendRegion | default "us-east-1" | quote }}
+            - name: ARTIFACT_S3_USE_SSL
+              value: {{ .Values.opsHub.tfrun.artifactS3UseSSL | default false | quote }}
+            {{- if .Values.opsHub.tfrun.backendSecret }}
+            - name: ARTIFACT_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.backendSecret }}
+                  key: TF_BACKEND_ACCESS_KEY
+            - name: ARTIFACT_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.backendSecret }}
+                  key: TF_BACKEND_SECRET_KEY
+            {{- end }}
+            {{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 2

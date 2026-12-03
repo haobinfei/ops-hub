@@ -30,4 +30,21 @@ export const ds = {
   cancelJob: (id) => api.cancelJob(id),
   // 目标选择用：只保留在线 agent（离线的选了也跑不了，服务端也会拒）
   agents: () => api.listAgents().then((r) => r.agents || []),
+
+  // 基础设施域：全走真实接口。这个域没有「示例数据」的意义 ——
+  // 一条假的工作区会让人以为资源真的被纳管了。
+  iacAccounts: () => api.iacAccounts().then((r) => r.accounts || []),
+  iacCreateAccount: (payload) => api.iacCreateAccount(payload).then((r) => r.account),
+  iacWorkspaces: () => api.iacWorkspaces().then((r) => ({
+    workspaces: r.workspaces || [], teams: r.teams || [], global: !!r.global,
+  })),
+  iacCreateWorkspace: (payload) => api.iacCreateWorkspace(payload).then((r) => r.workspace),
+  iacPatchWorkspace: (id, payload) => api.iacPatchWorkspace(id, payload),
+  iacRuns: (wsID) => api.iacRuns(wsID).then((r) => r.runs || []),
+  iacRun: (id) => api.iacRun(id).then((r) => r.run),
+  iacRunLogs: (id) => api.iacRunLogs(id).then((r) => r.lines || []),
+  iacCreateRun: (payload) => api.iacCreateRun(payload).then((r) => r.run),
+  iacCancelRun: (id) => api.iacCancelRun(id),
+  iacResources: (wsID) => api.iacResources(wsID).then((r) => r.resources || []),
+  iacDrift: (wsID) => api.iacDrift(wsID).then((r) => r.items || []),
 };

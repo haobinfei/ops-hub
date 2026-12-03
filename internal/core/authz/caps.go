@@ -21,6 +21,13 @@ const (
 	TicketRead  = "ticket:read"
 	TicketWrite = "ticket:write"
 
+	// 基础设施域（Terraform）。apply 与 destroy 是「会改变云上资源」的动作，
+	// 与「能看」严格分开：只读审计角色不该有 iac:plan 之外的东西。
+	IACRead   = "iac:read"
+	IACPlan   = "iac:plan"
+	IACApply  = "iac:apply"
+	IACManage = "iac:admin"
+
 	IAMManage = "iam:manage"
 	AuditRead = "audit:read"
 )
@@ -32,6 +39,7 @@ var All = map[string]struct{}{
 	ReleaseRead: {}, ReleaseCreate: {},
 	AssetRead: {}, AssetExport: {}, AssetWrite: {},
 	TicketRead: {}, TicketWrite: {},
+	IACRead: {}, IACPlan: {}, IACApply: {}, IACManage: {},
 	IAMManage: {}, AuditRead: {},
 }
 
