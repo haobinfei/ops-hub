@@ -503,7 +503,10 @@ func (s *Store) ReplaceResources(ctx context.Context, workspaceID, runID, provid
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO core_iac_resources
 				(workspace_id, run_id, provider, rtype, rname, rid, region, attrs)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
+			ON CONFLICT (workspace_id, rtype, rname) DO UPDATE SET
+				run_id = EXCLUDED.run_id, rid = EXCLUDED.rid, region = EXCLUDED.region,
+				attrs = EXCLUDED.attrs, provider = EXCLUDED.provider, updated_at = now()`,
 			workspaceID, runID, provider, r.Type, r.Name, r.ID, r.Region, string(b)); err != nil {
 			return err
 		}

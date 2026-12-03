@@ -5,6 +5,7 @@ package iac
 // （曾经踩过：摘要算成 0，界面显示"没有变更"，实际有一条 destroy。）
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -103,5 +104,26 @@ func TestParseResources(t *testing.T) {
 func TestStateSerial(t *testing.T) {
 	if got := StateSerial([]byte(stateSample)); got != 42 {
 		t.Errorf("serial = %d，期望 42", got)
+	}
+}
+
+// for_each 出来的实例 name 都是 "this"，只存 name 会让资源快照主键冲突。
+func TestParseResourcesUsesAddress(t *testing.T) {
+	raw := []byte(`{"values":{"root_module":{"resources":[
+      {"address":"alicloud_vswitch.this[\"cn-hangzhou-h\"]","mode":"managed","type":"alicloud_vswitch","name":"this","values":{"id":"vsw-h"}},
+      {"address":"alicloud_vswitch.this[\"cn-hangzhou-i\"]","mode":"managed","type":"alicloud_vswitch","name":"this","values":{"id":"vsw-i"}}
+    ]}}}`)
+	rs, err := ParseResources(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 2 {
+		t.Fatalf("应有 2 个资源，实际 %d", len(rs))
+	}
+	if rs[0].Name == rs[1].Name {
+		t.Fatalf("两个实例的名字不能相同: %q", rs[0].Name)
+	}
+	if !strings.Contains(rs[0].Name, "cn-hangzhou-h") {
+		t.Errorf("名字里应带索引，实际 %q", rs[0].Name)
 	}
 }

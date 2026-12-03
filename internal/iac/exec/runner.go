@@ -379,7 +379,13 @@ func (r *Runner) applyExisting(ctx context.Context, tf *tfRunner, sink io.Writer
 	}
 
 	_ = r.cfg.Store.StartPhase(ctx, run.ID, iac.StateApplying)
-	return r.applyPlanFile(ctx, tf, sink, planFile)
+	if err := r.applyPlanFile(ctx, tf, sink, planFile); err != nil {
+		// 必须落库：之前这里直接 return，DB 里状态永远停在 applying，
+		// 界面上看起来「还在跑」，其实进程早退出了。
+		r.failWithLog(ctx, run, sink, err.Error())
+		return err
+	}
+	return nil
 }
 
 func (r *Runner) finishPlan(ctx context.Context, tf *tfRunner, sink io.Writer,
@@ -632,7 +638,11 @@ func (r *Runner) failWithLog(ctx context.Context, run iac.Run, sink io.Writer, m
 	// 结果就是「进程退出了、界面上还显示运行中」。
 	dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = r.cfg.Store.Fail(dctx, run.ID, state, msg, nil)
+	if err := r.cfg.Store.Fail(dctx, run.ID, state, msg, nil); err != nil {
+		// 吞掉这个错误就会留下「进程退出了但状态还在运行中」的记录，
+		// 而这条日志是唯一的线索。
+		log.Printf("写入失败状态失败（run=%s，目标状态=%s）: %v", run.ID, state, err)
+	}
 	return fmt.Errorf("%s", msg)
 }
 

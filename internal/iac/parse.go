@@ -162,7 +162,15 @@ func walkModule(m *tfModule, out *[]Resource) {
 		if r.Mode != "" && r.Mode != "managed" {
 			continue
 		}
-		res := Resource{Type: r.Type, Name: r.Name, Attrs: map[string]any{}}
+		// 用完整地址当名字，而不是 r.Name：
+		//   for_each 生成的每个实例 name 都是 "this"，只留 name 会让
+		//   core_iac_resources 的主键 (workspace_id, rtype, rname) 冲突，
+		//   两个 vSwitch 只能存进去一个。同一模块里重名、跨模块重名同理。
+		name := r.Address
+		if name == "" {
+			name = r.Name
+		}
+		res := Resource{Type: r.Type, Name: name, Attrs: map[string]any{}}
 		for _, k := range attrWhitelist {
 			v, ok := r.Values[k]
 			if !ok || v == nil {
