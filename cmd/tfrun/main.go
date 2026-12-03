@@ -152,7 +152,9 @@ func closePool(pool *pgxpool.Pool) { pool.Close() }
 // triggerDriftScan 调 cored 的扫描接口。只入队，不会 apply ——
 // 检测出来的计划挂在列表里等人点应用。
 func triggerDriftScan() error {
-	base := env("SCAN_URL", "http://ops-hub-core.ops-hub.svc:8080")
+	// 注意端口：core 的 Service 暴露的是 80（targetPort 才是 8080），
+	// 写 :8080 会得到一个「dial tcp ... i/o timeout」，看起来像网络策略问题。
+	base := env("SCAN_URL", "http://ops-hub-core.ops-hub.svc")
 	token := os.Getenv("SCAN_TOKEN")
 	if token == "" {
 		return errors.New("SCAN_TOKEN 未设置（应由 Secret 注入）")
