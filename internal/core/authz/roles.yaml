@@ -51,3 +51,19 @@ roles:
       - audit:read
       - ticket:read
       - iac:read
+
+  # 全平台只读：每个域的 *:read 都给，但凡是「会改变状态 / 花钱 / 对外代表平台」
+  # 的能力一律不给 —— 特别是 iac:plan（吃执行器）、asset:export（导出数据）、
+  # rca:analyze（消耗模型额度、会改工单结论）、iam:manage。
+  # 与 audit 的差别只有一条：**能看告警域**。
+  readonly:
+    name: 只读
+    description: 全平台可见（含告警域），不能做任何写操作
+    caps:
+      - alert:read
+      - job:read
+      - release:read
+      - asset:read
+      - ticket:read
+      - iac:read
+      - audit:read
