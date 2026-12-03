@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"github.com/golang-jwt/jwt/v5"
 	"strings"
 	"testing"
 	"time"
@@ -157,5 +158,45 @@ func TestScopeContains(t *testing.T) {
 	}
 	if strings.Contains(scope, " openid2 ") {
 		t.Fatal("不应命中 openid2")
+	}
+}
+
+func TestSignClientClaims(t *testing.T) {
+	s, err := LoadOrCreateSigner(t.TempDir(), "https://id.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := s.SignClient("opshub-tfrun", "opshub-tfrun", "machine", 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	claims := jwt.MapClaims{}
+	if _, err := jwt.ParseWithClaims(raw, claims, func(tk *jwt.Token) (any, error) {
+		return &s.priv.PublicKey, nil
+	}, jwt.WithIssuer("https://id.example.com")); err != nil {
+		t.Fatalf("验签失败: %v", err)
+	}
+
+	if claims["sub"] != "opshub-tfrun" {
+		t.Errorf("sub = %v，期望 client_id", claims["sub"])
+	}
+	// 云厂商按字符串校验 aud；这里必须是 string 而不是 ["..."]，
+	// 否则阿里云会以「客户端 ID 不匹配」拒绝，且报错完全不提数组。
+	aud, ok := claims["aud"].(string)
+	if !ok {
+		t.Fatalf("aud 应为字符串，实际 %T: %v", claims["aud"], claims["aud"])
+	}
+	if aud != "opshub-tfrun" {
+		t.Errorf("aud = %q", aud)
+	}
+	// 机器 token 不该带人的身份字段
+	for _, k := range []string{"email", "name", "groups"} {
+		if _, exists := claims[k]; exists {
+			t.Errorf("机器 token 不应包含 %s", k)
+		}
+	}
+	if claims["scope"] != "machine" {
+		t.Errorf("scope = %v", claims["scope"])
 	}
 }

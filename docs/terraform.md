@@ -92,7 +92,7 @@ T2  apply → 实际变成 3 add + 2 destroy      （没人看过这两条 destr
 | 云 | 机制 | 凭据在 runner 里以什么形式出现 | 仓库里的 provider 声明 |
 |---|---|---|---|
 | AWS | EKS OIDC Provider + IAM Role 信任 `system:serviceaccount:ops-hub:tfrun` | `AWS_ROLE_ARN` + `AWS_WEB_IDENTITY_TOKEN_FILE` | `provider "aws" {}` |
-| 阿里云 | ACK RRSA（RAM 角色 + OIDC 身份提供商） | `ALIBABA_CLOUD_ROLE_ARN` / `..._OIDC_PROVIDER_ARN` / `..._OIDC_TOKEN_FILE` | `provider "alicloud" {}` |
+| 阿里云 | ACK：RRSA；非 ACK：自建 OIDC 联邦（§3.1） | `ALIBABA_CLOUD_ROLE_ARN` / `..._OIDC_PROVIDER_ARN` / `..._OIDC_TOKEN(_FILE)` | `provider "alicloud" {}` |
 | 腾讯云 | TKE ServiceAccount 绑定 CAM 角色 | TKE 注入的临时密钥环境变量（含 token） | `provider "tencentcloud" {}` |
 
 合起来只需**一个 ServiceAccount、三个角色 ARN**。这里有一条容易被"方便"带偏的界线：
@@ -109,6 +109,35 @@ T2  apply → 实际变成 3 add + 2 destroy      （没人看过这两条 destr
 代价是仓库要接受"身份由运行环境提供"这一约定。准入检查只需要拦两类目录：写死 AK 的、
 在 `provider` 里按环境写死 region/account 的——plan 前跑一条 `grep -E "access_key|secret_key"`
 就够，不必上策略引擎。
+
+### 3.1 集群不是 ACK 时：把 authd 当 OIDC 提供方
+
+ACK 之外（k3s、自建 k8s）**没有 RRSA 可用**：集群自己的 issuer 是
+`https://kubernetes.default.svc.cluster.local` 这类内部地址，云厂商拉不到
+`/.well-known/openid-configuration` 和 JWKS，验签无从谈起。本集群实测就是这个值，
+所以早期按 ACK 写的方案在这里不成立 —— 这一条是踩过才补的。
+
+替代方案是让**平台自己的 authd 当 OIDC 提供方**：issuer 公网可达、JWKS 公开，
+只缺一种「机器来换 token」的授权类型，我们补了 `client_credentials`。
+
+| 环节 | 取值 |
+|---|---|
+| issuer | `https://hub.ss-vip.cn` |
+| token 端点 | `POST /oauth/token`，`grant_type=client_credentials` |
+| 客户端 | 机密客户端，注册时带 `machine` scope（没有它就没有机器身份） |
+| token 声明 | `sub` = `aud` = client_id，不含 email/name/groups，15 分钟过期，不发 refresh token |
+| 云侧 | RAM 的 OIDC 提供商（issuer 同上，客户端 ID = client_id）；角色信任 `oidc:sub` = client_id |
+
+三个刻意的设计：
+
+- **`sub` 用 client_id，不用 SA 名**：这条链上没有 k8s 参与，身份就是「哪个客户端」。
+  钉 client_id 才能做到「吊销一个客户端 = 吊销一把身份」。
+- **不发 refresh token**：机器随时能用 secret 再换，refresh token 只会变成第二份长期凭据。
+- **`aud` 是字符串不是数组**：`Sign` 走的 `ClaimStrings` 会序列化成 `["x"]`，
+  而阿里云按字符串校验，数组直接被拒且报错不提数组。所以机器 token 单独一套 claims。
+
+代价要认：这把身份不区分工作区。同一个客户端能扮演所有信任它的角色（prod / staging），
+隔离靠「每个环境一个角色 + 各自的信任策略」。要更强隔离就每环境一个客户端。
 
 **为什么不用静态密钥**：一把 AK 意味着"抄走就能永久用"，而平台上任何能看日志、
 能读 DB 备份、能 exec 进 runner 的人都会顺带拿到它。联邦凭证 1 小时过期，

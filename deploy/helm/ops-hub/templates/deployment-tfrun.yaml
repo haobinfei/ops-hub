@@ -117,6 +117,24 @@ spec:
                   key: IAC_GIT_USER
                   optional: true
 
+            # ---- 自建 OIDC 联邦（非 ACK 集群用）----
+            # 平台自己的 authd 当 OIDC 提供方：tfrun 用客户端凭据换 token，
+            # 再由 alicloud provider 拿 token 换角色。四个变量缺一个都不会生效，
+            # 缺 OIDC_CLIENT_SECRET 时会在运行期报错（而不是静默用别的凭证）。
+            {{- if .Values.opsHub.tfrun.oidcTokenURL }}
+            - name: OIDC_TOKEN_URL
+              value: {{ .Values.opsHub.tfrun.oidcTokenURL | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.opsHub.tfrun.oidcClientID | quote }}
+            - name: OIDC_PROVIDER_ARN
+              value: {{ .Values.opsHub.tfrun.oidcProviderARN | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.oidcSecret | default "ops-hub-tfrun-oidc" }}
+                  key: OIDC_CLIENT_SECRET
+            {{- end }}
+
             - name: PLAN_TIMEOUT
               value: {{ .Values.opsHub.tfrun.planTimeout | default "20m" | quote }}
             - name: APPLY_TIMEOUT

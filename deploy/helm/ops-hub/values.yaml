@@ -92,6 +92,12 @@ opsHub:
     artifactS3UseSSL: false
     # 拉私有仓库的只读令牌所在的 Secret（key: IAC_GIT_TOKEN）
     gitSecret: ""
+    # 自建 OIDC 联邦（集群不是 ACK 时替代 RRSA）。四个值要么都填、要么都空：
+    # 全空 = 按 RRSA 处理（只有 ACK 有效）；填了但缺 provider ARN 会在运行期报错。
+    oidcTokenURL: ""
+    oidcClientID: ""
+    oidcProviderARN: ""
+    oidcSecret: "ops-hub-tfrun-oidc"
     planTimeout: 20m
     applyTimeout: 60m
     resources:

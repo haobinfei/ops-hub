@@ -22,7 +22,7 @@ func (s *Server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"jwks_uri":                              iss + "/.well-known/jwks.json",
 		"revocation_endpoint":                   iss + "/oauth/revoke",
 		"response_types_supported":              []string{"code"},
-		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"grant_types_supported":                 []string{"authorization_code", "refresh_token", "client_credentials"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"scopes_supported":                      []string{"openid", "profile", "email", "groups", "offline_access"},
@@ -146,9 +146,61 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		s.grantCode(w, r, c)
 	case "refresh_token":
 		s.grantRefresh(w, r, c)
+	case "client_credentials":
+		s.grantClientCredentials(w, r, c)
 	default:
 		tokenErr(w, http.StatusBadRequest, "unsupported_grant_type", "不支持的 grant_type")
 	}
+}
+
+// grantClientCredentials 签发「机器身份」token。
+//
+// 用途是云厂商的 OIDC 联邦（阿里云 AssumeRoleWithOIDC 等）：runner 没有人可以
+// 点登录，只能拿 client_id/secret 自己换一个短命 token。
+//
+// 两道闸，缺一不可：
+//   - 必须是机密客户端：public 客户端没有 secret，等于谁都能冒充这把身份；
+//   - 客户端必须显式拥有 machine scope：不新加「机器」这个能力位，就没法
+//     把「能登录」和「能对外代表平台」分开。
+func (s *Server) grantClientCredentials(w http.ResponseWriter, r *http.Request, c *Client) {
+	if c.IsPublic() {
+		tokenErr(w, http.StatusUnauthorized, "invalid_client", "client_credentials 只支持机密客户端")
+		return
+	}
+	if !c.AllowsScope(scopeMachine) {
+		tokenErr(w, http.StatusBadRequest, "invalid_scope", "客户端未获授权使用 "+scopeMachine)
+		return
+	}
+	scope := normalizeScope(r.PostForm.Get("scope"))
+	if scope == "" {
+		scope = scopeMachine
+	}
+	for _, sc := range strings.Fields(scope) {
+		if sc == "offline_access" {
+			continue
+		}
+		if !c.AllowsScope(sc) {
+			tokenErr(w, http.StatusBadRequest, "invalid_scope", "客户端未获授权使用 "+sc)
+			return
+		}
+	}
+	ttl := s.cfg.AccessTokenTTL
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+	tok, err := s.signer.SignClient(c.ClientID, c.ClientID, scope, ttl)
+	if err != nil {
+		tokenErr(w, http.StatusInternalServerError, "server_error", "签发失败")
+		return
+	}
+	// 不发 refresh token：机器可以随时用 secret 再换一次，
+	// 而 refresh token 会变成第二份长期凭据，反而更难管。
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token": tok,
+		"token_type":   "Bearer",
+		"expires_in":   int(ttl.Seconds()),
+		"scope":        scope,
+	})
 }
 
 func (s *Server) grantCode(w http.ResponseWriter, r *http.Request, c *Client) {

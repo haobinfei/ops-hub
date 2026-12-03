@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/iac"
@@ -35,6 +36,13 @@ type Config struct {
 	ClaimInterval time.Duration
 	QueueTimeout  time.Duration
 
+	// 自建 OIDC 联邦（集群不是 ACK 时替代 RRSA）：客户端凭据换 token，
+	// 再由 provider 拿 token 换云角色临时凭证。
+	OIDCTokenURL     string
+	OIDCClientID     string
+	OIDCClientSecret string
+	OIDCProviderARN  string
+
 	BackendBucket    string
 	BackendEndpoint  string
 	BackendRegion    string
@@ -42,7 +50,13 @@ type Config struct {
 	BackendSecretKey string
 }
 
-type Runner struct{ cfg Config }
+type Runner struct {
+	cfg Config
+
+	// token 缓存按进程共享：一个 apply 可能跑几十分钟，中途不能因 token 过期失败。
+	tokenOnce sync.Once
+	tokens    *tokenSource
+}
 
 func New(cfg Config) *Runner {
 	if cfg.Terraform == "" {
@@ -195,7 +209,11 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 		return err
 	}
 
-	env := r.tfEnv(work, acct)
+	env, err := r.tfEnv(ctx, work, acct)
+	if err != nil {
+		r.failWithLog(parent, run, sink, err.Error())
+		return err
+	}
 	tf := &tfRunner{bin: r.cfg.Terraform, dir: repoDir, env: env, out: sink}
 
 	fmt.Fprintf(sink, "== 工作区 %s（%s/%s）\n", ws.Name, acct.Provider, ws.Env)
@@ -527,9 +545,9 @@ func (r *Runner) writeVars(dir string, ws iac.Workspace) ([]string, error) {
 	return append(out, p), nil
 }
 
-// tfEnv 只注入「身份」：角色 ARN 与 HOME/TMPDIR。
+// tfEnv 只注入「身份」：凭证与 HOME/TMPDIR。
 // region、账号这些决策留在 Git 里 —— 平台注入会让同一份代码在本地和平台结果不同。
-func (r *Runner) tfEnv(work string, acct iac.Account) []string {
+func (r *Runner) tfEnv(ctx context.Context, work string, acct iac.Account) ([]string, error) {
 	home := filepath.Join(work, "home")
 	tmp := filepath.Join(work, "tmp")
 	_ = os.MkdirAll(home, 0o700)
@@ -542,18 +560,45 @@ func (r *Runner) tfEnv(work string, acct iac.Account) []string {
 		"HOME="+home,
 		"TMPDIR="+tmp,
 	)
-	if acct.CredMode == "oidc" && acct.RoleARN != "" {
-		switch acct.Provider {
-		case "aws":
-			env = append(env, "AWS_ROLE_ARN="+acct.RoleARN)
-			if acct.DefaultRegion != "" {
-				env = append(env, "AWS_REGION="+acct.DefaultRegion)
-			}
-		case "aliyun":
-			env = append(env, "ALIBABA_CLOUD_ROLE_ARN="+acct.RoleARN)
+	if acct.CredMode != "oidc" || acct.RoleARN == "" {
+		return env, nil
+	}
+
+	switch acct.Provider {
+	case "aliyun":
+		env = append(env, "ALIBABA_CLOUD_ROLE_ARN="+acct.RoleARN)
+		if r.cfg.OIDCTokenURL == "" {
+			// 没有自建 OIDC 时按 RRSA 处理：token 文件由集群注入（仅 ACK 有效）。
+			return env, nil
+		}
+		if r.cfg.OIDCProviderARN == "" {
+			return nil, errors.New("配置了 OIDC_TOKEN_URL 但缺少 OIDC_PROVIDER_ARN：无法兑换阿里云角色")
+		}
+		if r.cfg.OIDCClientSecret == "" {
+			return nil, errors.New("缺少 OIDC 客户端密钥：检查 Secret 是否挂载")
+		}
+		tok, err := r.oidcTokens().token(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("换 OIDC 令牌失败: %w", err)
+		}
+		env = append(env,
+			"ALIBABA_CLOUD_OIDC_PROVIDER_ARN="+r.cfg.OIDCProviderARN,
+			"ALIBABA_CLOUD_OIDC_TOKEN="+tok,
+		)
+	case "aws":
+		env = append(env, "AWS_ROLE_ARN="+acct.RoleARN)
+		if acct.DefaultRegion != "" {
+			env = append(env, "AWS_REGION="+acct.DefaultRegion)
 		}
 	}
-	return env
+	return env, nil
+}
+
+func (r *Runner) oidcTokens() *tokenSource {
+	r.tokenOnce.Do(func() {
+		r.tokens = newTokenSource(r.cfg.OIDCTokenURL, r.cfg.OIDCClientID, r.cfg.OIDCClientSecret)
+	})
+	return r.tokens
 }
 
 func (r *Runner) failWithLog(ctx context.Context, run iac.Run, sink io.Writer, msg string) error {

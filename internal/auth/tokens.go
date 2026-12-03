@@ -112,6 +112,62 @@ func (s *Signer) Sign(u *User, clientID, scope string, ttl time.Duration) (strin
 	return t.SignedString(s.priv)
 }
 
+// clientTokenClaims 是 client_credentials 用的声明。
+//
+// 故意不嵌 RegisteredClaims：那里的 Audience 是数组（ClaimStrings），
+// 而阿里云 OIDC 联邦按**字符串**校验 aud，数组会直接被拒。这里手写字段，
+// 保证 aud 序列化成 "xxx" 而不是 ["xxx"]。
+type clientTokenClaims struct {
+	Iss   string `json:"iss"`
+	Sub   string `json:"sub"`
+	Aud   string `json:"aud"`
+	Iat   int64  `json:"iat"`
+	Nbf   int64  `json:"nbf,omitempty"`
+	Exp   int64  `json:"exp"`
+	Scope string `json:"scope,omitempty"`
+}
+
+// 实现 jwt.Claims。序列化仍由结构体字段决定（aud 是字符串），
+// 这些方法只是让 golang-jwt 能接受它作为 claims。
+func (c clientTokenClaims) GetExpirationTime() (*jwt.NumericDate, error) {
+	return jwt.NewNumericDate(time.Unix(c.Exp, 0)), nil
+}
+func (c clientTokenClaims) GetIssuedAt() (*jwt.NumericDate, error) {
+	return jwt.NewNumericDate(time.Unix(c.Iat, 0)), nil
+}
+func (c clientTokenClaims) GetNotBefore() (*jwt.NumericDate, error) {
+	if c.Nbf == 0 {
+		return nil, nil
+	}
+	return jwt.NewNumericDate(time.Unix(c.Nbf, 0)), nil
+}
+func (c clientTokenClaims) GetIssuer() (string, error)  { return c.Iss, nil }
+func (c clientTokenClaims) GetSubject() (string, error) { return c.Sub, nil }
+func (c clientTokenClaims) GetAudience() (jwt.ClaimStrings, error) {
+	return jwt.ClaimStrings{c.Aud}, nil
+}
+
+// SignClient 给「机器身份」签 token（client_credentials）。
+//
+// sub 用 client_id：云厂商的信任策略钉的就是它，必须稳定、可预测。
+// 不带 email / name / groups —— 这不是某个人的身份，混进用户字段只会让
+// 下游误以为它是可代表人的 token。
+func (s *Signer) SignClient(clientID, aud, scope string, ttl time.Duration) (string, error) {
+	now := time.Now()
+	claims := clientTokenClaims{
+		Iss:   s.iss,
+		Sub:   clientID,
+		Aud:   aud,
+		Iat:   now.Unix(),
+		Nbf:   now.Add(-5 * time.Second).Unix(),
+		Exp:   now.Add(ttl).Unix(),
+		Scope: scope,
+	}
+	t := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	t.Header["kid"] = s.kid
+	return t.SignedString(s.priv)
+}
+
 // SignIDToken 签 OIDC 的 id_token：aud 是客户端，带 nonce，claims 与 userinfo 一致。
 func (s *Signer) SignIDToken(u *User, clientID, nonce string, ttl time.Duration) (string, error) {
 	now := time.Now()

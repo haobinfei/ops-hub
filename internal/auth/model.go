@@ -22,8 +22,8 @@ type User struct {
 	CreatedAt    time.Time
 }
 
-func (u *User) IsAdmin() bool   { return u.PlatformRole == RoleAdmin }
-func (u *User) IsActive() bool  { return u.Status == StatusActive }
+func (u *User) IsAdmin() bool  { return u.PlatformRole == RoleAdmin }
+func (u *User) IsActive() bool { return u.Status == StatusActive }
 
 // Capabilities 是给前端用的能力清单占位。
 // authd 只回答认证与「能不能进控制台」，业务能力最终由中枢 core 的 authz 判定。
@@ -34,6 +34,10 @@ func (u *User) Capabilities() []string {
 	}
 	return []string{"alert:read", "job:read", "release:read", "asset:read"}
 }
+
+// scopeMachine 是「可对外代表平台」的能力位。云厂商的 OIDC 联邦会用到它：
+// 只有显式持有该 scope 的机密客户端，才能用 client_credentials 换 token。
+const scopeMachine = "machine"
 
 type Client struct {
 	ClientID     string

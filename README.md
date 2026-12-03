@@ -97,6 +97,10 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 | `ARTIFACT_S3_ENDPOINT` / `_BUCKET` / `_USE_SSL` | 空 | 日志与 plan 的 S3 存储 |
 | `GIT_TOKEN` | 空 | 拉私有仓库的只读令牌（建议 GitLab deploy token，scope 只 read_repository） |
 | `GIT_USER` | `oauth2` | basic auth 用户名。deploy token 要用 `gitlab+deploy-token-N`，用错就是 401 |
+| `OIDC_TOKEN_URL` | 空 | 自建 OIDC 联邦：换 token 的端点（如 `https://hub.ss-vip.cn/oauth/token`） |
+| `OIDC_CLIENT_ID` | 空 | 机密客户端 ID（需 `machine` scope） |
+| `OIDC_CLIENT_SECRET` | 空 | 客户端密钥，来自 Secret |
+| `OIDC_PROVIDER_ARN` | 空 | 云侧 OIDC 提供商 ARN（阿里云 `acs:ram::...:oidc-provider/<name>`） |
 | `TF_BIN` | `terraform` | terraform 二进制路径 |
 | `PLAN_TIMEOUT` / `APPLY_TIMEOUT` | `20m` / `60m` | 超时先 SIGINT 保存 state，再 SIGKILL |
 
