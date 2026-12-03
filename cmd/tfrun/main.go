@@ -65,6 +65,15 @@ func main() {
 		log.Fatalf("创建工作目录失败: %v", err)
 	}
 
+	// provider 缓存目录要自己建：它挂在 emptyDir 上，会把镜像里的目录盖成空的。
+	// 不存在时 terraform 只是警告并关掉缓存 —— 于是每次 run 都重新下载 provider，
+	// 而"只是慢一点"的故障不会有人报，只会让每次 plan 多花一两分钟。
+	if dir := os.Getenv("TF_PLUGIN_CACHE_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			log.Fatalf("创建 provider 缓存目录失败: %v", err)
+		}
+	}
+
 	r := exec.New(exec.Config{
 		Terraform: env("TF_BIN", "terraform"),
 		WorkRoot:  workRoot,
