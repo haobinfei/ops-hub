@@ -34,6 +34,9 @@ import (
 type Config struct {
 	Addr    string
 	AuthURL string // 如 http://ops-hub-auth.ops-hub.svc
+	// ScanToken 是定时漂移扫描的共享令牌（CronJob 没有登录态）。
+	// 为空时扫描接口直接 503，而不是默默放行。
+	ScanToken string
 }
 
 type Server struct {
@@ -196,6 +199,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/iac/runs/{id}/cancel", s.handleIACCancelRun)
 	s.mux.HandleFunc("GET /api/v1/iac/resources", s.handleIACResources)
 	s.mux.HandleFunc("GET /api/v1/iac/drift", s.handleIACDrift)
+	// 定时任务入口：不经过登录态，靠共享令牌
+	s.mux.HandleFunc("POST /api/v1/iac/drift/scan", s.handleIACDriftScan)
 }
 
 // openArtifacts 打开日志/plan 存储。cored 只读它，写由 tfrun 负责。

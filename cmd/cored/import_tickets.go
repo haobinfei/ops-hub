@@ -20,9 +20,9 @@ import (
 
 // importOptions 是迁移的入参，便于 dry-run 与测试。
 type importOptions struct {
-	Source    string            // portal 的 DSN
-	DryRun    bool
-	GroupMap  map[string]string // portal 组名 → core 组 id
+	Source   string // portal 的 DSN
+	DryRun   bool
+	GroupMap map[string]string // portal 组名 → core 组 id
 }
 
 var nonAlnum = regexp.MustCompile(`[^a-z0-9_-]+`)

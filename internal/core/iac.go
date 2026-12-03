@@ -11,6 +11,7 @@ package core
 // 只要允许后者，plan 与 apply 之间就可以插进任何改动，前面所有约束都成了摆设。
 
 import (
+	"crypto/subtle"
 	"errors"
 	"io"
 	"log"
@@ -551,4 +552,60 @@ func isUniqueViolation(err error) bool {
 		return pgErr.SQLState() == "23505"
 	}
 	return false
+}
+
+// handleIACDriftScan 供定时任务调用：挑一批工作区入队漂移检测。
+//
+// 它只入队 kind=drift 的运行，不生成 plan、更不会 apply —— 检测出来的计划
+// 挂在列表里等人点「应用」。这条边界刻意用「没有 plan_run_id」来固化：
+// 扫描接口没有能力发起 apply。
+//
+// 鉴权不用登录态：CronJob 没有会话。改用 Secret 里的共享令牌，
+// 未配置令牌时直接 503，避免把接口裸露成「谁都能触发一轮全量 refresh」。
+func (s *Server) handleIACDriftScan(w http.ResponseWriter, r *http.Request) {
+	want := s.cfg.ScanToken
+	if want == "" {
+		writeErr(w, http.StatusServiceUnavailable, "未配置扫描令牌（IAC_SCAN_TOKEN）")
+		return
+	}
+	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		writeErr(w, http.StatusUnauthorized, "令牌无效")
+		return
+	}
+
+	var req struct {
+		Limit       int `json:"limit"`
+		MinAgeHours int `json:"min_age_hours"`
+	}
+	_ = readJSON(r, &req) // 允许空 body
+	if req.Limit <= 0 || req.Limit > 50 {
+		req.Limit = 10
+	}
+	if req.MinAgeHours <= 0 {
+		req.MinAgeHours = 6
+	}
+
+	cands, err := s.iac.DriftCandidates(r.Context(), time.Duration(req.MinAgeHours)*time.Hour, req.Limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询候选工作区失败")
+		return
+	}
+
+	names := make([]string, 0, len(cands))
+	for _, c := range cands {
+		run := &iac.Run{
+			WorkspaceID: c.ID,
+			Kind:        iac.KindDrift,
+			Trigger:     "schedule",
+			RequestedBy: "scheduler",
+			Reason:      "定时漂移检测",
+		}
+		if err := s.iac.CreateRun(r.Context(), run); err != nil {
+			// 单个失败不影响其他工作区；定时任务下一轮会补上
+			continue
+		}
+		names = append(names, c.Name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enqueued": len(names), "workspaces": names})
 }

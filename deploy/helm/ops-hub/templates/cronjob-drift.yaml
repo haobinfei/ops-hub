@@ -1,0 +1,44 @@
+# 定时漂移检测：只入队检测、只生成计划，绝不 apply。
+# 「什么时候动生产」必须是人决定的，定时任务只负责「把问题摆到桌面上」。
+{{- if .Values.opsHub.tfrun.driftScan.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ops-hub-iac-drift
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-iac-drift
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  # 错开整点：整点是集群里所有定时任务的高峰
+  schedule: {{ .Values.opsHub.tfrun.driftScan.schedule | default "17 */6 * * *" | quote }}
+  # 上一轮没跑完就不再起新的：一轮全量 refresh 可能比间隔还长
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: ops-hub-tfrun
+          containers:
+            - name: scan
+              image: {{ .Values.opsHub.tfrunImage | quote }}
+              imagePullPolicy: {{ .Values.opsHub.imagePullPolicy | default "IfNotPresent" }}
+              args: ["-scan-drift"]
+              env:
+                - name: SCAN_URL
+                  value: "http://ops-hub-core.{{ .Release.Namespace }}.svc:8080"
+                - name: SCAN_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.opsHub.tfrun.gitSecret | default .Values.opsHub.auth.adminSecret }}
+                      key: IAC_SCAN_TOKEN
+                      optional: true
+              resources:
+                requests: { cpu: 20m, memory: 32Mi }
+                limits: { cpu: 200m, memory: 128Mi }
+{{- end }}

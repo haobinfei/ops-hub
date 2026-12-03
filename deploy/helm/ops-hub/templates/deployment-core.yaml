@@ -40,6 +40,14 @@ spec:
               value: ":8080"
             - name: AUTH_URL
               value: http://ops-hub-auth.{{ .Release.Namespace }}.svc
+            # 定时漂移扫描的共享令牌：CronJob 没有登录态，服务端用它校验。
+            # 不配 = 扫描接口 503（宁可不可用，也不要不鉴权）。
+            - name: IAC_SCAN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: IAC_SCAN_TOKEN
+                  optional: true
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

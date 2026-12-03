@@ -73,7 +73,7 @@ func main() {
 		return
 	}
 
-	srv, err := core.New(core.Config{Addr: addr, AuthURL: authURL}, pool)
+	srv, err := core.New(core.Config{Addr: addr, AuthURL: authURL, ScanToken: os.Getenv("IAC_SCAN_TOKEN")}, pool)
 	if err != nil {
 		log.Fatalf("初始化 core 失败: %v", err)
 	}

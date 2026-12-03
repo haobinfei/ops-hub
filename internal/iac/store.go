@@ -602,3 +602,44 @@ func joinComma(ss []string) string {
 	}
 	return out
 }
+
+// DriftCandidate 是一次定时扫描的候选工作区。
+type DriftCandidate struct {
+	ID   string
+	Name string
+}
+
+// DriftCandidates 挑出这一轮该检测的工作区。
+//
+// 三个条件缺一不可：
+//   - enabled 且有 last_applied_sha：没有基线就无从比对；
+//   - 距上次检测超过 minAge：避免定时任务抖动导致重复扫；
+//   - 当前没有排队/执行中的 drift：多副本或手动触发叠加时不重复入队。
+func (s *Store) DriftCandidates(ctx context.Context, minAge time.Duration, limit int) ([]DriftCandidate, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT w.id::text, w.name
+		FROM core_iac_workspaces w
+		WHERE w.enabled
+		  AND w.last_applied_sha <> ''
+		  AND (w.drift_checked_at IS NULL
+		       OR w.drift_checked_at < now() - make_interval(secs => $1::double precision))
+		  AND NOT EXISTS (
+		      SELECT 1 FROM core_iac_runs r
+		      WHERE r.workspace_id = w.id AND r.kind = 'drift'
+		        AND r.state IN ('queued','running'))
+		ORDER BY w.drift_checked_at NULLS FIRST
+		LIMIT $2`, minAge.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DriftCandidate
+	for rows.Next() {
+		var c DriftCandidate
+		if err := rows.Scan(&c.ID, &c.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

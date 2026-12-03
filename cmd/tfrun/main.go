@@ -7,11 +7,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,6 +32,17 @@ import (
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("tfrun ")
+
+	// 同一个镜像有两种用法：常驻 runner，或作为 CronJob 触发一轮漂移扫描。
+	// 不引入第二个镜像，是因为多一个镜像就多一份要同步的漏洞面。
+	scanDrift := flag.Bool("scan-drift", false, "触发一轮漂移检测后退出（供 CronJob 调用）")
+	flag.Parse()
+	if *scanDrift {
+		if err := triggerDriftScan(); err != nil {
+			log.Fatalf("触发漂移扫描失败: %v", err)
+		}
+		return
+	}
 
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -130,3 +148,31 @@ func dur(k string, def time.Duration) time.Duration {
 }
 
 func closePool(pool *pgxpool.Pool) { pool.Close() }
+
+// triggerDriftScan 调 cored 的扫描接口。只入队，不会 apply ——
+// 检测出来的计划挂在列表里等人点应用。
+func triggerDriftScan() error {
+	base := env("SCAN_URL", "http://ops-hub-core.ops-hub.svc:8080")
+	token := os.Getenv("SCAN_TOKEN")
+	if token == "" {
+		return errors.New("SCAN_TOKEN 未设置（应由 Secret 注入）")
+	}
+	body := []byte(`{}`)
+	req, err := http.NewRequest(http.MethodPost, base+"/api/v1/iac/drift/scan", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	log.Printf("扫描接口返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("非 200：%d", resp.StatusCode)
+	}
+	return nil
+}

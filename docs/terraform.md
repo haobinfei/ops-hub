@@ -513,6 +513,12 @@ state 快照里有 password、private_key 这类字段，一旦整份入库，�
 | prod 计算 / 存储 | 每周 | 规格被人改了，影响可控 |
 | staging / dev | 不定时，手动 | 天天在变，测出来也是噪音 |
 
+调度实现：K8s CronJob（`ops-hub-tfrun` 镜像带 `-scan-drift`）调
+`POST /api/v1/iac/drift/scan`，服务端按「启用 + 有 last_applied_sha + 距上次检测超过阈值 +
+没有在跑的 drift」挑候选，幂等入队。**扫描接口只能入队检测，不能发起 apply**——
+检测出来的计划挂在列表里等人点。调度放 K8s 而不是进程内 goroutine：
+多副本不会重复触发，手动补扫就是 `kubectl create job --from=cronjob/ops-hub-iac-drift`。
+
 任务加 ±30 分钟随机抖动并错开整点，同一云账号受 `max_parallel` 限制。
 一次全量 refresh 是"每资源一次 API 调用"，上千资源的 workspace 跑十几分钟很正常——
 别规划"每小时全量扫一遍"。
