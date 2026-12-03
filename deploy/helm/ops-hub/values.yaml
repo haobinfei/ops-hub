@@ -37,6 +37,9 @@ opsHub:
     redisAddr: redis-master.redis.svc:6379
     lokiURL: http://loki.logging.svc:3100
     interval: 30s
+    # infra/业务分团队时，evidence 告警是否跨团队找宿主（按 cluster）。
+    # 默认 false：工单归属不跨团队。
+    crossTeamEvidence: false
     resources:
       requests: { cpu: 50m, memory: 96Mi }
       limits: { cpu: 500m, memory: 256Mi }
