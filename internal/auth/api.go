@@ -313,8 +313,20 @@ func (s *Server) handleCreateClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.ClientID = strings.TrimSpace(req.ClientID)
-	if req.ClientID == "" || len(req.RedirectURIs) == 0 {
-		writeErr(w, http.StatusBadRequest, "client_id 与 redirect_uris 必填")
+	// 机器客户端（scope 里有 machine）不参与授权码流程，天然没有回调地址。
+	// 强制它填 redirect_uri 只会逼人随手写个假的，改天真被用来跳转反而更危险。
+	machine := false
+	for _, sc := range req.Scopes {
+		if sc == scopeMachine {
+			machine = true
+		}
+	}
+	if req.ClientID == "" {
+		writeErr(w, http.StatusBadRequest, "client_id 必填")
+		return
+	}
+	if !machine && len(req.RedirectURIs) == 0 {
+		writeErr(w, http.StatusBadRequest, "非机器客户端必须填 redirect_uris")
 		return
 	}
 	for _, u := range req.RedirectURIs {
