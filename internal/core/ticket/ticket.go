@@ -156,3 +156,20 @@ func (s *Store) Count(ctx context.Context) (int, error) {
 	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM core_tickets`).Scan(&n)
 	return n, err
 }
+
+// CountAssignedOpen 统计「分给我、还没关」的工单（概览页的「待我处理」）。
+//
+// 按 email 匹配而不是用户 uuid：core_tickets 里存的就是 email，
+// 迁库时对不上的账号也不会丢信息。
+func (s *Store) CountAssignedOpen(ctx context.Context, allowed []string, email string) (int, error) {
+	if len(allowed) == 0 || email == "" {
+		return 0, nil
+	}
+	var n int
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM core_tickets
+		WHERE team_name = ANY($1)
+		  AND assignee_email = $2
+		  AND status IN ('open', 'in_progress')`, allowed, email).Scan(&n)
+	return n, err
+}

@@ -52,6 +52,8 @@ export const api = {
   setPassword: (id, password) =>
     request(`/api/v1/users/${id}/password`, { method: 'POST', body: JSON.stringify({ password }) }),
 
+  overview: () => request('/api/v1/overview'),
+
   listTickets: ({ status = '', team = '', limit = 50, offset = 0 } = {}) => {
     const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (status) q.set('status', status);

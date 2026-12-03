@@ -99,6 +99,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	s.mux.HandleFunc("GET /api/v1/audit", s.handleAudit)
+	s.mux.HandleFunc("GET /api/v1/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /api/v1/tickets", s.handleListTickets)
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}", s.handleGetTicket)
 	s.mux.HandleFunc("POST /api/v1/tickets", s.handleCreateTicket)
