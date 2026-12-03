@@ -498,12 +498,7 @@ state 快照里有 password、private_key 这类字段，一旦整份入库，�
 
 与普通 plan 共用同一条链路，`kind='drift'`，只是参数和优先级不同：
 
-- `plan -refresh-only -detailed-exitcode`：**只检测，不生成计划**。退出码 2 = 有差异，
-  0 = 干净，1 = 出错。计划文件只用来 `show -json` 取 `resource_drift`，解析完立刻删除，
-  桶里不留产物 —— 留了就会有人去 apply 它，而漂移的成因是「有人在控制台手改了」，
-  直接 apply 等于覆盖对方的改动，这个决定必须人来做。
-- 检测的 run 终态是 `detected` 而不是 `planned`：状态本身就说清「查过了、不可应用」，
-  不靠前端隐藏按钮。apply 只认 `planned`，所以永远引用不到一次检测。
+- `plan -refresh=true -detailed-exitcode`：退出码 2 = 有差异，0 = 干净，1 = 出错。
 - **不抢写锁**：plan 不持久化 refresh 结果（只在内存），不阻塞人工 apply。
   排队时 apply 优先，drift 是可丢弃的低优先级任务，被挤掉就下一轮。
 - **失败必须与"干净"区分**：凭证过期、API 限流、provider 崩溃都返回 1。
