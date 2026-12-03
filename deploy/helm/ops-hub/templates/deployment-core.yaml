@@ -45,6 +45,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.opsHub.auth.dbSecret }}
                   key: DATABASE_DSN
+            # 根因分析的入口开关：cored 只据此判断「是否展示/接受触发」，
+            # 真正的模型调用在 rcad。为空时 RCA 接口返回 503，工单流程不受影响。
+            - name: HOLMES_URL
+              value: {{ .Values.opsHub.rcad.holmesURL | quote }}
+            - name: HOLMES_MODEL
+              value: {{ .Values.opsHub.rcad.holmesModel | default "deepseek" | quote }}
             # 效能页要查指标（app 维度的内存/CPU/重启）
             - name: VICTORIAMETRICS_URL
               value: {{ .Values.opsHub.core.vmURL | default "http://vmselect.victoriametrics.svc:8481/select/0/prometheus" | quote }}
