@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/haobinfei/ops-hub/internal/alertengine"
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 )
 
@@ -69,6 +70,9 @@ type Config struct {
 	// Delay 自动调查的排队延迟：等同一团队的级联告警并进来再跑。
 	// 0 = 立即执行。手动触发永远立即，不受影响。
 	Delay time.Duration
+	// FaultTree 规则树（只读）：用来按因果边反查他队的上游告警。
+	// nil = 不做跨团队上游关联（RCA 仍可用，只是证据少一块）。
+	FaultTree *faulttree.Resolver
 }
 
 // Finding 一次调查的结果快照。
@@ -175,11 +179,12 @@ func (f Finding) DurationStr() string {
 
 // Service 根因分析服务。未配置 URL 时 Enabled() 为 false，所有入口都是空操作。
 type Service struct {
-	db      *pgxpool.Pool
-	tickets *ticket.Store
-	cfg     Config
-	client  *http.Client
-	rules   ruleCache
+	db        *pgxpool.Pool
+	tickets   *ticket.Store
+	cfg       Config
+	client    *http.Client
+	rules     ruleCache
+	faultTree *faulttree.Resolver
 	// preparing 防止症状反推的 goroutine 堆积（一轮没跑完不叠加下一轮）。
 	preparing int32
 }
@@ -199,10 +204,11 @@ func New(db *pgxpool.Pool, ts *ticket.Store, cfg Config) *Service {
 		cfg.RulesDir = "/etc/alerts"
 	}
 	return &Service{
-		db:      db,
-		tickets: ts,
-		cfg:     cfg,
-		client:  &http.Client{Timeout: cfg.Timeout},
+		db:        db,
+		tickets:   ts,
+		cfg:       cfg,
+		client:    &http.Client{Timeout: cfg.Timeout},
+		faultTree: cfg.FaultTree,
 	}
 }
 

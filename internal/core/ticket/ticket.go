@@ -57,9 +57,22 @@ type Store struct {
 	faultTree *faulttree.Resolver
 	// silences 静默匹配器（可选）。nil 表示不判断静默。
 	silences *SilenceResolver
+	// crossTeamEvidence 找证据宿主时按 cluster 关联而不是团队。
+	// 默认关闭：infra 单不该把业务告警吞走。
+	crossTeamEvidence bool
 }
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// WithCrossTeamEvidence 打开「跨团队找证据宿主」。
+//
+// 打开后 findHost / absorbHosts 按 cluster 关联（不看团队）。适合
+// 「infra 和业务分两个团队、但希望只保留一张上游单」的组织；
+// 默认关闭，保证工单归属不跨团队。
+func (s *Store) WithCrossTeamEvidence(on bool) *Store {
+	s.crossTeamEvidence = on
+	return s
+}
 
 // WithFaultTree 注入故障树分类器，让告警建单时自动填 fault_class 和 role。
 func (s *Store) WithFaultTree(r *faulttree.Resolver) *Store {

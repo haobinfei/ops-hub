@@ -142,6 +142,7 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 - **规则分诊**：`fault_rule_map.notify` 决定建不建单——`page`/`ticket` 建单，`evidence` 不建单。未配置按 `page`，漏配不会丢告警。
 - **证据去向**：`evidence` 告警先找宿主（同团队、上游类别还在响、30 分钟内有活动）；找不到就建一张「证据暂存」孤儿单（`source=alert_evidence`），**宿主出现后由后台每分钟自动吸收**（只有候选宿主恰好一个时才并，多个候选留给人工）。
 - **抑制**：`fault_edges.kind=suppresses` + `equal` 维度（如 `node`）。维度取不到不抑制——宁可多建一张单，也不要把别人的告警吞进不相干的单里。
+- **跨团队关联**：基础设施与业务分属两个团队时，RCA 按 **cluster + 因果边** 拉他队的上游告警（只读、字段最小化），role 降级也改成集群级；`findHost` / 孤儿单吸收默认仍限同团队，需要跨团队并证据时显式打开 `EVIDENCE_CROSS_TEAM=true`（默认关，避免 infra 单吞掉业务告警）。
 - **按单求值**：建单 / 新规则并入 / 证据挂载后打 `needs_eval`，45 秒后按 `fault_branches.position` 依次判定。指标条件查不到记 `skipped`、**不给类别**（未校验不算命中）；结果写 `core_tickets.fault_class` 与 `fault_runbook`，RCA 的 prompt 直接用。
 
 配置入口：故障树页面的「规则 → 类别映射」（响应级别）和「类别关系」（导致/抑制 + 维度）；分支条件目前用 SQL 维护，种子在 `0031_fault_decision.sql`（按现有规则映射生成，行为与改造前一致）。

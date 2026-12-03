@@ -93,6 +93,8 @@ func main() {
 	} else {
 		cs := alertengine.NewCoreSink(ticket.NewStore(pool).
 			WithFaultTree(faulttree.NewResolver(pool)).
+			// 默认关闭：跨团队找证据宿主会把业务告警并进 infra 单。
+			WithCrossTeamEvidence(os.Getenv("EVIDENCE_CROSS_TEAM") == "true").
 			WithSilences(ticket.NewSilenceResolver(pool)))
 		// catalog 身份富化：数据来自 KSM 导出的 platform.io/* 标签
 		cs.Apps = alertengine.NewAppEnricher(alertengine.NewVMClient(vmURL), os.Getenv("ALERT_CLUSTER"))

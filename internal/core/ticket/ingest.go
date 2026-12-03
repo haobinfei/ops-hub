@@ -277,15 +277,24 @@ func (s *Store) findHost(ctx context.Context, tx pgx.Tx, ev AlertEvent, fromClas
 		return "", nil
 	}
 	args := []any{ev.TeamName, fromClasses}
-	q := `
+	scope := "t.team_name = $1"
+	// 默认按团队找宿主；打开开关后按 cluster 找（基础设施/业务分团队时用）。
+	// 两者都没有（历史告警没 cluster）时保持团队，避免跨集群误并。
+	if s.crossTeamEvidence {
+		if cluster := strings.TrimSpace(ev.Labels["cluster"]); cluster != "" {
+			args = append(args, cluster)
+			scope = fmt.Sprintf("a.labels->>'cluster' = $%d", len(args))
+		}
+	}
+	q := fmt.Sprintf(`
 		SELECT t.id::text
 		FROM core_tickets t
 		JOIN core_ticket_alerts a ON a.ticket_id = t.id
-		WHERE t.team_name = $1
+		WHERE %s
 		  AND t.status IN ('open', 'in_progress')
 		  AND a.status = 'firing'
 		  AND a.fault_class = ANY($2::text[])
-		  AND a.last_seen > now() - interval '30 minutes'`
+		  AND a.last_seen > now() - interval '30 minutes'`, scope)
 	if strings.TrimSpace(equal) != "" {
 		dims := map[string]string{}
 		for _, d := range strings.Split(equal, ",") {
@@ -406,8 +415,10 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 	if roleOverride != "" {
 		role = roleOverride
 	} else if s.faultTree != nil && !s.faultTree.IsRoot(ctx, faultClass) {
-		// 归因：app 层告警如果同团队有 infra 层告警在响，降为证据
-		if hasInfraFiring(ctx, tx, ev.TeamName) {
+		// 归因：app 层告警如果同集群有 infra 层告警在响，降为证据。
+		// 基础设施和业务拆成两个团队后，按团队筛会永远查不到 infra 告警，
+		// 所以这里优先按 cluster；只有历史告警没带 cluster 时才退回团队。
+		if hasInfraFiring(ctx, tx, ev.TeamName, ev.Labels["cluster"]) {
 			role = "evidence"
 		}
 	}
@@ -443,18 +454,21 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 	return !existed, nil
 }
 
-// hasInfraFiring 同一团队 30 分钟内有 infra 层告警在响（排除自己）。
-// 有 → app 层的告警是连锁症状，降为 evidence。
-func hasInfraFiring(ctx context.Context, tx pgx.Tx, teamName string) bool {
+// hasInfraFiring 同一集群（或历史数据下同一团队）30 分钟内有 infra 层告警在响。
+func hasInfraFiring(ctx context.Context, tx pgx.Tx, team, cluster string) bool {
 	var n int
 	err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM core_ticket_alerts a
+		SELECT count(*)
+		FROM core_ticket_alerts a
+		JOIN core_tickets t ON t.id = a.ticket_id
 		JOIN fault_classes fc ON fc.id = a.fault_class
 		WHERE a.status = 'firing'
 		  AND fc.layer = 'infra'
 		  AND a.last_seen > now() - interval '30 minutes'
-		  AND a.ticket_id IN (SELECT id FROM core_tickets WHERE team_name = $1)`,
-		teamName).Scan(&n)
+		  AND (
+		        ($2 <> '' AND a.labels->>'cluster' = $2)
+		     OR ($2 = '' AND t.team_name = $1)
+		  )`, team, cluster).Scan(&n)
 	return err == nil && n > 0
 }
 

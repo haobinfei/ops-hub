@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/alertengine"
+	"github.com/haobinfei/ops-hub/internal/core/ticket"
 )
 
 // 这三个函数是「模型输出 → 页面/结论字段」的收口，错了不会报错，
@@ -100,5 +101,21 @@ func TestStripInlineToolRefs(t *testing.T) {
 	}
 	if !strings.Contains(out, "结论正常") || !strings.Contains(out, "结束") {
 		t.Fatalf("正文被误删: %q", out)
+	}
+}
+
+func TestTicketClass(t *testing.T) {
+	// 求值结果优先；老单没有时只在「恰好一个类别」时退回告警类别，
+	// 多类别拼出来不是「本单属于哪类」。
+	if got := ticketClass("dependency", nil); got != "dependency" {
+		t.Fatalf("求值结果应优先: %q", got)
+	}
+	one := []ticket.TicketAlert{{FaultClass: "service"}}
+	if got := ticketClass("", one); got != "service" {
+		t.Fatalf("单一告警类别应可用: %q", got)
+	}
+	two := []ticket.TicketAlert{{FaultClass: "service"}, {FaultClass: "dependency"}}
+	if got := ticketClass("", two); got != "" {
+		t.Fatalf("多类别不应猜: %q", got)
 	}
 }

@@ -122,10 +122,10 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 	// 级联告警常常跨规则甚至落在别的工单上——超过并单窗口的会新开一张单。
 	// 只看本单的告警，等于把「先发生的原因」挡在证据之外，模型只能对着
 	// 结果告警（5xx/超时）说是业务代码 bug。
-	if siblings := s.siblingAlerts(ctx, t.TeamName, ticketID, 10*time.Minute); len(siblings) > 0 {
-		b.WriteString("\n同团队最近 10 分钟的其他告警（可能与本单同属一次故障；**先发生的更可能是原因**，不要只看本单的告警就下结论）：\n")
+	if siblings := s.siblingAlerts(ctx, t.TeamName, cluster, ticketID, 10*time.Minute); len(siblings) > 0 {
+		b.WriteString("\n同集群最近 10 分钟的其他告警（可能与本单同属一次故障；**先发生的更可能是原因**，不要只看本单的告警就下结论。标了团队的是其他团队的单，结论里可以引用，但处置建议不要越界）：\n")
 		for _, a := range siblings {
-			fmt.Fprintf(&b, "- 工单 %s：[%s] %s", a.code, a.severity, a.rule)
+			fmt.Fprintf(&b, "- 工单 %s（%s）：[%s] %s", a.code, a.team, a.severity, a.rule)
 			if a.target != "" {
 				fmt.Fprintf(&b, " @ %s", a.target)
 			}
@@ -134,6 +134,25 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 				fmt.Fprintf(&b, "，恢复于 %s", a.recoveredAt.In(cst).Format("2006-01-02 15:04"))
 			}
 			b.WriteString("）\n")
+		}
+	}
+
+	// 跨团队的上游告警：基础设施与业务拆成两个团队后，最关键的根因告警
+	// 往往在另一张单上。这里按「规则树因果边 + 同集群 + 时间窗」拉过来，
+	// 只给规则/对象/时间/工单号，不带对方标签全集。
+	//
+	// 标注「他队」是刻意的：模型可以把它当线索，但不该建议去改别人的资源。
+	if class := ticketClass(t.FaultClass, alerts); class != "" {
+		if up := s.upstreamAlerts(ctx, ticketID, class, cluster, 30*time.Minute); len(up) > 0 {
+			fmt.Fprintf(&b, "\n同集群、其他团队的疑似上游告警（按规则树因果边从 %s 反查，**仅供参考、需自行验证**；这些单属于别的团队，处置建议不要越界）：\n", class)
+			for _, a := range up {
+				fmt.Fprintf(&b, "- 工单 %s（%s）：[%s] %s", a.code, a.team, a.severity, a.rule)
+				if a.target != "" {
+					fmt.Fprintf(&b, " @ %s", a.target)
+				}
+				fmt.Fprintf(&b, "（类别 %s，触发于 %s，值 %.2f）\n", a.class, a.firedAt.In(cst).Format("2006-01-02 15:04"), a.value)
+			}
+			b.WriteString("  （它可能才是根因，也可能只是同集群的另一个故障；用时间线判断，别直接照抄。）\n")
 		}
 	}
 
@@ -312,9 +331,10 @@ func alertSnapshotRows(alerts []ticket.TicketAlert) []map[string]any {
 	return out
 }
 
-// siblingAlert 同团队其他工单上的一条告警（跨单关联用）。
+// siblingAlert 同集群其他工单上的一条告警（跨单/跨团队关联用）。
 type siblingAlert struct {
 	code        string
+	team        string
 	rule        string
 	severity    string
 	target      string
@@ -322,24 +342,40 @@ type siblingAlert struct {
 	recoveredAt *time.Time
 }
 
-// siblingAlerts 取同团队窗口内、其他工单的告警。
+// upstreamAlert 他队单上、属于本单类别上游的一条告警。
+type upstreamAlert struct {
+	code     string
+	team     string
+	severity string
+	rule     string
+	target   string
+	class    string
+	firedAt  time.Time
+	value    float64
+}
+
+// siblingAlerts 取同集群窗口内、其他工单的告警。
 //
-// 窗口按 created_at 算而不是 fired_at：上游的 first_trigger_time 可能是 0，
-// 落库时 fired_at 为空，拿它筛会把整批告警漏掉。
-func (s *Service) siblingAlerts(ctx context.Context, teamName, ticketID string, window time.Duration) []siblingAlert {
-	if teamName == "" {
+// 优先按 cluster 关联：基础设施和业务拆成两个团队后，按团队筛会把
+// 「node 故障 → 应用 5xx」这条最重要的线索挡在门外。只有告警没带
+// cluster（0030 之前的历史数据）时才退回同团队。
+func (s *Service) siblingAlerts(ctx context.Context, teamName, cluster, ticketID string, window time.Duration) []siblingAlert {
+	if teamName == "" && cluster == "" {
 		return nil
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT t.code, ta.rule_name, ta.severity, ta.target,
+		SELECT t.code, t.team_name, ta.rule_name, ta.severity, ta.target,
 		       COALESCE(ta.fired_at, ta.first_seen), ta.recovered_at
 		FROM core_ticket_alerts ta
 		JOIN core_tickets t ON t.id = ta.ticket_id
-		WHERE t.team_name = $1
-		  AND ta.ticket_id <> $2::uuid
-		  AND ta.first_seen > now() - make_interval(secs => $3)
+		WHERE ta.ticket_id <> $2::uuid
+		  AND (
+		        ($3 <> '' AND ta.labels->>'cluster' = $3)
+		     OR ($3 = '' AND t.team_name = $1)
+		  )
+		  AND ta.first_seen > now() - make_interval(secs => $4)
 		ORDER BY COALESCE(ta.fired_at, ta.first_seen) ASC
-		LIMIT 20`, teamName, ticketID, int(window.Seconds()))
+		LIMIT 20`, teamName, ticketID, cluster, int(window.Seconds()))
 	if err != nil {
 		// 关联告警是锦上添花：查不到不该让整次调查失败
 		return nil
@@ -348,12 +384,73 @@ func (s *Service) siblingAlerts(ctx context.Context, teamName, ticketID string, 
 	var out []siblingAlert
 	for rows.Next() {
 		var a siblingAlert
-		if err := rows.Scan(&a.code, &a.rule, &a.severity, &a.target, &a.firedAt, &a.recoveredAt); err != nil {
+		if err := rows.Scan(&a.code, &a.team, &a.rule, &a.severity, &a.target, &a.firedAt, &a.recoveredAt); err != nil {
 			continue
 		}
 		out = append(out, a)
 	}
 	return out
+}
+
+// upstreamAlerts 按因果边反查「同集群、其他团队」的上游告警。
+//
+// 只取 firing 且 30 分钟内有活动的：更早的上游告警即使是同一次故障，
+// 也已经在别的窗口里处理过了，拉进来只会让模型把旧故障当新原因。
+func (s *Service) upstreamAlerts(ctx context.Context, ticketID, class, cluster string, window time.Duration) []upstreamAlert {
+	if class == "" || cluster == "" {
+		return nil
+	}
+	causes := s.causes(ctx, class)
+	if len(causes) == 0 {
+		return nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT t.code, t.team_name, ta.severity, ta.rule_name, ta.target, ta.fault_class,
+		       COALESCE(ta.fired_at, ta.first_seen), ta.value
+		FROM core_ticket_alerts ta
+		JOIN core_tickets t ON t.id = ta.ticket_id
+		WHERE ta.ticket_id <> $1::uuid
+		  AND ta.status = 'firing'
+		  AND ta.fault_class = ANY($2::text[])
+		  AND ta.labels->>'cluster' = $3
+		  AND COALESCE(ta.fired_at, ta.first_seen) > now() - make_interval(secs => $4)
+		ORDER BY COALESCE(ta.fired_at, ta.first_seen) ASC
+		LIMIT 5`, ticketID, causes, cluster, int(window.Seconds()))
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []upstreamAlert
+	for rows.Next() {
+		var a upstreamAlert
+		if err := rows.Scan(&a.code, &a.team, &a.severity, &a.rule, &a.target, &a.class, &a.firedAt, &a.value); err != nil {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// ticketClass 本单的类别：优先用按单求值的结果；老单没有就用告警类别，
+// 但只在恰好一个类别时才用——多类别拼出来的不是「本单属于哪类」。
+func ticketClass(ticketClass string, alerts []ticket.TicketAlert) string {
+	if c := strings.TrimSpace(ticketClass); c != "" {
+		return c
+	}
+	cs := alertClasses(alerts)
+	if len(cs) == 1 {
+		return cs[0]
+	}
+	return ""
+}
+
+// causes 查规则树的因果上游。Resolver 未配置时返回 nil（RCA 是可选增强）。
+func (s *Service) causes(ctx context.Context, class string) []string {
+	// faulttree 在 rca 里只作为只读依赖：rcad 启动时已装配 resolver。
+	if s.faultTree == nil {
+		return nil
+	}
+	return s.faultTree.CauseOf(ctx, class)
 }
 
 // alertLabelKeys 快照标签里值得给模型看的键，按信息量排序。

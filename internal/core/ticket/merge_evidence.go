@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -30,12 +31,13 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var team, class, code, rule, status string
+	var team, class, code, rule, status, cluster string
 	err = tx.QueryRow(ctx, `
-		SELECT team_name, COALESCE(fault_class, ''), code, rule_name, status
+		SELECT team_name, COALESCE(fault_class, ''), code, rule_name, status,
+		       COALESCE(alert_labels->>'cluster', '')
 		FROM core_tickets
 		WHERE id = $1 AND source = 'alert_evidence' AND merged_into IS NULL
-		FOR UPDATE`, orphanID).Scan(&team, &class, &code, &rule, &status)
+		FOR UPDATE`, orphanID).Scan(&team, &class, &code, &rule, &status, &cluster)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -52,7 +54,7 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 	if len(causes) == 0 {
 		return "", nil
 	}
-	hosts, err := absorbHosts(ctx, tx, team, causes, orphanID)
+	hosts, err := absorbHosts(ctx, tx, team, cluster, causes, orphanID, s.crossTeamEvidence)
 	if err != nil {
 		return "", err
 	}
@@ -116,19 +118,26 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 //
 // 只认同团队、未关闭、上游类别还在 firing、6 小时内有活动的单；
 // 不走 alert_source='alert_evidence' 的孤儿单，避免证据单互相吸收成链。
-func absorbHosts(ctx context.Context, tx pgx.Tx, team string, causes []string, orphanID string) ([]string, error) {
-	rows, err := tx.Query(ctx, `
+func absorbHosts(ctx context.Context, tx pgx.Tx, team, cluster string, causes []string, orphanID string, crossTeam bool) ([]string, error) {
+	args := []any{team, orphanID, causes}
+	scope := "t.team_name = $1"
+	// 与 findHost 同一口径：默认同团队；打开开关且孤儿单带 cluster 时按集群。
+	if crossTeam && strings.TrimSpace(cluster) != "" {
+		args = append(args, cluster)
+		scope = fmt.Sprintf("a.labels->>'cluster' = $%d", len(args))
+	}
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT DISTINCT t.id::text
 		FROM core_tickets t
 		JOIN core_ticket_alerts a ON a.ticket_id = t.id
-		WHERE t.team_name = $1
+		WHERE %s
 		  AND t.status IN ('open', 'in_progress')
 		  AND t.source <> 'alert_evidence'
 		  AND t.id <> $2::uuid
 		  AND a.status = 'firing'
 		  AND a.fault_class = ANY($3::text[])
 		  AND a.last_seen > now() - interval '6 hours'
-		LIMIT 2`, team, orphanID, causes)
+		LIMIT 2`, scope), args...)
 	if err != nil {
 		return nil, err
 	}

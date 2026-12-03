@@ -28,6 +28,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
 	"github.com/haobinfei/ops-hub/internal/rca"
@@ -71,6 +72,7 @@ func main() {
 		LokiURL:    env("LOKI_URL", ""),
 		RulesDir:   env("ALERT_RULES_DIR", "/etc/alerts"),
 		Delay:      dur("RCA_DELAY", 90*time.Second),
+		FaultTree:  faulttree.NewResolver(pool),
 	})
 	svc.StartWorker(ctx, 5*time.Second)
 
