@@ -79,13 +79,20 @@ func main() {
 		WorkRoot:  workRoot,
 		GitToken:  os.Getenv("GIT_TOKEN"),
 		// deploy token 的用户名不是 oauth2；不配时按 PAT 的约定走
-		GitUser:       env("GIT_USER", "oauth2"),
-		Artifacts:     arts,
-		Store:         iac.NewStore(pool),
-		PlanTimeout:   dur("PLAN_TIMEOUT", 20*time.Minute),
-		ApplyTimeout:  dur("APPLY_TIMEOUT", 60*time.Minute),
-		ClaimInterval: dur("CLAIM_INTERVAL", 3*time.Second),
-		QueueTimeout:  dur("QUEUE_TIMEOUT", 30*time.Minute),
+		GitUser: env("GIT_USER", "oauth2"),
+
+		// 自建 OIDC 联邦：本集群不是 ACK，没有 RRSA 的 token 文件，
+		// 改用平台自己的 authd 换 token（client_credentials）。
+		OIDCTokenURL:     os.Getenv("OIDC_TOKEN_URL"),
+		OIDCClientID:     os.Getenv("OIDC_CLIENT_ID"),
+		OIDCClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
+		OIDCProviderARN:  os.Getenv("OIDC_PROVIDER_ARN"),
+		Artifacts:        arts,
+		Store:            iac.NewStore(pool),
+		PlanTimeout:      dur("PLAN_TIMEOUT", 20*time.Minute),
+		ApplyTimeout:     dur("APPLY_TIMEOUT", 60*time.Minute),
+		ClaimInterval:    dur("CLAIM_INTERVAL", 3*time.Second),
+		QueueTimeout:     dur("QUEUE_TIMEOUT", 30*time.Minute),
 
 		BackendBucket:    bucket,
 		BackendEndpoint:  os.Getenv("TF_BACKEND_ENDPOINT"),
