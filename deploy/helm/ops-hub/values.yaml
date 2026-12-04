@@ -7,12 +7,12 @@
 
 opsHub:
   # 镜像 tag 由 CI 推送后回写（当前手动钉 sha）
-  alertdImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd:sha-ac8dfd1
-  authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-ac8dfd1
-  coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-ac8dfd1
-  webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-ac8dfd1
-  tfrunImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun:sha-ac8dfd1
-  rcadImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad:sha-ac8dfd1
+  alertdImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd:sha-2a67f53
+  authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-2a67f53
+  coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-2a67f53
+  webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-2a67f53
+  tfrunImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun:sha-2a67f53
+  rcadImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad:sha-2a67f53
 
   domain: hub.ss-vip.cn
   # OIDC issuer 必须是浏览器能访问的地址，token 里的 iss 用它
@@ -58,8 +58,8 @@ opsHub:
     # 自己，一旦新版本有问题就是全集群级别，所以要先小范围验证再开。
     agentAutoUpdate: true
     # 各架构二进制 sha256，由 CI 的 bump-chart job 自动回写，不要手改。
-    agentSha256Amd64: "3f8a78c4dece413f399da240f8c1f45a2efe0a8e62f44c0cb48087c2093b3e8a"
-    agentSha256Arm64: "dde400351a15f64492d867f0d4822fd7ae64e1fe28044fd1dd76c2ab225c98bc"
+    agentSha256Amd64: "9aa053df87433a083b85a11ea3efa6919d4554caa38bcc59b69e56c28c374a35"
+    agentSha256Arm64: "5196e32d3834ba79c51536c1a480c8a53e076acb0af995925cc698bafd8df2c4"
     resources:
       requests: { cpu: 30m, memory: 48Mi }
       limits: { cpu: 500m, memory: 256Mi }
