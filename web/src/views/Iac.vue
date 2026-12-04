@@ -318,13 +318,19 @@ const repairing = ref('');
 // ---- 拓扑布局 ----
 // 简单的分层布局：VPC 框 → 每个交换机的列 → 列内资源卡片。
 // 不引第三方图库：结构只有三层，自己算坐标反而更可控（也不用多几百 KB）。
-const G = { pad: 18, titleH: 24, swW: 200, swGap: 16, nodeH: 54, nodeGap: 8,
+const G = { pad: 18, titleH: 24, swW: 240, swGap: 16, nodeH: 56, nodeGap: 8,
   sgH: 26, sgW: 150, sgGap: 10, head: 20 };
 const STATUS_COLOR = { ok: '#16a34a', drifted: '#d97706', missing: '#dc2626', unmanaged: '#94a3b8' };
 const colorOf = (n) => STATUS_COLOR[n.status] || '#94a3b8';
 const shortName = (n) => {
-  const s = n.name || n.id || '';
-  return s.length > 16 ? s.slice(0, 15) + '…' : s;
+  let s = n.name || n.id || '';
+  // 没有云侧名字时（例如资源已被删），TF 地址退化成 "module.ecs.alicloud_instance.this"，
+  // 去掉 module 前缀和模块名，只留 "alicloud_instance.this" —— 短一些但还能认出是什么
+  if (s.startsWith('module.')) {
+    const parts = s.split('.');
+    s = parts.slice(-2).join('.');
+  }
+  return s.length > 24 ? s.slice(0, 23) + '…' : s;
 };
 
 const topoSvg = computed(() => {
@@ -332,10 +338,11 @@ const topoSvg = computed(() => {
   const groups = [];
 
   const build = (key, title, vpc, members) => {
-    const switches = members.filter((n) => n.type === 'vswitch')
-      .map((sw) => ({ sw, nodes: members.filter((n) => n.vswitch_id === sw.id && n.type !== 'vswitch') }));
-    const sgs = members.filter((n) => n.type === 'security_group');
-    const loose = members.filter((n) => n.type !== 'vswitch' && n.type !== 'security_group' && !n.vswitch_id);
+    const real = members.filter((n) => n.type !== 'vpc'); // VPC 的 vpc_id 指向自己，必须排除
+    const switches = real.filter((n) => n.type === 'vswitch')
+      .map((sw) => ({ sw, nodes: real.filter((n) => n.vswitch_id === sw.id && n.type !== 'vswitch') }));
+    const sgs = real.filter((n) => n.type === 'security_group');
+    const loose = real.filter((n) => n.type !== 'vswitch' && n.type !== 'security_group' && !n.vswitch_id);
     return { key, title, vpc, status: vpc ? vpc.status : 'unmanaged', switches, sgs, loose,
       sgBoxes: {}, nodes: [] };
   };
@@ -658,6 +665,9 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                   {{ typeLabel(b.node.type) }} · {{ (STATUS_META[b.node.status] || {}).label }}
                   <template v-if="b.node.security_group_ids && b.node.security_group_ids.length">
                     · 安全组 {{ b.node.security_group_ids.length }}
+                  </template>
+                  <template v-else-if="b.node.workspace">
+                    · {{ b.node.workspace }}
                   </template>
                 </text>
                 <text v-if="repairing === b.node.id" :x="b.x + b.w - 10" :y="b.y + 19" text-anchor="end"
