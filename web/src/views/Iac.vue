@@ -641,6 +641,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                       :stroke="colorOf(sg)" />
                 <text :x="g.sgBoxes[sg.id].x + 9" :y="g.sgBoxes[sg.id].y + 17" font-size="11" fill="#334155">
                   安全组 · {{ shortName(sg) }}
+                  <title>{{ sg.name }}（{{ sg.id }}）</title>
                 </text>
               </g>
 
@@ -650,6 +651,10 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                       fill="#fff" :stroke="colorOf(sw.sw)" stroke-opacity="0.45" />
                 <text :x="sw.box.x + 10" :y="sw.box.y + 14" font-size="11" fill="#475569">
                   交换机 · {{ shortName(sw.sw) }}
+                  <title>{{ sw.sw.name }}（{{ sw.sw.id }}）</title>
+                </text>
+                <text v-if="!sw.nodes.length" :x="sw.box.x + 10" :y="sw.box.y + 36" font-size="10.5" fill="#94a3b8">
+                  暂无纳管资源
                 </text>
               </g>
 
@@ -660,7 +665,10 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                 <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="7" fill="#fff"
                       :stroke="colorOf(b.node)" stroke-width="1.2" />
                 <circle :cx="b.x + 12" :cy="b.y + 15" r="3.5" :fill="colorOf(b.node)" />
-                <text :x="b.x + 21" :y="b.y + 19" font-size="11.5" fill="#0f172a">{{ shortName(b.node) }}</text>
+                <text :x="b.x + 21" :y="b.y + 19" font-size="11.5" fill="#0f172a">
+                  {{ shortName(b.node) }}
+                  <title>{{ b.node.name || b.node.id }}{{ b.node.address ? ' · ' + b.node.address : '' }}</title>
+                </text>
                 <text :x="b.x + 12" :y="b.y + 36" font-size="10.5" fill="#64748b">
                   {{ typeLabel(b.node.type) }} · {{ (STATUS_META[b.node.status] || {}).label }}
                   <template v-if="b.node.security_group_ids && b.node.security_group_ids.length">
