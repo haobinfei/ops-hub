@@ -35,9 +35,12 @@ const (
 	StatePlanned   = "planned"
 	StateApplying  = "applying"
 	StateSucceeded = "succeeded"
-	StateFailed    = "failed"
-	StateCanceled  = "canceled"
-	StateStale     = "stale"
+	// StateSuperseded 表示这份计划被后来的计划取代了：state serial 已经变了，
+	// 它不可能再被安全 apply。留着记录是为了审计，但界面上不该再算「待应用」。
+	StateSuperseded = "superseded"
+	StateFailed     = "failed"
+	StateCanceled   = "canceled"
+	StateStale      = "stale"
 )
 
 // 漂移状态。unknown 必须独立存在：检测没跑成（凭证过期、限流）和「没有漂移」

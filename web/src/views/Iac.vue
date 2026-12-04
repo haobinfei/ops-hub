@@ -222,7 +222,12 @@ const summaryOf = (r) => {
   return { add: s.add || 0, change: s.change || 0, destroy: s.destroy || 0, changes: s.changes || [], truncated: s.truncated };
 };
 const driftOf = (ws) => DRIFT[ws.drift_state] || DRIFT.unknown;
-const shownRuns = computed(() => runs.value);
+// 默认隐藏「已被取代」的计划：它们不可能再被应用，留着只会让人以为有一堆活。
+const showSuperseded = ref(false);
+const shownRuns = computed(() =>
+  showSuperseded.value ? runs.value : runs.value.filter((r) => r.state !== 'superseded')
+);
+const supersededCount = computed(() => runs.value.filter((r) => r.state === 'superseded').length);
 </script>
 
 <template>
@@ -427,7 +432,13 @@ const shownRuns = computed(() => runs.value);
           <table>
             <thead>
               <tr>
-                <th style="width:130px">时间</th>
+                <th style="width:130px">
+                  时间
+                  <span v-if="supersededCount" class="tiny dim" style="cursor:pointer;margin-left:6px"
+                        @click.stop="showSuperseded = !showSuperseded">
+                    {{ showSuperseded ? '隐藏' : '显示' }}{{ supersededCount }}条已取代
+                  </span>
+                </th>
                 <th>工作区</th>
                 <th style="width:80px">类型</th>
                 <th style="width:90px">状态</th>

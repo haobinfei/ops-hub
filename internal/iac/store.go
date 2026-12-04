@@ -380,15 +380,40 @@ func (s *Store) StartPhase(ctx context.Context, id, state string) error {
 func (s *Store) FinishPlan(ctx context.Context, id, sha string, serial int64, sum Summary,
 	planKey, logKey, state string, exit int) error {
 	b, _ := json.Marshal(sum)
-	_, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var workspaceID string
+	if _, err := tx.Exec(ctx, `
 		UPDATE core_iac_runs
 		SET state = $2, commit_sha = $3, state_serial = $4, summary = $5::jsonb,
 		    add_count = $6, change_count = $7, destroy_count = $8,
 		    plan_key = $9, log_key = $10, exit_code = $11, finished_at = now()
 		WHERE id = $1`,
 		id, state, sha, serial, string(b), sum.Add, sum.Change, sum.Destroy,
-		planKey, logKey, exit)
-	return err
+		planKey, logKey, exit); err != nil {
+		return err
+	}
+
+	// 同一工作区里，新计划一出现，旧计划的 serial 就对不上了。
+	// 不标掉的话，列表上会一直挂着若干个「待应用」，而它们点下去必失败。
+	if state == StatePlanned {
+		if err := tx.QueryRow(ctx,
+			`SELECT workspace_id::text FROM core_iac_runs WHERE id = $1`, id).Scan(&workspaceID); err == nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE core_iac_runs
+				SET state = $3, finished_at = now()
+				WHERE workspace_id = $1 AND id <> $2
+				  AND kind IN ('plan','drift') AND state = 'planned'`,
+				workspaceID, id, StateSuperseded); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // FinishApply 落 apply 结果，并推进漂移基线。

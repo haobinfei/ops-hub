@@ -238,6 +238,9 @@ export const STATE_META = {
   // 基础设施域。planned 是可执行的状态（点「应用」才有意义），
   // stale 不是失败：它表示「世界在计划之后变了」，重跑一次就好。
   planned: { cls: 'warn', label: '待应用' },
+  // 被后来的计划取代：state serial 已经变了，点下去必失败。
+  // 记录保留（审计），但默认不显示，否则列表上会有一堆「待应用」假象。
+  superseded: { cls: 'idle', label: '已被取代' },
   applying: { cls: 'run', label: '应用中' },
   stale: { cls: 'warn', label: '计划过期' },
   bad: { cls: 'bad', label: '失败' },
