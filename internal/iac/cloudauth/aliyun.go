@@ -1,11 +1,9 @@
-package exec
-
-// 用 client_credentials 换云厂商需要的 OIDC 令牌。
+// Package cloudauth 提供「平台身份 → 云临时凭证」的兑换。
 //
-// 存在的理由：这个集群不是 ACK，集群自己的 issuer 是集群内域名，阿里云拉不到
-// JWKS，所以 RRSA 那套用不了。但平台自己有公网 OIDC 服务（authd），
-// 让 tfrun 以一个「机密客户端」的身份去换 token，效果等价于自建 RRSA：
-// 没有长期密钥，token 十几分钟过期，失效半径是单个客户端。
+// 目前只实现阿里云：authd 的机密客户端换 OIDC token，再 AssumeRoleWithOIDC 换角色。
+// 之所以抽成独立包：runner（tfrun）和清单采集（cored）都要用，
+// 但两者不该互相 import —— 一个带 pgx 的 runner 包被 API 进程依赖会很难看。
+package cloudauth
 
 import (
 	"context"
@@ -19,7 +17,8 @@ import (
 	"time"
 )
 
-type tokenSource struct {
+// TokenSource 用 client_credentials 换一个短命 token，并按过期时间缓存。
+type TokenSource struct {
 	endpoint string
 	clientID string
 	secret   string
@@ -31,11 +30,11 @@ type tokenSource struct {
 	exp time.Time
 }
 
-func newTokenSource(endpoint, clientID, secret string) *tokenSource {
+func NewTokenSource(endpoint, clientID, secret string) *TokenSource {
 	if secret == "" {
 		return nil
 	}
-	return &tokenSource{
+	return &TokenSource{
 		endpoint: endpoint,
 		clientID: clientID,
 		secret:   secret,
@@ -44,12 +43,7 @@ func newTokenSource(endpoint, clientID, secret string) *tokenSource {
 	}
 }
 
-// token 返回可用令牌，按过期时间缓存。
-//
-// 缓存不是优化，是必要：一次 apply 可能跑几十分钟，中途不能因为 token 过期而失败；
-// 但每次 run 都换一次也无所谓（token 端点很轻）。这里按 exp 缓存，
-// 提前 60 秒失效，避免边界上刚好过期。
-func (t *tokenSource) token(ctx context.Context) (string, error) {
+func (t *TokenSource) Token(ctx context.Context) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.tok != "" && time.Now().Before(t.exp) {
@@ -76,7 +70,6 @@ func (t *tokenSource) token(ctx context.Context) (string, error) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
-		// 不回显 secret；只带状态码与响应体前 200 字
 		return "", fmt.Errorf("换 token 失败（HTTP %d）: %s", resp.StatusCode, tail(string(body), 200))
 	}
 	var out struct {
@@ -103,51 +96,56 @@ func (t *tokenSource) token(ctx context.Context) (string, error) {
 	return t.tok, nil
 }
 
-// stsCredentials 是 AssumeRoleWithOIDC 换回来的临时凭证。
-type stsCredentials struct {
+// Credentials 是 AssumeRoleWithOIDC 换回来的临时凭证。
+type Credentials struct {
 	AccessKeyID     string
 	AccessKeySecret string
 	SecurityToken   string
 	Expires         time.Time
 }
 
-// oidcExchange 把「客户端凭据换 token」和「token 换云角色」两步串起来。
+// Exchange 把「客户端凭据换 token」和「token 换云角色」串起来。
 //
 // 为什么要自己调 STS：alicloud provider 1.x 没有 role_arn / oidc_token 参数，
-// 只认 access_key + security_token（或 credentials_uri）。它不会替我们调
-// AssumeRoleWithOIDC，所以这一步必须由 runner 完成。
-//
-// 换回来的仍是临时凭证（默认 1 小时），不落长期密钥——这一点没有妥协。
-type oidcExchange struct {
-	tokens      *tokenSource
+// 只认 access_key + security_token，它不会替我们调 AssumeRoleWithOIDC。
+type Exchange struct {
+	tokens      *TokenSource
 	providerARN string
 	stsURL      string
+	session     string
 	hc          *http.Client
 
 	mu    sync.Mutex
-	creds *stsCredentials
+	creds map[string]*Credentials
 }
 
-func newOIDCExchange(tokens *tokenSource, providerARN string) *oidcExchange {
+func NewExchange(tokens *TokenSource, providerARN string) *Exchange {
 	if tokens == nil || providerARN == "" {
 		return nil
 	}
-	return &oidcExchange{
+	return &Exchange{
 		tokens:      tokens,
 		providerARN: providerARN,
 		stsURL:      "https://sts.aliyuncs.com/",
+		session:     "opshub-platform",
 		hc:          &http.Client{Timeout: 20 * time.Second},
 	}
 }
 
-func (e *oidcExchange) credentials(ctx context.Context, roleARN string) (*stsCredentials, error) {
+// WithSession 设置角色会话名：云审计里能据此区分「平台清单」和「runner 执行」。
+func (e *Exchange) WithSession(name string) *Exchange {
+	e.session = name
+	return e
+}
+
+func (e *Exchange) AssumeRole(ctx context.Context, roleARN string) (*Credentials, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.creds != nil && time.Now().Before(e.creds.Expires.Add(-5*time.Minute)) {
-		return e.creds, nil
+	if c, ok := e.creds[roleARN]; ok && time.Now().Before(c.Expires.Add(-5*time.Minute)) {
+		return c, nil
 	}
 
-	tok, err := e.tokens.token(ctx)
+	tok, err := e.tokens.Token(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +156,7 @@ func (e *oidcExchange) credentials(ctx context.Context, roleARN string) (*stsCre
 		"Version":         {"2015-04-01"},
 		"Format":          {"JSON"},
 		"Timestamp":       {time.Now().UTC().Format("2006-01-02T15:04:05Z")},
-		"RoleSessionName": {"opshub-tfrun"},
+		"RoleSessionName": {e.session},
 		"RoleArn":         {roleARN},
 		"OIDCProviderArn": {e.providerARN},
 		"OIDCToken":       {tok},
@@ -189,7 +187,7 @@ func (e *oidcExchange) credentials(ctx context.Context, roleARN string) (*stsCre
 		return nil, fmt.Errorf("解析 STS 响应: %w（原始: %s）", err, tail(string(body), 200))
 	}
 	if out.Credentials.AccessKeyID == "" {
-		// 常见 Code：InvalidAudience（RAM 里的客户端 ID 与 token aud 不一致）、
+		// 常见 Code：InvalidAudience（RAM 客户端 ID 与 token aud 不一致）、
 		// InvalidSubject（信任策略 sub 不对）、NoPermission（角色没绑策略）
 		return nil, fmt.Errorf("AssumeRoleWithOIDC 失败: %s %s", out.Code, out.Message)
 	}
@@ -198,11 +196,23 @@ func (e *oidcExchange) credentials(ctx context.Context, roleARN string) (*stsCre
 	if t, err := time.Parse(time.RFC3339, out.Credentials.Expiration); err == nil {
 		exp = t
 	}
-	e.creds = &stsCredentials{
+	c := &Credentials{
 		AccessKeyID:     out.Credentials.AccessKeyID,
 		AccessKeySecret: out.Credentials.AccessKeySecret,
 		SecurityToken:   out.Credentials.SecurityToken,
 		Expires:         exp,
 	}
-	return e.creds, nil
+	if e.creds == nil {
+		e.creds = map[string]*Credentials{}
+	}
+	e.creds[roleARN] = c
+	return c, nil
+}
+
+func tail(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= n {
+		return s
+	}
+	return "…" + s[len(s)-n:]
 }

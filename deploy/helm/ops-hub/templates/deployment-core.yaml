@@ -40,6 +40,21 @@ spec:
               value: ":8080"
             - name: AUTH_URL
               value: http://ops-hub-auth.{{ .Release.Namespace }}.svc
+            # 清单采集用：与 runner 共用同一个 OIDC 客户端，会话名不同
+            {{- if .Values.opsHub.tfrun.oidcTokenURL }}
+            - name: OIDC_TOKEN_URL
+              value: {{ .Values.opsHub.tfrun.oidcTokenURL | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.opsHub.tfrun.oidcClientID | quote }}
+            - name: OIDC_PROVIDER_ARN
+              value: {{ .Values.opsHub.tfrun.oidcProviderARN | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.oidcSecret | default "ops-hub-tfrun-oidc" }}
+                  key: OIDC_CLIENT_SECRET
+            {{- end }}
+
             # 定时漂移扫描的共享令牌：CronJob 没有登录态，服务端用它校验。
             # 不配 = 扫描接口 503（宁可不可用，也不要不鉴权）。
             - name: IAC_SCAN_TOKEN

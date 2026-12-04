@@ -22,6 +22,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/haobinfei/ops-hub/internal/iac/cloudauth"
+
 	"github.com/haobinfei/ops-hub/internal/core/audit"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
@@ -34,6 +36,12 @@ import (
 type Config struct {
 	Addr    string
 	AuthURL string // 如 http://ops-hub-auth.ops-hub.svc
+	// 云凭据（与 runner 共用同一个 OIDC 客户端），只用于清单采集。
+	OIDCTokenURL     string
+	OIDCClientID     string
+	OIDCClientSecret string
+	OIDCProviderARN  string
+
 	// ScanToken 是定时漂移扫描的共享令牌（CronJob 没有登录态）。
 	// 为空时扫描接口直接 503，而不是默默放行。
 	ScanToken string
@@ -53,6 +61,8 @@ type Server struct {
 	faultTree   *faulttree.Resolver
 	rca         *rca.Service
 	iac         *iac.Store
+	exchange    *cloudauth.Exchange
+	exOnce      sync.Once
 	artifacts   artifact.Store
 	mux         *http.ServeMux
 	db          *pgxpool.Pool
@@ -202,6 +212,10 @@ func (s *Server) routes() {
 	// 定时任务入口：不经过登录态，靠共享令牌
 	s.mux.HandleFunc("POST /api/v1/iac/drift/scan", s.handleIACDriftScan)
 	s.mux.HandleFunc("POST /api/v1/iac/repairs", s.handleIACRepairs)
+	s.mux.HandleFunc("GET /api/v1/iac/inventory", s.handleIACInventory)
+	s.mux.HandleFunc("POST /api/v1/iac/inventory/sync", s.handleIACInventory)
+	s.mux.HandleFunc("GET /api/v1/iac/inventory/catalog", s.handleIACInventoryCatalog)
+	s.mux.HandleFunc("PATCH /api/v1/iac/accounts/{id}", s.handleIACPatchAccount)
 }
 
 // openArtifacts 打开日志/plan 存储。cored 只读它，写由 tfrun 负责。

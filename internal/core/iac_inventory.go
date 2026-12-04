@@ -1,0 +1,183 @@
+package core
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/iac/cloudauth"
+	"github.com/haobinfei/ops-hub/internal/iac/inventory"
+)
+
+// cloudExchange 惰性构造：cored 只有在真正要采集清单时才需要云凭据，
+// 没有配 OIDC 的部署（本地开发）不应该因为缺配置起不来。
+func (s *Server) cloudExchange() *cloudauth.Exchange {
+	s.exOnce.Do(func() {
+		ts := cloudauth.NewTokenSource(s.cfg.OIDCTokenURL, s.cfg.OIDCClientID, s.cfg.OIDCClientSecret)
+		s.exchange = cloudauth.NewExchange(ts, s.cfg.OIDCProviderARN)
+		if s.exchange != nil {
+			// 会话名让云审计能区分「平台采集」和「runner 执行」：
+			// 两者用的是同一个角色，但来源必须可辨。
+			s.exchange.WithSession("opshub-inventory")
+		}
+	})
+	return s.exchange
+}
+
+// handleIACInventory 读清单 / 触发同步。
+//
+// GET  ?account_id=   列出已采集的云端资源
+// POST /sync          按账号配置的类型采集一轮
+func (s *Server) handleIACInventory(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		switch r.Method {
+		case http.MethodGet:
+			if !id.Can(authz.IACRead) {
+				writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IACRead)
+				return
+			}
+			items, err := s.iac.Inventory(r.Context(), r.URL.Query().Get("account_id"))
+			if err != nil {
+				log.Printf("查询清单失败: %v", err)
+				writeErr(w, http.StatusInternalServerError, "查询失败")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		case http.MethodPost:
+			s.syncInventory(w, r, id)
+		default:
+			writeErr(w, http.StatusMethodNotAllowed, "不支持的方法")
+		}
+	})(w, r)
+}
+
+func (s *Server) syncInventory(w http.ResponseWriter, r *http.Request, id *Identity) {
+	if !id.Can(authz.IACPlan) {
+		writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IACPlan)
+		return
+	}
+	var req struct {
+		AccountID string   `json:"account_id"`
+		Regions   []string `json:"regions"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	acct, err := s.iac.Account(r.Context(), req.AccountID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "云账号不存在")
+		return
+	}
+	if acct.Provider != "aliyun" {
+		writeErr(w, http.StatusBadRequest, "当前只实现了阿里云清单采集")
+		return
+	}
+
+	ex := s.cloudExchange()
+	if ex == nil {
+		// 没配 OIDC 时不要假装成功：空清单会被误读成"账号里没有资源"
+		writeErr(w, http.StatusServiceUnavailable, "未配置 OIDC 凭据，无法采集清单")
+		return
+	}
+	creds, err := ex.AssumeRole(r.Context(), acct.RoleARN)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "换取云凭据失败："+err.Error())
+		return
+	}
+
+	regions := req.Regions
+	if len(regions) == 0 {
+		regions = []string{acct.DefaultRegion}
+	}
+	types := inventory.Enabled(acct.InventoryTypes)
+	client := inventory.NewClient(creds.AccessKeyID, creds.AccessKeySecret, creds.SecurityToken)
+
+	// 一次采集可能跨多个 region、多类资源，给个总上限，避免请求挂住
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+
+	var all []inventory.Item
+	var errs []map[string]any
+	for _, region := range regions {
+		res := inventory.Collect(ctx, client, region, types)
+		all = append(all, res.Items...)
+		for _, e := range res.Errors {
+			errs = append(errs, map[string]any{
+				"region": region, "type": e.Type, "code": e.Code,
+				"message": e.Message, "denied": e.Denied,
+			})
+		}
+	}
+	if err := s.iac.ReplaceInventory(r.Context(), acct.ID, acct.Provider, all); err != nil {
+		log.Printf("写入清单失败: %v", err)
+		writeErr(w, http.StatusInternalServerError, "写入失败")
+		return
+	}
+
+	// 按类型计数，界面直接显示"扫到什么"
+	counts := map[string]int{}
+	for _, it := range all {
+		counts[it.Type]++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": counts, "total": len(all), "errors": errs, "regions": regions,
+	})
+}
+
+// handleIACInventoryCatalog 返回支持的资源类型，供界面做勾选。
+func (s *Server) handleIACInventoryCatalog(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.IACRead) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IACRead)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"types":    inventory.Catalog,
+			"defaults": inventory.DefaultKeys(),
+		})
+	})(w, r)
+}
+
+// handleIACPatchAccount 修改账号配置。目前只开放「同步哪些资源类型」，
+// 因为这一项直接决定清单和「未纳管」的口径。
+func (s *Server) handleIACPatchAccount(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.IACApply) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IACApply)
+			return
+		}
+		var req struct {
+			InventoryTypes *[]string `json:"inventory_types"`
+		}
+		if err := readJSON(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		if req.InventoryTypes == nil {
+			writeErr(w, http.StatusBadRequest, "没有要修改的字段")
+			return
+		}
+		known := map[string]bool{}
+		for _, k := range inventory.Keys() {
+			known[k] = true
+		}
+		for _, k := range *req.InventoryTypes {
+			if !known[k] {
+				writeErr(w, http.StatusBadRequest, "不支持的资源类型："+k)
+				return
+			}
+		}
+		accID := r.PathValue("id")
+		if err := s.iac.SetInventoryTypes(r.Context(), accID, *req.InventoryTypes); err != nil {
+			log.Printf("更新账号同步范围失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "更新失败")
+			return
+		}
+		s.audit.Record(r.Context(), id.DisplayName(), id.ID, "iac.account.inventory", "iac_account", accID,
+			map[string]any{"types": *req.InventoryTypes})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})(w, r)
+}

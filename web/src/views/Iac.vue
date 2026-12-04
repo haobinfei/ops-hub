@@ -89,6 +89,7 @@ async function refresh() {
       await loadDetail(runId.value);
     } else if (page.value.k === 'accounts') {
       await loadAccounts();
+      await loadCatalog();
     } else {
       await loadWorkspaces();
     }
@@ -227,6 +228,43 @@ const driftOf = (ws) => DRIFT[ws.drift_state] || DRIFT.unknown;
 const showSuperseded = ref(false);
 // 漂移明细 + 一键修复。修复只在平台侧发起，但执行仍由 runner 按
 // last_applied_sha + -target 完成，不会顺带部署新代码。
+// 清单同步范围：每个账号勾选要扫哪些资源类型
+const catalog = ref([]);
+const typesOpen = ref(false);
+const typesAcct = ref(null);
+const typesSel = ref([]);
+const syncing = ref('');
+async function loadCatalog() {
+  try { const d = await ds.iacInventoryCatalog(); catalog.value = d.types || []; } catch { catalog.value = []; }
+}
+function openTypes(a) {
+  typesAcct.value = a;
+  typesSel.value = [...(a.inventory_types || [])];
+  typesOpen.value = true;
+}
+function toggleType(k) {
+  const i = typesSel.value.indexOf(k);
+  if (i >= 0) typesSel.value.splice(i, 1); else typesSel.value.push(k);
+}
+async function saveTypes() {
+  try {
+    await ds.iacPatchAccount(typesAcct.value.id, { inventory_types: typesSel.value });
+    toast('同步范围已更新');
+    typesOpen.value = false;
+    await loadAccounts();
+  } catch (e) { toast(e.message || '更新失败', 'bad'); }
+}
+async function syncInventory(a) {
+  syncing.value = a.id;
+  try {
+    const r = await ds.iacInventorySync({ account_id: a.id });
+    const parts = Object.entries(r.items || {}).map(([k, v]) => `${k} ${v}`).join(' · ');
+    const denied = (r.errors || []).filter((e) => e.denied);
+    toast(`已采集 ${r.total} 条：${parts || '无'}` + (denied.length ? `（${denied.length} 类权限不足）` : ''));
+  } catch (e) { toast(e.message || '同步失败', 'bad'); }
+  finally { syncing.value = ''; }
+}
+
 const driftItems = ref([]);
 const repairing = ref('');
 async function loadDrift() {
@@ -527,6 +565,8 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               <th style="width:150px">云侧账号</th>
               <th style="width:110px">区域</th>
               <th style="width:110px">凭据</th>
+              <th style="width:150px">同步范围</th>
+              <th style="width:150px">清单</th>
               <th style="width:80px">工作区</th>
             </tr>
           </thead>
@@ -541,6 +581,16 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                   {{ a.cred_mode === 'oidc' ? 'OIDC 联邦' : '静态密钥' }}
                 </span>
               </td>
+              <td>
+                <span class="tiny dim" style="cursor:pointer" @click="openTypes(a)">
+                  {{ (a.inventory_types && a.inventory_types.length) ? a.inventory_types.join('、') : '默认（网络 + 计算）' }}
+                </span>
+              </td>
+              <td>
+                <button class="btn ghost sm" :disabled="syncing === a.id" @click="syncInventory(a)">
+                  {{ syncing === a.id ? '采集中…' : '立即同步' }}
+                </button>
+              </td>
               <td class="mono dim">{{ a.workspaces }}</td>
             </tr>
             <tr v-if="!accounts.length && !loading">
@@ -553,6 +603,27 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
         静态密钥是过渡态：它意味着有人把长期 AK 放进了 Secret。界面上必须标出来，让技术债可见。
       </p>
     </template>
+
+    <!-- 同步范围 -->
+    <div v-if="typesOpen" class="modal-bg" @click.self="typesOpen = false">
+      <div class="modal" style="width:460px">
+        <h3>同步哪些云资源</h3>
+        <p class="tiny dim" style="margin-top:-6px">
+          没勾的类型不参与「未纳管」判定 —— 否则拓扑上会全是噪音。
+        </p>
+        <div style="display:flex;flex-direction:column;gap:6px;margin:10px 0">
+          <label v-for="t in catalog" :key="t.key" style="display:flex;gap:8px;align-items:center">
+            <input type="checkbox" :checked="typesSel.includes(t.key)" @change="toggleType(t.key)" />
+            <span>{{ t.label }}</span>
+            <span class="tiny dim">{{ t.category }} · {{ t.api }}</span>
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button class="btn ghost sm" @click="typesOpen = false">取消</button>
+          <button class="btn sm" @click="saveTypes">保存</button>
+        </div>
+      </div>
+    </div>
 
     <!-- 新建工作区 -->
     <div v-if="wsOpen" class="modal-bg" @click.self="wsOpen = false">

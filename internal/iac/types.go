@@ -58,17 +58,20 @@ const (
 
 // Account 一个云账号。
 type Account struct {
-	ID            string    `json:"id"`
-	Provider      string    `json:"provider"`
-	Name          string    `json:"name"`
-	AccountID     string    `json:"account_id"`
-	DefaultRegion string    `json:"default_region"`
-	CredMode      string    `json:"cred_mode"`
-	RoleARN       string    `json:"role_arn"`
-	SecretRef     string    `json:"secret_ref"`
-	MaxParallel   int       `json:"max_parallel"`
-	CreatedBy     string    `json:"created_by"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string `json:"id"`
+	Provider      string `json:"provider"`
+	Name          string `json:"name"`
+	AccountID     string `json:"account_id"`
+	DefaultRegion string `json:"default_region"`
+	CredMode      string `json:"cred_mode"`
+	RoleARN       string `json:"role_arn"`
+	SecretRef     string `json:"secret_ref"`
+	MaxParallel   int    `json:"max_parallel"`
+	// InventoryTypes 是同步哪些云资源类型（空 = 默认：网络 + 计算）。
+	// 没勾的类型不参与「未纳管」判定，否则拓扑上全是噪音。
+	InventoryTypes []string  `json:"inventory_types"`
+	CreatedBy      string    `json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
 	// Workspaces 引用该账号的工作区数。删除账号前得先知道会挡掉谁。
 	Workspaces int `json:"workspaces"`
 }

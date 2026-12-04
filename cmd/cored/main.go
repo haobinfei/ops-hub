@@ -73,7 +73,14 @@ func main() {
 		return
 	}
 
-	srv, err := core.New(core.Config{Addr: addr, AuthURL: authURL, ScanToken: os.Getenv("IAC_SCAN_TOKEN")}, pool)
+	srv, err := core.New(core.Config{
+		Addr: addr, AuthURL: authURL, ScanToken: os.Getenv("IAC_SCAN_TOKEN"),
+		// 清单采集用（与 runner 共用同一个 OIDC 客户端，会话名不同以便审计区分）
+		OIDCTokenURL:     os.Getenv("OIDC_TOKEN_URL"),
+		OIDCClientID:     os.Getenv("OIDC_CLIENT_ID"),
+		OIDCClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
+		OIDCProviderARN:  os.Getenv("OIDC_PROVIDER_ARN"),
+	}, pool)
 	if err != nil {
 		log.Fatalf("初始化 core 失败: %v", err)
 	}

@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/haobinfei/ops-hub/internal/iac/cloudauth"
+
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
 )
@@ -56,8 +58,7 @@ type Runner struct {
 	// token 与 STS 凭据都按进程共享：一个 apply 可能跑几十分钟，
 	// 中途不能因为过期而失败。
 	tokenOnce sync.Once
-	tokens    *tokenSource
-	exchange  *oidcExchange
+	exchange  *cloudauth.Exchange
 }
 
 func New(cfg Config) *Runner {
@@ -623,7 +624,7 @@ func (r *Runner) tfEnv(ctx context.Context, work string, acct iac.Account) ([]st
 		if ex == nil {
 			return nil, errors.New("OIDC 兑换器未初始化")
 		}
-		creds, err := ex.credentials(ctx, acct.RoleARN)
+		creds, err := ex.AssumeRole(ctx, acct.RoleARN)
 		if err != nil {
 			return nil, fmt.Errorf("换云角色失败: %w", err)
 		}
@@ -643,16 +644,14 @@ func (r *Runner) tfEnv(ctx context.Context, work string, acct iac.Account) ([]st
 	return env, nil
 }
 
-func (r *Runner) oidcTokens() *tokenSource {
+func (r *Runner) oidcExchange() *cloudauth.Exchange {
 	r.tokenOnce.Do(func() {
-		r.tokens = newTokenSource(r.cfg.OIDCTokenURL, r.cfg.OIDCClientID, r.cfg.OIDCClientSecret)
-		r.exchange = newOIDCExchange(r.tokens, r.cfg.OIDCProviderARN)
+		ts := cloudauth.NewTokenSource(r.cfg.OIDCTokenURL, r.cfg.OIDCClientID, r.cfg.OIDCClientSecret)
+		r.exchange = cloudauth.NewExchange(ts, r.cfg.OIDCProviderARN)
+		if r.exchange != nil {
+			r.exchange.WithSession("opshub-tfrun")
+		}
 	})
-	return r.tokens
-}
-
-func (r *Runner) oidcExchange() *oidcExchange {
-	_ = r.oidcTokens() // 惰性初始化 tokens 与 exchange
 	return r.exchange
 }
 

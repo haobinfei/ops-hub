@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/haobinfei/ops-hub/internal/iac/inventory"
 )
 
 type Store struct{ pool *pgxpool.Pool }
@@ -27,6 +29,7 @@ func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT a.id::text, a.provider, a.name, a.account_id, a.default_region,
 		       a.cred_mode, a.role_arn, a.secret_ref, a.max_parallel, a.created_by, a.created_at,
+		       a.inventory_types,
 		       (SELECT count(*) FROM core_iac_workspaces w WHERE w.account_id = a.id)
 		FROM core_iac_cloud_accounts a ORDER BY a.provider, a.name`)
 	if err != nil {
@@ -36,10 +39,14 @@ func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
 	var out []Account
 	for rows.Next() {
 		var a Account
+		var inv []byte
 		if err := rows.Scan(&a.ID, &a.Provider, &a.Name, &a.AccountID, &a.DefaultRegion,
-			&a.CredMode, &a.RoleARN, &a.SecretRef, &a.MaxParallel, &a.CreatedBy, &a.CreatedAt,
+			&a.CredMode, &a.RoleARN, &a.SecretRef, &a.MaxParallel, &a.CreatedBy, &a.CreatedAt, &inv,
 			&a.Workspaces); err != nil {
 			return nil, err
+		}
+		if len(inv) > 0 {
+			_ = json.Unmarshal(inv, &a.InventoryTypes)
 		}
 		out = append(out, a)
 	}
@@ -48,12 +55,16 @@ func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
 
 func (s *Store) Account(ctx context.Context, id string) (Account, error) {
 	var a Account
+	var inv []byte
 	err := s.pool.QueryRow(ctx, `
 		SELECT id::text, provider, name, account_id, default_region, cred_mode, role_arn,
-		       secret_ref, max_parallel, created_by, created_at
+		       secret_ref, max_parallel, created_by, created_at, inventory_types
 		FROM core_iac_cloud_accounts WHERE id = $1`, id).
 		Scan(&a.ID, &a.Provider, &a.Name, &a.AccountID, &a.DefaultRegion, &a.CredMode,
-			&a.RoleARN, &a.SecretRef, &a.MaxParallel, &a.CreatedBy, &a.CreatedAt)
+			&a.RoleARN, &a.SecretRef, &a.MaxParallel, &a.CreatedBy, &a.CreatedAt, &inv)
+	if err == nil && len(inv) > 0 {
+		_ = json.Unmarshal(inv, &a.InventoryTypes)
+	}
 	return a, err
 }
 
@@ -704,4 +715,69 @@ func (s *Store) DriftCandidates(ctx context.Context, minAge time.Duration, limit
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ---------- 云端清单 ----------
+
+// ReplaceInventory 用一轮采集结果整体替换某账号的清单。
+// 和资源快照一样是「整体替换」：云上已经删掉的资源必须消失，
+// 否则拓扑会一直画着一台不存在的机器。
+func (s *Store) ReplaceInventory(ctx context.Context, accountID, provider string, items []inventory.Item) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM core_iac_inventory WHERE account_id = $1`, accountID); err != nil {
+		return err
+	}
+	for _, it := range items {
+		b, _ := json.Marshal(it.Attrs)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO core_iac_inventory
+				(account_id, provider, rtype, rid, rname, region, status, vpc_id, vswitch_id, attrs)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+			accountID, provider, it.Type, it.ID, it.Name, it.Region, it.Status,
+			it.VPCID, it.VSwitchID, string(b)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// Inventory 读某账号的清单。
+func (s *Store) Inventory(ctx context.Context, accountID string) ([]inventory.Item, error) {
+	q := `SELECT rtype, rid, rname, region, status, vpc_id, vswitch_id, attrs FROM core_iac_inventory`
+	args := []any{}
+	if accountID != "" {
+		q += ` WHERE account_id = $1`
+		args = append(args, accountID)
+	}
+	q += ` ORDER BY rtype, rname`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []inventory.Item
+	for rows.Next() {
+		var it inventory.Item
+		var attrs []byte
+		if err := rows.Scan(&it.Type, &it.ID, &it.Name, &it.Region, &it.Status,
+			&it.VPCID, &it.VSwitchID, &attrs); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(attrs, &it.Attrs)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// SetInventoryTypes 设置账号要同步的资源类型（空 = 默认范围）。
+func (s *Store) SetInventoryTypes(ctx context.Context, accountID string, keys []string) error {
+	b, _ := json.Marshal(keys)
+	_, err := s.pool.Exec(ctx,
+		`UPDATE core_iac_cloud_accounts SET inventory_types = $2::jsonb WHERE id = $1`, accountID, string(b))
+	return err
 }

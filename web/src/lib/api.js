@@ -119,6 +119,13 @@ export const api = {
   iacCancelRun: (id) => request(`/api/v1/iac/runs/${id}/cancel`, { method: 'POST' }),
   iacResources: (workspaceId = '') =>
     request('/api/v1/iac/resources' + (workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '')),
+  iacInventory: (accountId = '') =>
+    request('/api/v1/iac/inventory' + (accountId ? `?account_id=${encodeURIComponent(accountId)}` : '')),
+  iacInventoryCatalog: () => request('/api/v1/iac/inventory/catalog'),
+  iacInventorySync: (payload) =>
+    request('/api/v1/iac/inventory/sync', { method: 'POST', body: JSON.stringify(payload) }),
+  iacPatchAccount: (id, payload) =>
+    request(`/api/v1/iac/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   iacRepair: (payload) =>
     request('/api/v1/iac/repairs', { method: 'POST', body: JSON.stringify(payload) }),
   iacDrift: (workspaceId = '') =>
