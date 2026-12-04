@@ -295,7 +295,7 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 			return err
 		}
 	case iac.KindDestroy:
-		if err := r.runPlan(ctx, tf, sink, planFile, true, varFiles); err != nil {
+		if err := r.runPlan(ctx, tf, sink, planFile, true, varFiles, nil); err != nil {
 			r.failWithLog(parent, run, sink, err.Error())
 			return err
 		}
@@ -305,7 +305,7 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 			return err
 		}
 	default: // plan / drift
-		if err := r.runPlan(ctx, tf, sink, planFile, false, varFiles); err != nil {
+		if err := r.runPlan(ctx, tf, sink, planFile, false, varFiles, nil); err != nil {
 			r.failWithLog(parent, run, sink, err.Error())
 			return err
 		}
@@ -317,6 +317,16 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 		log.Printf("写入 apply 结果失败: %v", err)
 	}
 	r.snapshotResources(ctx, tf, sink, run, ws, acct)
+	if run.Kind == iac.KindRepair {
+		// 修完 drift_state 不会自己变：必须重新检测才知道「真的回到代码了」。
+		// 入队一条 drift，由 runner 下一轮处理（失败也不影响本次修复结果）。
+		if err := r.cfg.Store.CreateRun(ctx, &iac.Run{
+			WorkspaceID: ws.ID, Kind: iac.KindDrift, Trigger: "repair",
+			RequestedBy: "repair", Reason: "修复后复核",
+		}); err != nil {
+			log.Printf("修复后入队漂移检测失败: %v", err)
+		}
+	}
 	return nil
 }
 
@@ -328,7 +338,7 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 //   - 其余：跑请求里指定的 ref。
 func (r *Runner) resolveTarget(ctx context.Context, run iac.Run, ws iac.Workspace, ref *string) (string, *iac.Run, error) {
 	switch run.Kind {
-	case iac.KindDrift:
+	case iac.KindDrift, iac.KindRepair:
 		if ws.LastAppliedSHA == "" {
 			return "", nil, fmt.Errorf("没有成功 apply 记录，无法判定漂移")
 		}
@@ -413,11 +423,16 @@ func (r *Runner) finishPlan(ctx context.Context, tf *tfRunner, sink io.Writer,
 }
 
 func (r *Runner) runPlan(ctx context.Context, tf *tfRunner, sink io.Writer, planFile string,
-	destroy bool, varFiles []string) error {
+	destroy bool, varFiles []string, targets []string) error {
 	args := []string{"plan", "-input=false", "-no-color", "-lock=false", "-detailed-exitcode",
 		"-out=" + planFile}
 	if destroy {
 		args = append(args, "-destroy")
+	}
+	// -target 只作用于这几条地址。修复必须带它：不带就等于全量 apply，
+	// 会把「别人手改的地方」和「未部署的改动」一起推上线。
+	for _, t := range targets {
+		args = append(args, "-target="+t)
 	}
 	for _, f := range varFiles {
 		args = append(args, "-var-file="+f)

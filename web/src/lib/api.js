@@ -119,6 +119,8 @@ export const api = {
   iacCancelRun: (id) => request(`/api/v1/iac/runs/${id}/cancel`, { method: 'POST' }),
   iacResources: (workspaceId = '') =>
     request('/api/v1/iac/resources' + (workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '')),
+  iacRepair: (payload) =>
+    request('/api/v1/iac/repairs', { method: 'POST', body: JSON.stringify(payload) }),
   iacDrift: (workspaceId = '') =>
     request('/api/v1/iac/drift' + (workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '')),
 

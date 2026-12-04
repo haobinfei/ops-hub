@@ -233,7 +233,8 @@ const runCols = `
 	r.id::text, r.workspace_id::text, w.name, r.kind, r.trigger, r.ref, r.commit_sha,
 	coalesce(r.plan_run_id::text,''), r.state_serial, r.summary,
 	r.add_count, r.change_count, r.destroy_count, r.state, r.exit_code, r.error,
-	r.log_key, r.reason, r.requested_by, r.created_at, r.started_at, r.finished_at`
+	r.log_key, r.reason, r.requested_by, r.created_at, r.started_at, r.finished_at,
+	r.targets`
 
 func (s *Store) Runs(ctx context.Context, workspaceID string, teams []string, global bool, limit int) ([]Run, error) {
 	if limit <= 0 || limit > 200 {
@@ -288,15 +289,18 @@ func (s *Store) Run(ctx context.Context, id string) (Run, error) {
 
 func scanRun(rows pgx.Rows) (Run, error) {
 	var r Run
-	var summary []byte
+	var summary, targetsRaw []byte
 	err := rows.Scan(&r.ID, &r.WorkspaceID, &r.WorkspaceName, &r.Kind, &r.Trigger, &r.Ref,
 		&r.CommitSHA, &r.PlanRunID, &r.StateSerial, &summary, &r.AddCount, &r.ChangeCount,
 		&r.DestroyCount, &r.State, &r.ExitCode, &r.Error, &r.LogKey, &r.Reason, &r.RequestedBy,
-		&r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+		&r.CreatedAt, &r.StartedAt, &r.FinishedAt, &targetsRaw)
 	if err != nil {
 		return Run{}, err
 	}
 	r.Summary = json.RawMessage(summary)
+	if len(targetsRaw) > 0 {
+		_ = json.Unmarshal(targetsRaw, &r.Targets)
+	}
 	if len(r.Summary) == 0 {
 		r.Summary = json.RawMessage(`{}`)
 	}
@@ -312,11 +316,44 @@ func (s *Store) CreateRun(ctx context.Context, r *Run) error {
 	}
 	return s.pool.QueryRow(ctx, `
 		INSERT INTO core_iac_runs
-			(workspace_id, kind, trigger, ref, plan_run_id, reason, requested_by, requested_id)
-		VALUES ($1::uuid,$2,$3,$4,$5::uuid,$6,$7,nullif($8,'')::uuid)
+			(workspace_id, kind, trigger, ref, plan_run_id, reason, requested_by, requested_id, targets)
+		VALUES ($1::uuid,$2,$3,$4,$5::uuid,$6,$7,nullif($8,'')::uuid,$9::jsonb)
 		RETURNING id::text, created_at`,
-		r.WorkspaceID, r.Kind, r.Trigger, r.Ref, planID, r.Reason, r.RequestedBy, r.RequestedID).
+		r.WorkspaceID, r.Kind, r.Trigger, r.Ref, planID, r.Reason, r.RequestedBy, r.RequestedID,
+		targetsJSON(r.Targets)).
 		Scan(&r.ID, &r.CreatedAt)
+}
+
+func targetsJSON(t []string) string {
+	if len(t) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(t)
+	return string(b)
+}
+
+// OpenDriftAddresses 返回某工作区当前未处置的漂移地址。
+//
+// 修复只允许作用于这些地址：既防止手输错一个字符（terraform -target 写错
+// 会静默 exit 0，看起来成功其实什么也没做），也防止拿一个过期的漂移去改现实。
+func (s *Store) OpenDriftAddresses(ctx context.Context, workspaceID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT address FROM core_iac_drift_items
+		WHERE workspace_id = $1 AND state = 'open'
+		ORDER BY address`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // Claim 取一条待执行的 run。返回空字符串表示暂时没活。

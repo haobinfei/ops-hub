@@ -609,3 +609,74 @@ func (s *Server) handleIACDriftScan(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"enqueued": len(names), "workspaces": names})
 }
+
+// handleIACRepairs 按地址修复漂移。
+//
+// 三个硬约束，都在服务端校验，不依赖前端传对：
+//   - 地址必须来自当前 open 的漂移项（写错一个字符，terraform -target 会静默成功）；
+//   - 必须显式给地址（空数组 = 全量 apply，那是部署，不是修复）；
+//   - 走 KindRepair 而不是 KindApply：它基于 last_applied_sha，且永不推进基线。
+func (s *Server) handleIACRepairs(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "不支持的方法")
+			return
+		}
+		if !id.Can(authz.IACApply) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IACApply)
+			return
+		}
+		var req struct {
+			WorkspaceID string   `json:"workspace_id"`
+			Addresses   []string `json:"addresses"`
+			Reason      string   `json:"reason"`
+		}
+		if err := readJSON(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		if len(req.Addresses) == 0 {
+			writeErr(w, http.StatusBadRequest, "必须指定要修复的资源地址")
+			return
+		}
+		ws, err := s.iac.Workspace(r.Context(), req.WorkspaceID)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "工作区不存在")
+			return
+		}
+		ok, err := s.iacCanSee(r, id, ws)
+		if err != nil || !ok {
+			writeErr(w, http.StatusForbidden, "无权操作该工作区")
+			return
+		}
+		open, err := s.iac.OpenDriftAddresses(r.Context(), ws.ID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询漂移项失败")
+			return
+		}
+		allowed := make(map[string]bool, len(open))
+		for _, a := range open {
+			allowed[a] = true
+		}
+		for _, a := range req.Addresses {
+			if !allowed[a] {
+				writeErr(w, http.StatusBadRequest, "地址不在当前漂移项里："+a)
+				return
+			}
+		}
+
+		run := iac.Run{
+			WorkspaceID: ws.ID, Kind: iac.KindRepair, Trigger: "manual",
+			Reason: req.Reason, Targets: req.Addresses,
+			RequestedBy: id.DisplayName(), RequestedID: id.ID,
+		}
+		if err := s.iac.CreateRun(r.Context(), &run); err != nil {
+			log.Printf("创建修复失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "创建失败")
+			return
+		}
+		s.audit.Record(r.Context(), id.DisplayName(), id.ID, "iac.repair", "iac_run", run.ID,
+			map[string]any{"workspace": ws.Name, "targets": req.Addresses})
+		writeJSON(w, http.StatusOK, map[string]any{"run": run})
+	})(w, r)
+}

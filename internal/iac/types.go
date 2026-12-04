@@ -22,7 +22,11 @@ const (
 	KindApply   = "apply"
 	KindDestroy = "destroy"
 	KindDrift   = "drift"
-	KindImport  = "import"
+	// KindRepair 是「按地址把漂移拉回 last_applied_sha」的修复动作。
+	// 它和 apply 的区别不是流程，而是约束：一定带 -target，一定基于历史提交，
+	// 永远不推进 last_applied_sha，也永远不允许 destroy。
+	KindRepair = "repair"
+	KindImport = "import"
 )
 
 // run 的状态。
@@ -128,6 +132,7 @@ type Run struct {
 	Ref           string          `json:"ref"`
 	CommitSHA     string          `json:"commit_sha"`
 	PlanRunID     string          `json:"plan_run_id,omitempty"`
+	Targets       []string        `json:"targets,omitempty"`
 	StateSerial   *int64          `json:"state_serial,omitempty"`
 	Summary       json.RawMessage `json:"summary"`
 	AddCount      int             `json:"add_count"`

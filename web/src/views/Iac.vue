@@ -85,6 +85,7 @@ async function refresh() {
   try {
     if (page.value.k === 'runs') {
       await loadRuns();
+      await loadDrift();
       await loadDetail(runId.value);
     } else if (page.value.k === 'accounts') {
       await loadAccounts();
@@ -224,6 +225,29 @@ const summaryOf = (r) => {
 const driftOf = (ws) => DRIFT[ws.drift_state] || DRIFT.unknown;
 // 默认隐藏「已被取代」的计划：它们不可能再被应用，留着只会让人以为有一堆活。
 const showSuperseded = ref(false);
+// 漂移明细 + 一键修复。修复只在平台侧发起，但执行仍由 runner 按
+// last_applied_sha + -target 完成，不会顺带部署新代码。
+const driftItems = ref([]);
+const repairing = ref('');
+async function loadDrift() {
+  if (!runWs.value) return;
+  try {
+    const d = await ds.iacDrift(runWs.value);
+    driftItems.value = (d.items || []).filter((i) => i.state === 'open');
+  } catch { driftItems.value = []; }
+}
+async function repair(item) {
+  if (!confirm(`把 ${item.address} 恢复到代码描述的状态？\n\n只会改这一个资源，不会部署其它改动。`)) return;
+  repairing.value = item.address;
+  try {
+    await ds.iacRepair({ workspace_id: runWs.value, addresses: [item.address], reason: '修复漂移：' + item.address });
+    await loadDrift();
+    toast('已提交修复，执行结果见运行记录');
+  } catch (e) {
+    alert('修复失败：' + e.message);
+  } finally { repairing.value = ''; }
+}
+
 const shownRuns = computed(() =>
   showSuperseded.value ? runs.value : runs.value.filter((r) => r.state !== 'superseded')
 );
@@ -307,6 +331,26 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
 
     <!-- 运行记录 -->
     <template v-else-if="page.k === 'runs'">
+      <div v-if="driftItems.length" class="card" style="margin-bottom:12px">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <span class="pill bad">未处置漂移 {{ driftItems.length }} 项</span>
+          <span class="tiny dim">修复只作用于选中的资源，基于上次成功部署的提交，不会带上未部署的改动</span>
+        </div>
+        <table>
+          <thead><tr><th>资源</th><th style="width:90px">差异</th><th style="width:90px"></th></tr></thead>
+          <tbody>
+            <tr v-for="d in driftItems" :key="d.id">
+              <td class="mono tiny">{{ d.address }}</td>
+              <td class="dim tiny">{{ d.actions }}</td>
+              <td>
+                <button class="btn ghost sm" :disabled="repairing === d.address" @click="repair(d)">
+                  {{ repairing === d.address ? '提交中…' : '修复' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <template v-if="runId && detail">
         <span class="backlink" @click="router.push('/iac/runs')">← 返回运行记录</span>
         <div class="pagehead" style="margin-bottom:12px">

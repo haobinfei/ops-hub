@@ -201,6 +201,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/iac/drift", s.handleIACDrift)
 	// 定时任务入口：不经过登录态，靠共享令牌
 	s.mux.HandleFunc("POST /api/v1/iac/drift/scan", s.handleIACDriftScan)
+	s.mux.HandleFunc("POST /api/v1/iac/repairs", s.handleIACRepairs)
 }
 
 // openArtifacts 打开日志/plan 存储。cored 只读它，写由 tfrun 负责。
