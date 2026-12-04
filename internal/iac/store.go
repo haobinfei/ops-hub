@@ -444,7 +444,7 @@ func (s *Store) FinishPlan(ctx context.Context, id, sha string, serial int64, su
 				UPDATE core_iac_runs
 				SET state = $3, finished_at = now()
 				WHERE workspace_id = $1 AND id <> $2
-				  AND kind IN ('plan','drift') AND state = 'planned'`,
+				  AND kind IN ('plan','drift','repair') AND state = 'planned'`,
 				workspaceID, id, StateSuperseded); err != nil {
 				return err
 			}
