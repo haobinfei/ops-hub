@@ -315,7 +315,8 @@ const repairing = ref('');
 // 点卡片 → 右侧详情；修复从详情里发起（避免误点即改生产）
 const selected = ref(null);
 const ATTR_LABEL = {
-  private_ip: '私网 IP', instance_type: '规格', zone: '可用区', status: '云侧状态',
+  private_ip: '私网 IP', public_ip: '公网 IP', instance_type: '规格',
+  zone: '可用区', availability_zone: '可用区', status: '云侧状态',
   cidr: '网段', description: '描述', charge_type: '计费方式', spot_strategy: '抢占策略',
   engine: '引擎', engine_version: '引擎版本',
 };
@@ -738,7 +739,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
             <tbody>
               <tr v-if="selected.vpc_id && selected.type !== 'vpc'"><td class="dim" style="width:110px">VPC</td><td class="mono tiny">{{ selected.vpc_id }}</td></tr>
               <tr v-if="selected.vswitch_id && selected.type !== 'vswitch'"><td class="dim">交换机</td><td class="mono tiny">{{ selected.vswitch_id }}</td></tr>
-              <tr v-if="selected.type !== 'security_group'">
+              <tr v-if="selected.type === 'ecs'">
                 <td class="dim">安全组</td>
                 <td class="mono tiny">
                   {{ selected.security_group_ids && selected.security_group_ids.length ? selected.security_group_ids.join('、') : '—' }}
