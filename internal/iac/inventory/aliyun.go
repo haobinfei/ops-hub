@@ -349,8 +349,9 @@ func sgRules(ctx context.Context, c *Client, region, sgID string) ([]map[string]
 	for _, x := range list {
 		m, _ := x.(map[string]any)
 		out = append(out, map[string]any{
-			"direction":   str(m["Direction"]),
-			"policy":      str(m["Policy"]),
+			// 统一小写：云侧返回 "Accept"/"Ingress"，前端按大小写比较会误判成"拒绝"
+			"direction":   strings.ToLower(str(m["Direction"])),
+			"policy":      strings.ToLower(str(m["Policy"])),
 			"ip_protocol": str(m["IpProtocol"]),
 			"port_range":  str(m["PortRange"]),
 			"source":      str(m["SourceCidrIp"]),

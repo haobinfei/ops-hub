@@ -774,13 +774,13 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               </thead>
               <tbody>
                 <tr v-for="(r, i) in selected.attrs.rules" :key="i">
-                  <td class="tiny">{{ r.direction === 'ingress' ? '入站' : '出站' }}</td>
+                  <td class="tiny">{{ String(r.direction).toLowerCase() === 'ingress' ? '入站' : '出站' }}</td>
                   <td class="mono tiny">{{ r.ip_protocol }}</td>
                   <td class="mono tiny">{{ r.port_range }}</td>
-                  <td class="mono tiny">{{ r.direction === 'ingress' ? (r.source || '—') : (r.dest || '—') }}</td>
+                  <td class="mono tiny">{{ String(r.direction).toLowerCase() === 'ingress' ? (r.source || '—') : (r.dest || '—') }}</td>
                   <td>
-                    <span class="pill" :class="r.policy === 'accept' ? 'ok' : 'bad'">
-                      {{ r.policy === 'accept' ? '允许' : '拒绝' }}
+                    <span class="pill" :class="String(r.policy).toLowerCase() === 'accept' ? 'ok' : 'bad'">
+                      {{ String(r.policy).toLowerCase() === 'accept' ? '允许' : '拒绝' }}
                     </span>
                   </td>
                   <td class="mono tiny">{{ r.priority }}</td>

@@ -939,11 +939,13 @@ func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge,
 				}
 			}
 		}
+		// 先判「云端还在不在」：资源被删时漂移项的动作是 create，
+		// 标成「漂移」会让人以为只是配置不一致，实际是丢了。
 		switch {
-		case drift[r.wsID+"|"+n.Address]:
-			n.Status = NodeDrifted
 		case !hasKey(invByID, n.ID):
 			n.Status = NodeMissing
+		case drift[r.wsID+"|"+n.Address]:
+			n.Status = NodeDrifted
 		}
 		nodes = append(nodes, n)
 		seen[n.ID] = true
