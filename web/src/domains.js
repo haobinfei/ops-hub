@@ -34,10 +34,11 @@ export const DOMAINS = [
   {
     key: 'iac', name: '基础设施', path: '/iac', pattern: '/iac/:page?/:id?', icon: 'cloud', group: 'domain', kind: 'service',
     cap: 'iac:read', pages: [
-      { k: 'workspaces', n: '工作区', done: true },
+      // 工作区不再作为用户概念：它是 state 边界，属于内部实现。
+      // 资源现状看「资源与拓扑」，发生过什么看「运行记录」。
+      { k: 'resources', n: '资源与拓扑', done: true },
       { k: 'runs', n: '运行记录', done: true },
       { k: 'accounts', n: '云账号', done: true },
-      { k: 'resources', n: '资源与拓扑', done: true },
     ], view: () => import('./views/Iac.vue'),
   },
   {

@@ -69,9 +69,11 @@ type Account struct {
 	MaxParallel   int    `json:"max_parallel"`
 	// InventoryTypes 是同步哪些云资源类型（空 = 默认：网络 + 计算）。
 	// 没勾的类型不参与「未纳管」判定，否则拓扑上全是噪音。
-	InventoryTypes []string  `json:"inventory_types"`
-	CreatedBy      string    `json:"created_by"`
-	CreatedAt      time.Time `json:"created_at"`
+	InventoryTypes []string `json:"inventory_types"`
+	// InventorySyncedAt 是最近一次清单采集时间；空表示还没采过。
+	InventorySyncedAt *time.Time `json:"inventory_synced_at,omitempty"`
+	CreatedBy         string     `json:"created_by"`
+	CreatedAt         time.Time  `json:"created_at"`
 	// Workspaces 引用该账号的工作区数。删除账号前得先知道会挡掉谁。
 	Workspaces int `json:"workspaces"`
 }

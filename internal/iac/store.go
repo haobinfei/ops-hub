@@ -30,6 +30,7 @@ func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
 		SELECT a.id::text, a.provider, a.name, a.account_id, a.default_region,
 		       a.cred_mode, a.role_arn, a.secret_ref, a.max_parallel, a.created_by, a.created_at,
 		       a.inventory_types,
+		       (SELECT max(synced_at) FROM core_iac_inventory i WHERE i.account_id = a.id),
 		       (SELECT count(*) FROM core_iac_workspaces w WHERE w.account_id = a.id)
 		FROM core_iac_cloud_accounts a ORDER BY a.provider, a.name`)
 	if err != nil {
@@ -40,14 +41,16 @@ func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
 	for rows.Next() {
 		var a Account
 		var inv []byte
+		var syncedAt *time.Time
 		if err := rows.Scan(&a.ID, &a.Provider, &a.Name, &a.AccountID, &a.DefaultRegion,
 			&a.CredMode, &a.RoleARN, &a.SecretRef, &a.MaxParallel, &a.CreatedBy, &a.CreatedAt, &inv,
-			&a.Workspaces); err != nil {
+			&syncedAt, &a.Workspaces); err != nil {
 			return nil, err
 		}
 		if len(inv) > 0 {
 			_ = json.Unmarshal(inv, &a.InventoryTypes)
 		}
+		a.InventorySyncedAt = syncedAt
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -793,8 +796,10 @@ type Node struct {
 	Status    string `json:"status"` // ok | drifted | missing | unmanaged
 	Address   string `json:"address"`
 	Workspace string `json:"workspace"`
-	VPCID     string `json:"vpc_id"`
-	VSwitchID string `json:"vswitch_id"`
+	// WorkspaceID 前端发起修复要用；展示仍然用 workspace 名字
+	WorkspaceID string `json:"workspace_id"`
+	VPCID       string `json:"vpc_id"`
+	VSwitchID   string `json:"vswitch_id"`
 }
 
 // Edge 用云侧 id 表示关系，跨 workspace 也能连起来。
@@ -855,7 +860,7 @@ func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge,
 		_ = json.Unmarshal(attrs, &m)
 		sts = append(sts, stateRow{Node{
 			Type: t, ID: rid, Name: rname, Region: region,
-			Address: rname, Workspace: wsName, Status: NodeOK,
+			Address: rname, Workspace: wsName, WorkspaceID: wsID, Status: NodeOK,
 			VPCID: attrStr(m, "vpc_id"), VSwitchID: attrStr(m, "vswitch_id"),
 		}, wsID})
 	}

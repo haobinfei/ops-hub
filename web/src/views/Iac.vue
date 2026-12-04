@@ -39,7 +39,9 @@ const DRIFT = {
   unknown: { cls: 'idle', label: '未检测' },
   pending_change: { cls: 'warn', label: '待部署' },
 };
-const KIND = { plan: '计划', apply: '应用', destroy: '销毁', drift: '漂移检测', import: '导入' };
+// 运行记录是「事件流」，不是操作台：这里只描述发生过什么
+const KIND = { plan: '计划', apply: '应用', destroy: '销毁', drift: '漂移检测', repair: '修复漂移', import: '导入' };
+const TRIGGER = { manual: '手动', schedule: '定时', repair: '修复后复核', mr: 'MR', retry: '重试' };
 
 const wsForm = reactive({
   name: '', account_id: '', repo_url: '', path: '', default_ref: 'main',
@@ -85,7 +87,6 @@ async function refresh() {
   try {
     if (page.value.k === 'runs') {
       await loadRuns();
-      await loadDrift();
       await loadDetail(runId.value);
     } else if (page.value.k === 'accounts') {
       await loadAccounts();
@@ -305,24 +306,22 @@ const topoOrphans = computed(() =>
   (topo.value.nodes || []).filter((n) => n.type !== 'vpc' && !n.vpc_id)
 );
 
-const driftItems = ref([]);
 const repairing = ref('');
-async function loadDrift() {
-  if (!runWs.value) return;
+// 在拓扑上按节点修复：地址来自 state 地址，工作区来自节点自身。
+// 两者都必须是服务端校验过的（地址要在 open 漂移项里），前端只负责传。
+async function repairNode(n) {
+  if (!n.workspace_id || !n.address) {
+    toast('该资源没有对应的 IaC 地址，无法修复', 'bad');
+    return;
+  }
+  if (!confirm(`把 ${n.address} 恢复到代码描述的状态？\n\n只会改这一个资源，不会部署其它改动。`)) return;
+  repairing.value = n.id;
   try {
-    const d = await ds.iacDrift(runWs.value);
-    driftItems.value = (d.items || []).filter((i) => i.state === 'open');
-  } catch { driftItems.value = []; }
-}
-async function repair(item) {
-  if (!confirm(`把 ${item.address} 恢复到代码描述的状态？\n\n只会改这一个资源，不会部署其它改动。`)) return;
-  repairing.value = item.address;
-  try {
-    await ds.iacRepair({ workspace_id: runWs.value, addresses: [item.address], reason: '修复漂移：' + item.address });
-    await loadDrift();
-    toast('已提交修复，执行结果见运行记录');
+    await ds.iacRepair({ workspace_id: n.workspace_id, addresses: [n.address], reason: '修复漂移：' + n.address });
+    toast('已提交修复，结果见运行记录');
+    await loadTopo();
   } catch (e) {
-    alert('修复失败：' + e.message);
+    toast(e.message || '修复失败', 'bad');
   } finally { repairing.value = ''; }
 }
 
@@ -334,9 +333,8 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
 
 <template>
   <div class="page">
-    <PageHead title="基础设施" sub="Terraform 工作区：代码在 Git，平台只负责执行、留痕与漂移">
+    <PageHead title="基础设施" sub="资源现状与变更记录：代码在 Git，执行与审批也在 Git，平台负责观测与修复">
       <button class="btn ghost" @click="refresh">刷新</button>
-      <button v-if="page.k === 'workspaces'" class="btn" :class="{ 'is-off': !can('iac:admin') }" @click="can('iac:admin') ? (wsOpen = true) : toast('缺少能力 iac:admin')">新建工作区</button>
       <button v-if="page.k === 'accounts'" class="btn" :class="{ 'is-off': !can('iac:admin') }" @click="can('iac:admin') ? (acOpen = true) : toast('缺少能力 iac:admin')">登记云账号</button>
     </PageHead>
 
@@ -344,91 +342,8 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
 
     <div v-if="failed" class="card tpanel"><div style="font-size:13px;font-weight:500">{{ failed }}</div></div>
 
-    <!-- 工作区 -->
-    <template v-if="page.k === 'workspaces'">
-      <div class="card">
-        <table>
-          <thead>
-            <tr>
-              <th>工作区</th>
-              <th style="width:150px">云账号</th>
-              <th style="width:66px">环境</th>
-              <th style="width:92px">漂移</th>
-              <th style="width:120px">最近应用</th>
-              <th style="width:110px">归属团队</th>
-              <th style="width:190px">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="w in workspaces" :key="w.id">
-              <td>
-                <div class="cell-main mono">{{ w.name }}</div>
-                <div class="tiny mono" style="color:var(--text-3)">
-                  {{ w.repo_url.replace(/^https?:\/\//, '') }}<template v-if="w.path">/{{ w.path }}</template>
-                </div>
-              </td>
-              <td class="dim">
-                {{ w.account_name }}
-                <div class="tiny" style="color:var(--text-3)">{{ w.provider }} · {{ w.env }}</div>
-              </td>
-              <td><span class="pill" :class="w.env === 'prod' ? 'bad' : w.env === 'staging' ? 'warn' : 'idle'">{{ w.env }}</span></td>
-              <td>
-                <span class="pill" :class="driftOf(w).cls">{{ driftOf(w).label }}</span>
-                <span v-if="w.open_drift" class="tiny" style="margin-left:4px">{{ w.open_drift }} 项</span>
-              </td>
-              <td class="mono tiny" style="color:var(--text-3)">
-                {{ w.last_applied_sha ? w.last_applied_sha.slice(0, 7) : '从未应用' }}
-              </td>
-              <td class="dim">{{ w.owner_team || '—' }}</td>
-              <td>
-                <div style="display:flex;gap:6px;flex-wrap:wrap">
-                  <button class="btn ghost sm" :class="{ 'is-off': !can('iac:plan') }" @click="can('iac:plan') ? startRun(w, 'plan') : toast('缺少能力 iac:plan')">计划</button>
-                  <button class="btn ghost sm" :class="{ 'is-off': !can('iac:apply') }" @click="router.push('/iac/runs')">记录</button>
-                  <button v-if="w.allow_destroy" class="btn ghost sm" :class="{ 'is-off': !can('iac:apply') }" @click="can('iac:apply') ? destroyWs(w) : toast('缺少能力 iac:apply')">销毁</button>
-                  <button class="btn ghost sm" :class="{ 'is-off': !can('iac:admin') }" @click="can('iac:admin') ? toggleWs(w, 'enabled') : toast('缺少能力 iac:admin')">
-                    {{ w.enabled ? '停用' : '启用' }}
-                  </button>
-                </div>
-              </td>
-            </tr>
-            <tr v-if="!workspaces.length && !loading">
-              <td colspan="7">
-                <div class="empty">
-                  还没有工作区。先在「云账号」登记一个账号，再新建工作区指向 Git 里的 terraform 目录。
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="tiny" style="margin-top:10px">
-        state 路径由「云 / 环境 / 工作区名」推导，创建后不可改：改名等于换 state 文件，会把所有资源当新资源重建。
-        漂移状态来自上次检测：<span class="mono">未检测</span> 表示还没跑过，不代表干净。
-      </p>
-    </template>
-
     <!-- 运行记录 -->
     <template v-else-if="page.k === 'runs'">
-      <div v-if="driftItems.length" class="card" style="margin-bottom:12px">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-          <span class="pill bad">未处置漂移 {{ driftItems.length }} 项</span>
-          <span class="tiny dim">修复只作用于选中的资源，基于上次成功部署的提交，不会带上未部署的改动</span>
-        </div>
-        <table>
-          <thead><tr><th>资源</th><th style="width:90px">差异</th><th style="width:90px"></th></tr></thead>
-          <tbody>
-            <tr v-for="d in driftItems" :key="d.id">
-              <td class="mono tiny">{{ d.address }}</td>
-              <td class="dim tiny">{{ d.actions }}</td>
-              <td>
-                <button class="btn ghost sm" :disabled="repairing === d.address" @click="repair(d)">
-                  {{ repairing === d.address ? '提交中…' : '修复' }}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
       <template v-if="runId && detail">
         <span class="backlink" @click="router.push('/iac/runs')">← 返回运行记录</span>
         <div class="pagehead" style="margin-bottom:12px">
@@ -443,14 +358,6 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
           </div>
           <div class="acts">
             <StatusPill :state="detail.state" />
-            <button
-              v-if="detail.kind === 'plan' && detail.state === 'planned'"
-              class="btn sm"
-              :class="{ 'is-off': !can('iac:apply') }"
-              :disabled="busy"
-              @click="can('iac:apply') ? applyRun() : toast('缺少能力 iac:apply')"
-            >应用这次计划</button>
-            <button v-if="!TERMINAL.includes(detail.state)" class="btn ghost sm" @click="cancelRun(detail)">中止</button>
             <button class="btn ghost sm" @click="refresh">刷新</button>
           </div>
         </div>
@@ -561,8 +468,9 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                     {{ showSuperseded ? '隐藏' : '显示' }}{{ supersededCount }}条已取代
                   </span>
                 </th>
-                <th>工作区</th>
-                <th style="width:80px">类型</th>
+                <th>目录</th>
+                <th style="width:80px">事件</th>
+                <th style="width:80px">触发</th>
                 <th style="width:90px">状态</th>
                 <th style="width:110px">变更</th>
                 <th style="width:78px">提交</th>
@@ -575,6 +483,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                 <td class="mono tiny" style="color:var(--text-3)">{{ when(r.created_at) }}</td>
                 <td class="mono">{{ r.workspace_name }}</td>
                 <td class="dim">{{ KIND[r.kind] || r.kind }}</td>
+                <td class="dim tiny">{{ TRIGGER[r.trigger] || r.trigger || '—' }}</td>
                 <td><StatusPill :state="r.state" /></td>
                 <td class="mono tiny">
                   <span style="color:var(--ok)">+{{ r.add_count }}</span>
@@ -586,7 +495,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                 <td class="mono tiny dim">{{ dur(r) }}</td>
               </tr>
               <tr v-if="!shownRuns.length && !loading">
-                <td colspan="8"><div class="empty">还没有运行记录。到「工作区」点一次「计划」。</div></td>
+                <td colspan="9"><div class="empty">还没有记录。定时漂移检测或平台修复完成后，事件会出现在这里。</div></td>
               </tr>
             </tbody>
           </table>
@@ -632,6 +541,10 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               <span class="mono tiny">{{ c.name || c.id }}</span>
               <span class="pill" :class="statusOf(c).cls">{{ statusOf(c).label }}</span>
               <span class="tiny dim">{{ c.workspace || '—' }}</span>
+              <button
+                v-if="(c.status === 'drifted' || c.status === 'missing') && c.workspace_id && c.address"
+                class="btn ghost sm" :disabled="repairing === c.id" @click="repairNode(c)"
+              >{{ repairing === c.id ? '提交中…' : '修复' }}</button>
             </div>
           </div>
 
@@ -668,6 +581,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               <th style="width:150px">云侧账号</th>
               <th style="width:110px">区域</th>
               <th style="width:110px">凭据</th>
+              <th style="width:130px">最近同步</th>
               <th style="width:150px">同步范围</th>
               <th style="width:150px">清单</th>
               <th style="width:80px">工作区</th>
@@ -684,6 +598,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                   {{ a.cred_mode === 'oidc' ? 'OIDC 联邦' : '静态密钥' }}
                 </span>
               </td>
+              <td class="mono tiny dim">{{ a.inventory_synced_at ? when(a.inventory_synced_at) : '从未同步' }}</td>
               <td>
                 <span class="tiny dim" style="cursor:pointer" @click="openTypes(a)">
                   {{ (a.inventory_types && a.inventory_types.length) ? a.inventory_types.join('、') : '默认（网络 + 计算）' }}
@@ -724,74 +639,6 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
         <div style="display:flex;gap:8px;justify-content:flex-end">
           <button class="btn ghost sm" @click="typesOpen = false">取消</button>
           <button class="btn sm" @click="saveTypes">保存</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 新建工作区 -->
-    <div v-if="wsOpen" class="modal-bg" @click.self="wsOpen = false">
-      <div class="modal" style="width:560px">
-        <h3>新建工作区</h3>
-        <div class="mb" style="max-height:66vh;overflow:auto">
-          <div style="display:flex;gap:10px">
-            <div class="fld" style="flex:1">
-              <label>名称<span style="color:var(--danger)"> *</span></label>
-              <input v-model="wsForm.name" placeholder="aliyun-prod-network" />
-              <div class="tiny" style="margin-top:3px">决定 state 路径，创建后不可改</div>
-            </div>
-            <div class="fld" style="flex:1">
-              <label>云账号<span style="color:var(--danger)"> *</span></label>
-              <select v-model="wsForm.account_id">
-                <option value="">选择账号</option>
-                <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }}（{{ a.provider }}）</option>
-              </select>
-            </div>
-          </div>
-          <div class="fld">
-            <label>仓库地址<span style="color:var(--danger)"> *</span></label>
-            <input v-model="wsForm.repo_url" placeholder="https://gitlab.example.com/infra/tf.git" />
-          </div>
-          <div style="display:flex;gap:10px">
-            <div class="fld" style="flex:1">
-              <label>目录</label>
-              <input v-model="wsForm.path" placeholder="infra/aliyun/network" />
-            </div>
-            <div class="fld" style="width:110px">
-              <label>分支</label>
-              <input v-model="wsForm.default_ref" placeholder="main" />
-            </div>
-          </div>
-          <div style="display:flex;gap:10px">
-            <div class="fld" style="flex:1">
-              <label>环境</label>
-              <select v-model="wsForm.env">
-                <option value="prod">prod</option>
-                <option value="staging">staging</option>
-                <option value="dev">dev</option>
-              </select>
-            </div>
-            <div class="fld" style="width:120px">
-              <label>Terraform</label>
-              <select v-model="wsForm.tf_version">
-                <option>1.9</option><option>1.10</option><option>1.11</option><option>1.12</option>
-              </select>
-            </div>
-            <div class="fld" style="flex:1">
-              <label>归属团队<span style="color:var(--danger)"> *</span></label>
-              <select v-model="wsForm.owner_team">
-                <option value="">选择团队</option>
-                <option v-for="t in teams" :key="t" :value="t">{{ t }}</option>
-              </select>
-            </div>
-          </div>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px">
-            <input v-model="wsForm.allow_destroy" type="checkbox" style="width:auto" />
-            允许 destroy（默认关闭；能改资源不等于能删掉整个 VPC）
-          </label>
-        </div>
-        <div class="mf">
-          <button class="btn ghost" @click="wsOpen = false">取消</button>
-          <button class="btn" :disabled="busy" @click="submitWs">创建</button>
         </div>
       </div>
     </div>
