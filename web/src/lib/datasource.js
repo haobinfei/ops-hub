@@ -47,4 +47,13 @@ export const ds = {
   iacCancelRun: (id) => api.iacCancelRun(id),
   iacResources: (wsID) => api.iacResources(wsID).then((r) => r.resources || []),
   iacDrift: (wsID) => api.iacDrift(wsID).then((r) => r.items || []),
+  // 清单与拓扑：ds 是视图唯一的数据入口，新增接口必须在这里也补一行 ——
+  // 只在 api.js 里加，视图调 ds.xxx 会得到 "is not a function"，
+  // 而且报错在运行时，构建完全不会提醒。
+  iacInventory: (accountId) => api.iacInventory(accountId).then((r) => r.items || []),
+  iacInventoryCatalog: () => api.iacInventoryCatalog(),
+  iacInventorySync: (payload) => api.iacInventorySync(payload),
+  iacPatchAccount: (id, payload) => api.iacPatchAccount(id, payload),
+  iacRepair: (payload) => api.iacRepair(payload),
+  iacTopology: (accountId) => api.iacTopology(accountId),
 };
