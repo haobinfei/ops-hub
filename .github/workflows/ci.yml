@@ -256,6 +256,20 @@ jobs:
           set -eu
           f=deploy/helm/ops-hub/values.yaml
           tag="${{ steps.tag.outputs.tag }}"
+
+          # 并发 run 会乱序完成：先跑的（较旧提交）后结束，就会把 tag 回写成旧版本，
+          # ArgoCD 随之把线上镜像「回滚」。表现是页面时好时坏，极难排查。
+          # 判据：现有 tag 指向的提交若是本次提交的后代，说明已经有人写过更新的版本，
+          # 这次不要再覆盖。
+          cur=$(grep -oE 'sha-[0-9a-f]{7,40}' "$f" | head -1 | sed 's/^sha-//' || true)
+          if [ -n "${cur:-}" ]; then
+            git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" || true
+            if git cat-file -e "${cur}^{commit}" 2>/dev/null \
+               && git merge-base --is-ancestor "$GITHUB_SHA" "$cur" 2>/dev/null; then
+              echo "values.yaml 已指向更新的 ${cur}，跳过本次回写（避免镜像回滚）"
+              exit 0
+            fi
+          fi
           sed -i "s|ops-hub-alertd:.*|ops-hub-alertd:${tag}|" "$f"
           sed -i "s|ops-hub-auth:.*|ops-hub-auth:${tag}|" "$f"
           sed -i "s|ops-hub-core:.*|ops-hub-core:${tag}|" "$f"
