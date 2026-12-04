@@ -162,6 +162,9 @@ func Collect(ctx context.Context, c *Client, region string, types []Type) Result
 	res := Result{At: time.Now()}
 	for _, t := range types {
 		items, err := collectOne(ctx, c, region, t)
+		if err == nil && t.Key == "security_group" {
+			enrichSGRules(ctx, c, region, items)
+		}
 		if err != nil {
 			te := TypeError{Type: t.Key, Message: err.Error()}
 			if ae, ok := err.(*apiError); ok {
@@ -311,4 +314,51 @@ func firstIP(v any) string {
 		return str(list[0])
 	}
 	return ""
+}
+
+// enrichSGRules 给每个安全组补上入站/出站规则。
+//
+// 规则不在 DescribeSecurityGroups 里，必须逐个调 DescribeSecurityGroupAttribute。
+// 这是一类 N+1 调用：安全组越多越慢，所以设了上限；超出的安全组只是没有规则明细，
+// 不影响它作为一个节点出现在拓扑上。
+func enrichSGRules(ctx context.Context, c *Client, region string, items []Item) {
+	const maxSG = 50
+	for i := range items {
+		if i >= maxSG {
+			break
+		}
+		rules, err := sgRules(ctx, c, region, items[i].ID)
+		if err != nil {
+			continue // 单个安全组取不到规则不该让整类采集失败
+		}
+		if items[i].Attrs == nil {
+			items[i].Attrs = map[string]any{}
+		}
+		items[i].Attrs["rules"] = rules
+	}
+}
+
+func sgRules(ctx context.Context, c *Client, region, sgID string) ([]map[string]any, error) {
+	raw, err := c.Get(ctx, "https://ecs.aliyuncs.com", "2014-05-26", "DescribeSecurityGroupAttribute",
+		region, map[string]string{"SecurityGroupId": sgID})
+	if err != nil {
+		return nil, err
+	}
+	list, _ := dig(raw, "Permissions", "Permission").([]any)
+	out := make([]map[string]any, 0, len(list))
+	for _, x := range list {
+		m, _ := x.(map[string]any)
+		out = append(out, map[string]any{
+			"direction":   str(m["Direction"]),
+			"policy":      str(m["Policy"]),
+			"ip_protocol": str(m["IpProtocol"]),
+			"port_range":  str(m["PortRange"]),
+			"source":      str(m["SourceCidrIp"]),
+			"dest":        str(m["DestCidrIp"]),
+			"priority":    m["Priority"],
+			"nic_type":    str(m["NicType"]),
+			"description": str(m["Description"]),
+		})
+	}
+	return out, nil
 }

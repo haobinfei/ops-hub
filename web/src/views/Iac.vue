@@ -750,12 +750,47 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               </tr>
               <tr v-if="selected.workspace"><td class="dim">所属目录</td><td class="mono tiny">{{ selected.workspace }}</td></tr>
               <tr v-if="selected.address"><td class="dim">IaC 地址</td><td class="mono tiny">{{ selected.address }}</td></tr>
-              <tr v-for="(v, k) in (selected.attrs || {})" :key="k">
+              <tr v-for="(v, k) in (selected.attrs || {})" v-show="k !== 'rules'" :key="k">
                 <td class="dim">{{ ATTR_LABEL[k] || k }}</td>
                 <td class="mono tiny">{{ fmtAttr(v) }}</td>
               </tr>
             </tbody>
           </table>
+
+          <div v-if="selected.attrs && selected.attrs.rules && selected.attrs.rules.length" style="margin-top:14px">
+            <div class="tiny dim" style="margin-bottom:4px">
+              安全组规则（{{ selected.attrs.rules.length }} 条，来自云侧实时读取）
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:56px">方向</th>
+                  <th style="width:60px">协议</th>
+                  <th style="width:92px">端口</th>
+                  <th>来源 / 目标</th>
+                  <th style="width:66px">策略</th>
+                  <th style="width:56px">优先级</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(r, i) in selected.attrs.rules" :key="i">
+                  <td class="tiny">{{ r.direction === 'ingress' ? '入站' : '出站' }}</td>
+                  <td class="mono tiny">{{ r.ip_protocol }}</td>
+                  <td class="mono tiny">{{ r.port_range }}</td>
+                  <td class="mono tiny">{{ r.direction === 'ingress' ? (r.source || '—') : (r.dest || '—') }}</td>
+                  <td>
+                    <span class="pill" :class="r.policy === 'accept' ? 'ok' : 'bad'">
+                      {{ r.policy === 'accept' ? '允许' : '拒绝' }}
+                    </span>
+                  </td>
+                  <td class="mono tiny">{{ r.priority }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else-if="selected.type === 'security_group'" class="tiny dim" style="margin-top:10px">
+            还没有规则明细：点「云账号 → 立即同步」重新采集一次清单即可拉到。
+          </p>
 
           <p v-if="selected.status === 'missing'" class="tiny" style="color:var(--danger);margin-top:10px">
             云端已经没有这个资源。state 里还留着它，修复会用上次成功部署的代码把它重建回来。
