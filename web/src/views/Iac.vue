@@ -736,9 +736,9 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
 
           <table style="margin-top:12px">
             <tbody>
-              <tr v-if="selected.vpc_id"><td class="dim" style="width:110px">VPC</td><td class="mono tiny">{{ selected.vpc_id }}</td></tr>
-              <tr v-if="selected.vswitch_id"><td class="dim">交换机</td><td class="mono tiny">{{ selected.vswitch_id }}</td></tr>
-              <tr>
+              <tr v-if="selected.vpc_id && selected.type !== 'vpc'"><td class="dim" style="width:110px">VPC</td><td class="mono tiny">{{ selected.vpc_id }}</td></tr>
+              <tr v-if="selected.vswitch_id && selected.type !== 'vswitch'"><td class="dim">交换机</td><td class="mono tiny">{{ selected.vswitch_id }}</td></tr>
+              <tr v-if="selected.type !== 'security_group'">
                 <td class="dim">安全组</td>
                 <td class="mono tiny">
                   {{ selected.security_group_ids && selected.security_group_ids.length ? selected.security_group_ids.join('、') : '—' }}
