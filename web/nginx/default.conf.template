@@ -35,7 +35,12 @@ server {
     }
 
     # 带指纹的资源可以长缓存
+    #
+    # try_files $uri =404 不能省：少了它，一个不存在的 chunk 会落到下面
+    # try_files ... /index.html 的兜底，返回 200 + HTML。浏览器把 HTML 当 JS 执行，
+    # 报的是语法错误而不是「文件不存在」，前端也就永远等不到 preloadError。
     location /assets/ {
+        try_files $uri =404;
         expires 1y;
         add_header Cache-Control "public, immutable";
     }
