@@ -995,3 +995,33 @@ func attrStr(m map[string]any, key string) string {
 	s, _ := m[key].(string)
 	return s
 }
+
+// DriftCandidatesByAccount 挑出某账号下该检测的工作区。
+// 手动检测时 minAge 传 0：人要立刻看到结果，不该被「距上次检测」窗口挡住。
+func (s *Store) DriftCandidatesByAccount(ctx context.Context, accountID string, minAge time.Duration, limit int) ([]DriftCandidate, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT w.id::text, w.name
+		FROM core_iac_workspaces w
+		WHERE w.account_id = $1::uuid AND w.enabled AND w.last_applied_sha <> ''
+		  AND (w.drift_checked_at IS NULL
+		       OR w.drift_checked_at < now() - make_interval(secs => $2::double precision))
+		  AND NOT EXISTS (
+		      SELECT 1 FROM core_iac_runs r
+		      WHERE r.workspace_id = w.id AND r.kind = 'drift'
+		        AND r.state IN ('queued','running'))
+		ORDER BY w.drift_checked_at NULLS FIRST
+		LIMIT $3`, accountID, minAge.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DriftCandidate
+	for rows.Next() {
+		var c DriftCandidate
+		if err := rows.Scan(&c.ID, &c.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

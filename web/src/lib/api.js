@@ -122,6 +122,8 @@ export const api = {
   iacInventory: (accountId = '') =>
     request('/api/v1/iac/inventory' + (accountId ? `?account_id=${encodeURIComponent(accountId)}` : '')),
   iacInventoryCatalog: () => request('/api/v1/iac/inventory/catalog'),
+  iacDriftCheck: (payload) =>
+    request('/api/v1/iac/drift/check', { method: 'POST', body: JSON.stringify(payload) }),
   iacTopology: (accountId) =>
     request('/api/v1/iac/topology?account_id=' + encodeURIComponent(accountId)),
   iacInventorySync: (payload) =>

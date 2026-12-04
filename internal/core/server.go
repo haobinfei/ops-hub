@@ -211,6 +211,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/iac/drift", s.handleIACDrift)
 	// 定时任务入口：不经过登录态，靠共享令牌
 	s.mux.HandleFunc("POST /api/v1/iac/drift/scan", s.handleIACDriftScan)
+	s.mux.HandleFunc("POST /api/v1/iac/drift/check", s.handleIACDriftCheck)
 	s.mux.HandleFunc("POST /api/v1/iac/repairs", s.handleIACRepairs)
 	s.mux.HandleFunc("GET /api/v1/iac/inventory", s.handleIACInventory)
 	s.mux.HandleFunc("POST /api/v1/iac/inventory/sync", s.handleIACInventory)

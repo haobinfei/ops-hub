@@ -106,7 +106,7 @@ opsHub:
     # 定时漂移检测：只检测 + 生成计划，apply 永远要人点。
     driftScan:
       enabled: true
-      schedule: "17 */6 * * *"
+      schedule: "7,37 * * * *"
     # Terraform provider 网络镜像。国内集群不配这个，init 会长时间卡在
     # registry.terraform.io（表现为 run 一直运行中、日志停在 init）。
     # 海外集群可以留空。

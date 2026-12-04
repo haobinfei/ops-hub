@@ -575,18 +575,21 @@ func (s *Server) handleIACDriftScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Limit       int `json:"limit"`
-		MinAgeHours int `json:"min_age_hours"`
+		Limit         int `json:"limit"`
+		MinAgeMinutes int `json:"min_age_minutes"`
 	}
 	_ = readJSON(r, &req) // 允许空 body
 	if req.Limit <= 0 || req.Limit > 50 {
 		req.Limit = 10
 	}
-	if req.MinAgeHours <= 0 {
-		req.MinAgeHours = 6
+	// 默认 30 分钟：手动释放一台机器后，最迟半小时就该被发现。
+	// 6 小时是早期为了省 API 调用定的，代价是「改了云上却几小时没反应」，
+	// 对这种系统来说比多几次 Describe 更糟。
+	if req.MinAgeMinutes <= 0 {
+		req.MinAgeMinutes = 30
 	}
 
-	cands, err := s.iac.DriftCandidates(r.Context(), time.Duration(req.MinAgeHours)*time.Hour, req.Limit)
+	cands, err := s.iac.DriftCandidates(r.Context(), time.Duration(req.MinAgeMinutes)*time.Minute, req.Limit)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "查询候选工作区失败")
 		return

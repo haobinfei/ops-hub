@@ -56,4 +56,5 @@ export const ds = {
   iacPatchAccount: (id, payload) => api.iacPatchAccount(id, payload),
   iacRepair: (payload) => api.iacRepair(payload),
   iacTopology: (accountId) => api.iacTopology(accountId),
+  iacDriftCheck: (payload) => api.iacDriftCheck(payload),
 };

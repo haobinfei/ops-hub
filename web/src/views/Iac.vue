@@ -320,6 +320,14 @@ const ATTR_LABEL = {
   engine: '引擎', engine_version: '引擎版本',
 };
 function selectNode(n) { selected.value = n; }
+// 手动检测：不受「距上次检测」窗口限制，点完 1~2 分钟就能看到结果
+async function checkNow() {
+  if (!topoAcct.value) return;
+  try {
+    const r = await ds.iacDriftCheck({ account_id: topoAcct.value });
+    toast(r.enqueued ? `已提交 ${r.enqueued} 个目录的检测，约 1 分钟后刷新查看` : '没有可检测的目录（需已成功部署过）');
+  } catch (e) { toast(e.message || '提交失败', 'bad'); }
+}
 async function repairSelected() {
   const n = selected.value;
   if (!n) return;
@@ -626,6 +634,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
           <span class="pill warn">漂移 {{ topo.summary.drifted || 0 }}</span>
           <span class="pill bad">已丢失 {{ topo.summary.missing || 0 }}</span>
           <span class="pill idle">未纳管 {{ topo.summary.unmanaged || 0 }}</span>
+          <button class="btn sm" @click="checkNow">立即检测</button>
           <button class="btn ghost sm" @click="loadTopo">刷新</button>
           <span class="tiny dim">虚线 = 安全组归属；点卡片看详情，修复在详情里</span>
         </div>

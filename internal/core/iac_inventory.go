@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/cloudauth"
 	"github.com/haobinfei/ops-hub/internal/iac/inventory"
 )
@@ -208,5 +209,48 @@ func (s *Server) handleIACTopology(w http.ResponseWriter, r *http.Request) {
 			sum[n.Status]++
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "edges": edges, "summary": sum})
+	})(w, r)
+}
+
+// handleIACDriftCheck 立刻对这个账号下所有工作区做一轮检测。
+//
+// 与定时扫描的区别只有两点：不受「距上次检测」窗口限制，且来源记为 manual。
+// 为什么需要它：手动在控制台删了资源，等定时窗口（30 分钟起步）太慢，
+// 而「看不见变化」会让人怀疑系统没在工作。
+func (s *Server) handleIACDriftCheck(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "不支持的方法")
+			return
+		}
+		if !id.Can(authz.IACPlan) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IACPlan)
+			return
+		}
+		var req struct {
+			AccountID string `json:"account_id"`
+		}
+		if err := readJSON(r, &req); err != nil || req.AccountID == "" {
+			writeErr(w, http.StatusBadRequest, "需要 account_id")
+			return
+		}
+		cands, err := s.iac.DriftCandidatesByAccount(r.Context(), req.AccountID, 0, 20)
+		if err != nil {
+			log.Printf("查询候选项失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		names := make([]string, 0, len(cands))
+		for _, c := range cands {
+			run := &iac.Run{
+				WorkspaceID: c.ID, Kind: iac.KindDrift, Trigger: "manual",
+				RequestedBy: id.DisplayName(), RequestedID: id.ID, Reason: "手动检测",
+			}
+			if err := s.iac.CreateRun(r.Context(), run); err != nil {
+				continue
+			}
+			names = append(names, c.Name)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"enqueued": len(names), "workspaces": names})
 	})(w, r)
 }
