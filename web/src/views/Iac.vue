@@ -16,6 +16,8 @@ const route = useRoute();
 const router = useRouter();
 const domain = byKey('iac');
 const pages = domain.pages;
+// 页面底部会显示它：排查"我看到的到底是哪一版"时，这比截图可靠。
+const BUILD_ID = typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev';
 const page = computed(() => pages.find((p) => p.k === (route.params.page || 'workspaces')) || pages[0]);
 const runId = computed(() => route.params.id);
 
@@ -274,6 +276,9 @@ async function syncInventory(a) {
 const topo = ref({ nodes: [], edges: [], summary: {} });
 const topoAcct = ref('');
 async function loadTopo() {
+  // 发版期间打开的页面会拿着旧主包，却加载到新 chunk：会报 xxx is not a function。
+  // 这里做一次硬兜底——重新加载能拿到与新 chunk 配套的主包。
+  if (typeof ds.iacTopology !== 'function') { window.location.reload(); return; }
   if (!topoAcct.value) { topo.value = { nodes: [], edges: [], summary: {} }; return; }
   try { topo.value = await ds.iacTopology(topoAcct.value); }
   catch (e) { failed.value = e.message || '加载拓扑失败'; topo.value = { nodes: [], edges: [], summary: {} }; }
@@ -333,7 +338,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
 
 <template>
   <div class="page">
-    <PageHead title="基础设施" sub="资源现状与变更记录：代码在 Git，执行与审批也在 Git，平台负责观测与修复">
+    <PageHead title="基础设施" :sub="'资源现状与变更记录 · 构建 ' + BUILD_ID">
       <button class="btn ghost" @click="refresh">刷新</button>
       <button v-if="page.k === 'accounts'" class="btn" :class="{ 'is-off': !can('iac:admin') }" @click="can('iac:admin') ? (acOpen = true) : toast('缺少能力 iac:admin')">登记云账号</button>
     </PageHead>
