@@ -329,7 +329,14 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 			r.failWithLog(parent, run, sink, err.Error())
 			return err
 		}
-		return r.finishPlan(ctx, tf, sink, run, ws, sha, planFile, logKey)
+		if err := r.finishPlan(ctx, tf, sink, run, ws, sha, planFile, logKey); err != nil {
+			return err
+		}
+		// plan 会把刷新后的 state 落盘，顺手重建一次资源快照。
+		// 原本只在 apply 后写：一旦那次写失败（例如主键冲突），快照就永远空着，
+		// 拓扑会把已纳管资源全标成「未纳管」——比没有拓扑更糟。
+		r.snapshotResources(ctx, tf, sink, run, ws, acct)
+		return nil
 	}
 
 	sum, _ := r.planFacts(ctx, tf, sink, planFile)
