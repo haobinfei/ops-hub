@@ -294,6 +294,25 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 		if err := r.applyExisting(ctx, tf, sink, run, planRun, ws.Name, planFile); err != nil {
 			return err
 		}
+	case iac.KindRepair:
+		if len(run.Targets) == 0 {
+			msg := "修复没有指定资源地址，拒绝执行（全量 apply 属于部署，不属于修复）"
+			r.failWithLog(parent, run, sink, msg)
+			return fmt.Errorf("%s", msg)
+		}
+		fmt.Fprintf(sink, "\n== 修复漂移（%d 个资源，基于 %s）\n", len(run.Targets), sha[:7])
+		for _, t := range run.Targets {
+			fmt.Fprintf(sink, "  - %s\n", t)
+		}
+		if err := r.runPlan(ctx, tf, sink, planFile, false, varFiles, run.Targets); err != nil {
+			r.failWithLog(parent, run, sink, err.Error())
+			return err
+		}
+		_ = r.cfg.Store.StartPhase(parent, run.ID, iac.StateApplying)
+		if err := r.applyPlanFile(ctx, tf, sink, planFile); err != nil {
+			r.failWithLog(parent, run, sink, err.Error())
+			return err
+		}
 	case iac.KindDestroy:
 		if err := r.runPlan(ctx, tf, sink, planFile, true, varFiles, nil); err != nil {
 			r.failWithLog(parent, run, sink, err.Error())
