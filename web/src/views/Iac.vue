@@ -649,7 +649,9 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
             <g v-for="g in topoSvg.groups" :key="g.key">
               <rect :x="g.x" :y="g.y" :width="g.w" :height="g.h" rx="10" fill="#fcfdff"
                     :stroke="g.vpc ? '#dbe4f0' : '#e2e8f0'" :stroke-dasharray="g.vpc ? '' : '5 4'" />
-              <text :x="g.x + 14" :y="g.y + 17" font-size="12.5" font-weight="600" fill="#0f172a">
+              <text :x="g.x + 14" :y="g.y + 17" font-size="12.5" font-weight="600" fill="#0f172a"
+                    :style="{ cursor: g.vpc ? 'pointer' : 'default' }"
+                    @click="g.vpc ? selectNode(g.vpc) : null">
                 {{ g.title }}
               </text>
               <text :x="g.x + g.w - 14" :y="g.y + 17" text-anchor="end" font-size="11"
@@ -658,7 +660,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               </text>
 
               <!-- 安全组：VPC 顶部一行 -->
-              <g v-for="sg in g.sgs" :key="sg.id">
+              <g v-for="sg in g.sgs" :key="sg.id" style="cursor:pointer" @click="selectNode(sg)">
                 <rect :x="g.sgBoxes[sg.id].x" :y="g.sgBoxes[sg.id].y"
                       :width="g.sgBoxes[sg.id].w" :height="G.sgH" rx="6" fill="#fff"
                       :stroke="colorOf(sg)" />
@@ -669,7 +671,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               </g>
 
               <!-- 交换机框 -->
-              <g v-for="sw in g.switches" :key="sw.sw.id">
+              <g v-for="sw in g.switches" :key="sw.sw.id" style="cursor:pointer" @click="selectNode(sw.sw)">
                 <rect :x="sw.box.x" :y="sw.box.y" :width="sw.box.w" :height="sw.box.h" rx="8"
                       fill="#fff" :stroke="colorOf(sw.sw)" stroke-opacity="0.45" />
                 <text :x="sw.box.x + 10" :y="sw.box.y + 14" font-size="11" fill="#475569">
