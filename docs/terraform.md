@@ -559,6 +559,14 @@ Terraform 只看 state，「云端有、state 里没有」的账外资源它永�
 采集用与 runner 相同的 OIDC 客户端，但 `RoleSessionName` 不同（`opshub-inventory`），
 云审计里能区分「平台采集」和「runner 执行」。
 
+**已知限制：当前采集不是只读的。** 采集和修复共用同一个角色与同一个 OIDC 客户端，
+所以「平台采集只读」这件事**不成立**——cored 手里那把密钥同样能换到可写角色。
+`RoleSessionName` 只是审计标签，不是权限边界，阿里云也不支持按会话名做策略条件。
+
+要真正隔离，需要同时拆两样：新建 OIDC 客户端 `opshub-inventory`（`sub` 不同）+
+只读角色只信任这个 `sub`；cored 只拿这个客户端的密钥。这一步没做之前，
+任何"清单是只读的"说法都是错的。
+
 ### 12.3 plan 看不到的那一半
 
 Terraform 只能回答两类问题：
