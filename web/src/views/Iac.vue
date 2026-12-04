@@ -320,6 +320,20 @@ const ATTR_LABEL = {
   engine: '引擎', engine_version: '引擎版本',
 };
 function selectNode(n) { selected.value = n; }
+// 安全组「关联了几台机器」：从节点关系里数，不额外查云
+const sgMembers = computed(() => {
+  const n = selected.value;
+  if (!n || n.type !== 'security_group') return 0;
+  return (topo.value.nodes || []).filter((x) => (x.security_group_ids || []).includes(n.id)).length;
+});
+const fmtAttr = (v) => {
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v === 'object') {
+    // tags 这类字典按 k=v 展示，比 JSON 好读
+    return Object.entries(v).map(([k, x]) => `${k}=${x}`).join('  ');
+  }
+  return String(v);
+};
 // 手动检测：不受「距上次检测」窗口限制，点完 1~2 分钟就能看到结果
 async function checkNow() {
   if (!topoAcct.value) return;
@@ -730,11 +744,14 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                   {{ selected.security_group_ids && selected.security_group_ids.length ? selected.security_group_ids.join('、') : '—' }}
                 </td>
               </tr>
+              <tr v-if="selected.type === 'security_group'">
+                <td class="dim">关联实例</td><td class="mono tiny">{{ sgMembers }} 台</td>
+              </tr>
               <tr v-if="selected.workspace"><td class="dim">所属目录</td><td class="mono tiny">{{ selected.workspace }}</td></tr>
               <tr v-if="selected.address"><td class="dim">IaC 地址</td><td class="mono tiny">{{ selected.address }}</td></tr>
               <tr v-for="(v, k) in (selected.attrs || {})" :key="k">
                 <td class="dim">{{ ATTR_LABEL[k] || k }}</td>
-                <td class="mono tiny">{{ typeof v === 'object' ? JSON.stringify(v) : v }}</td>
+                <td class="mono tiny">{{ fmtAttr(v) }}</td>
               </tr>
             </tbody>
           </table>
