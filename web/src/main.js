@@ -1,3 +1,8 @@
+// 发版期间打开着的页面，主包是旧的，但路由 chunk 会按需从新构建里拉取，
+// 于是新旧混用：chunk 调用主包里不存在的函数，报 “xxx is not a function”。
+// 这类错误没法在业务代码里兜住，只能整体重载一次拿到一致的版本。
+window.addEventListener('vite:preloadError', () => window.location.reload());
+
 import { createApp } from 'vue';
 import App from './App.vue';
 import router from './router';

@@ -29,8 +29,9 @@ server {
     # （没有 Cache-Control 时浏览器会这么干），发版后用户会一直看到旧界面，
     # 而且刷新也不一定好——排查时第一反应往往是"部署没生效"，浪费很久。
     location = /index.html {
-        add_header Cache-Control "no-cache, must-revalidate";
-        expires -1;
+        # 只设一次：expires -1 也会写 Cache-Control，两个叠加会出现
+        # "no-cache,no-cache, must-revalidate" 这种重复头
+        add_header Cache-Control "no-cache, must-revalidate" always;
     }
 
     # 带指纹的资源可以长缓存
