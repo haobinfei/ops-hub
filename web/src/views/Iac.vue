@@ -562,10 +562,19 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
         </div>
 
         <div v-if="topoOrphans.length" style="margin-top:10px">
-          <div class="tiny dim" style="margin-bottom:4px">没有 VPC 归属</div>
-          <div v-for="c in topoOrphans" :key="c.id" class="tiny" style="margin-left:8px">
-            · {{ typeLabel(c.type) }} <span class="mono">{{ c.name || c.id }}</span>
+          <div class="tiny dim" style="margin-bottom:4px">
+            没有 VPC 归属（资源被删除时也会落到这里，因为关系随资源一起消失了）
+          </div>
+          <div v-for="c in topoOrphans" :key="c.id" class="tiny"
+               style="margin-left:8px;display:flex;gap:8px;align-items:center">
+            <span class="dim">·</span>
+            <span>{{ typeLabel(c.type) }}</span>
+            <span class="mono">{{ c.name || c.id }}</span>
             <span class="pill" :class="statusOf(c).cls">{{ statusOf(c).label }}</span>
+            <button
+              v-if="(c.status === 'drifted' || c.status === 'missing') && c.workspace_id && c.address"
+              class="btn ghost sm" :disabled="repairing === c.id" @click="repairNode(c)"
+            >{{ repairing === c.id ? '提交中…' : '修复' }}</button>
           </div>
         </div>
       </div>
