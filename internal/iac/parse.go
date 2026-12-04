@@ -140,7 +140,9 @@ type tfRes struct {
 // 会的话它就必须是可公开的。
 var attrWhitelist = []string{
 	"id", "arn", "name", "region", "availability_zone", "instance_type", "size",
-	"private_ip", "public_ip", "engine", "engine_version", "tags",
+	"private_ip",
+	// 拓扑用的关系字段：不补的话，缺了云清单时就连不出 vSwitch → ECS
+	"vpc_id", "vswitch_id", "public_ip", "engine", "engine_version", "tags",
 }
 
 // ParseResources 从 state JSON 抽出受管资源。

@@ -215,6 +215,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/iac/inventory", s.handleIACInventory)
 	s.mux.HandleFunc("POST /api/v1/iac/inventory/sync", s.handleIACInventory)
 	s.mux.HandleFunc("GET /api/v1/iac/inventory/catalog", s.handleIACInventoryCatalog)
+	s.mux.HandleFunc("GET /api/v1/iac/topology", s.handleIACTopology)
 	s.mux.HandleFunc("PATCH /api/v1/iac/accounts/{id}", s.handleIACPatchAccount)
 }
 

@@ -181,3 +181,32 @@ func (s *Server) handleIACPatchAccount(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})(w, r)
 }
+
+// handleIACTopology 返回某账号的节点与关系，带四象限状态。
+//
+// 拓扑不是画给好看的：它要能回答「哪些资源根本没纳管」「哪些已经和代码不一致」。
+// 因此这里必须同时读三份数据 —— state 快照、云端清单、未处置漂移。
+func (s *Server) handleIACTopology(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.IACRead) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IACRead)
+			return
+		}
+		accID := r.URL.Query().Get("account_id")
+		if accID == "" {
+			writeErr(w, http.StatusBadRequest, "需要 account_id")
+			return
+		}
+		nodes, edges, err := s.iac.Topology(r.Context(), accID)
+		if err != nil {
+			log.Printf("查询拓扑失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		sum := map[string]int{}
+		for _, n := range nodes {
+			sum[n.Status]++
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "edges": edges, "summary": sum})
+	})(w, r)
+}

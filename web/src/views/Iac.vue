@@ -90,6 +90,10 @@ async function refresh() {
     } else if (page.value.k === 'accounts') {
       await loadAccounts();
       await loadCatalog();
+    } else if (page.value.k === 'resources') {
+      await loadAccounts();
+      if (!topoAcct.value && accounts.value.length) topoAcct.value = accounts.value[0].id;
+      await loadTopo();
     } else {
       await loadWorkspaces();
     }
@@ -264,6 +268,42 @@ async function syncInventory(a) {
   } catch (e) { toast(e.message || '同步失败', 'bad'); }
   finally { syncing.value = ''; }
 }
+
+// 资源与拓扑：四象限（正常/漂移/丢失/未纳管）
+const topo = ref({ nodes: [], edges: [], summary: {} });
+const topoAcct = ref('');
+async function loadTopo() {
+  if (!topoAcct.value) { topo.value = { nodes: [], edges: [], summary: {} }; return; }
+  try { topo.value = await ds.iacTopology(topoAcct.value); }
+  catch (e) { failed.value = e.message || '加载拓扑失败'; topo.value = { nodes: [], edges: [], summary: {} }; }
+}
+const STATUS_META = {
+  ok: { cls: 'ok', label: '正常' },
+  drifted: { cls: 'warn', label: '漂移' },
+  missing: { cls: 'bad', label: '已丢失' },
+  unmanaged: { cls: 'idle', label: '未纳管' },
+};
+const statusOf = (n) => STATUS_META[n.status] || { cls: 'idle', label: n.status };
+const typeLabel = (t) => ({ vpc: 'VPC', vswitch: '交换机', ecs: 'ECS', security_group: '安全组' }[t] || t);
+
+// VPC → vSwitch → 其上的资源。没有 vSwitch 的挂在 VPC 的「直属」里，
+// 未纳管且没有归属的单独一列，避免混进正常层级里看不见。
+const topoTree = computed(() => {
+  const ns = topo.value.nodes || [];
+  const vpcs = ns.filter((n) => n.type === 'vpc');
+  const inVpc = (n, id) => n.vpc_id === id;
+  return vpcs.map((v) => ({
+    vpc: v,
+    vswitches: ns.filter((n) => n.type === 'vswitch' && inVpc(n, v.id)).map((sw) => ({
+      sw,
+      children: ns.filter((n) => n.vswitch_id === sw.id),
+    })),
+    loose: ns.filter((n) => n.type !== 'vswitch' && n.type !== 'vpc' && inVpc(n, v.id) && !n.vswitch_id),
+  }));
+});
+const topoOrphans = computed(() =>
+  (topo.value.nodes || []).filter((n) => n.type !== 'vpc' && !n.vpc_id)
+);
 
 const driftItems = ref([]);
 const repairing = ref('');
@@ -554,8 +594,71 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
       </template>
     </template>
 
+    <!-- 资源与拓扑 -->
+    <template v-else-if="page.k === 'resources'">
+      <div class="card">
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+          <select v-model="topoAcct" @change="loadTopo" style="width:180px">
+            <option value="">选择云账号</option>
+            <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }}</option>
+          </select>
+          <span class="pill ok">正常 {{ topo.summary.ok || 0 }}</span>
+          <span class="pill warn">漂移 {{ topo.summary.drifted || 0 }}</span>
+          <span class="pill bad">已丢失 {{ topo.summary.missing || 0 }}</span>
+          <span class="pill idle">未纳管 {{ topo.summary.unmanaged || 0 }}</span>
+          <button class="btn ghost sm" @click="loadTopo">刷新</button>
+        </div>
+
+        <div v-if="!topo.nodes.length" class="empty">
+          还没有数据。先去「云账号」点一次「立即同步」采集清单。
+        </div>
+
+        <div v-for="g in topoTree" :key="g.vpc.id" style="margin-bottom:16px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="mono">{{ g.vpc.name || g.vpc.id }}</span>
+            <span class="pill" :class="statusOf(g.vpc).cls">{{ statusOf(g.vpc).label }}</span>
+            <span class="tiny dim mono">{{ g.vpc.id }}</span>
+          </div>
+
+          <div v-for="sw in g.vswitches" :key="sw.sw.id" style="margin-left:16px;margin-top:6px">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="dim">↳</span>
+              <span class="mono tiny">{{ sw.sw.name || sw.sw.id }}</span>
+              <span class="pill" :class="statusOf(sw.sw).cls">{{ statusOf(sw.sw).label }}</span>
+            </div>
+            <div v-for="c in sw.children" :key="c.id" style="margin-left:22px;margin-top:3px;display:flex;gap:8px;align-items:center">
+              <span class="tiny dim">·</span>
+              <span class="tiny">{{ typeLabel(c.type) }}</span>
+              <span class="mono tiny">{{ c.name || c.id }}</span>
+              <span class="pill" :class="statusOf(c).cls">{{ statusOf(c).label }}</span>
+              <span class="tiny dim">{{ c.workspace || '—' }}</span>
+            </div>
+          </div>
+
+          <div v-for="c in g.loose" :key="c.id" style="margin-left:16px;margin-top:3px;display:flex;gap:8px;align-items:center">
+            <span class="tiny dim">·</span>
+            <span class="tiny">{{ typeLabel(c.type) }}</span>
+            <span class="mono tiny">{{ c.name || c.id }}</span>
+            <span class="pill" :class="statusOf(c).cls">{{ statusOf(c).label }}</span>
+          </div>
+        </div>
+
+        <div v-if="topoOrphans.length" style="margin-top:10px">
+          <div class="tiny dim" style="margin-bottom:4px">没有 VPC 归属</div>
+          <div v-for="c in topoOrphans" :key="c.id" class="tiny" style="margin-left:8px">
+            · {{ typeLabel(c.type) }} <span class="mono">{{ c.name || c.id }}</span>
+            <span class="pill" :class="statusOf(c).cls">{{ statusOf(c).label }}</span>
+          </div>
+        </div>
+      </div>
+      <p class="tiny dim" style="margin-top:10px">
+        未纳管 = 云端有、state 里没有，只能 import 或删除，不能用「修复」把改回去。
+        已丢失 = state 里有、云端没有（被删或抢占式实例被回收）。
+      </p>
+    </template>
+
     <!-- 云账号 -->
-    <template v-else>
+    <template v-else-if="page.k === 'accounts'">
       <div class="card">
         <table>
           <thead>

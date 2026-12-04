@@ -781,3 +781,166 @@ func (s *Store) SetInventoryTypes(ctx context.Context, accountID string, keys []
 		`UPDATE core_iac_cloud_accounts SET inventory_types = $2::jsonb WHERE id = $1`, accountID, string(b))
 	return err
 }
+
+// ---------- 拓扑：清单 + state + 漂移三者的对齐结果 ----------
+
+// Node 是拓扑上的一个节点，Status 是它相对 IaC 的处境。
+type Node struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Region    string `json:"region"`
+	Status    string `json:"status"` // ok | drifted | missing | unmanaged
+	Address   string `json:"address"`
+	Workspace string `json:"workspace"`
+	VPCID     string `json:"vpc_id"`
+	VSwitchID string `json:"vswitch_id"`
+}
+
+// Edge 用云侧 id 表示关系，跨 workspace 也能连起来。
+type Edge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	Kind string `json:"kind"`
+}
+
+// 四象限。最容易出错的是把 unmanaged 当成 noise 丢掉：
+// 「云端有、state 没有」恰恰是这套系统最该暴露的东西。
+const (
+	NodeOK        = "ok"
+	NodeDrifted   = "drifted"
+	NodeMissing   = "missing"
+	NodeUnmanaged = "unmanaged"
+)
+
+// 资源类型在 state 里叫 alicloud_instance，在清单里叫 ecs —— 映射只能有一份。
+var stateToInventoryType = map[string]string{
+	"alicloud_vpc":            "vpc",
+	"alicloud_vswitch":        "vswitch",
+	"alicloud_security_group": "security_group",
+	"alicloud_instance":       "ecs",
+}
+
+// Topology 把三份数据对齐成节点集合。
+//
+// 判定顺序很重要：先看漂移（state 与云端的差异已经被检测出来了），
+// 再看「云端有没有」。反过来的话，一个既有漂移又缺失的资源会被标成 missing，
+// 丢掉了「它曾经漂移过」的信息。
+func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge, error) {
+	type stateRow struct {
+		n    Node
+		wsID string
+	}
+	var sts []stateRow
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT r.rtype, r.rid, r.rname, r.region, r.attrs, w.name, w.id::text
+		FROM core_iac_resources r JOIN core_iac_workspaces w ON w.id = r.workspace_id
+		WHERE w.account_id = $1`, accountID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		var rtype, rid, rname, region, wsName, wsID string
+		var attrs []byte
+		if err := rows.Scan(&rtype, &rid, &rname, &region, &attrs, &wsName, &wsID); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		t := stateToInventoryType[rtype]
+		if t == "" {
+			continue // terraform_data 这类不参与拓扑
+		}
+		var m map[string]any
+		_ = json.Unmarshal(attrs, &m)
+		sts = append(sts, stateRow{Node{
+			Type: t, ID: rid, Name: rname, Region: region,
+			Address: rname, Workspace: wsName, Status: NodeOK,
+			VPCID: attrStr(m, "vpc_id"), VSwitchID: attrStr(m, "vswitch_id"),
+		}, wsID})
+	}
+	rows.Close()
+
+	// 未处置的漂移：按「工作区 + 地址」定位到具体资源
+	drift := map[string]bool{}
+	drows, err := s.pool.Query(ctx,
+		`SELECT workspace_id::text, address FROM core_iac_drift_items WHERE state = 'open'`)
+	if err != nil {
+		return nil, nil, err
+	}
+	for drows.Next() {
+		var ws, addr string
+		if err := drows.Scan(&ws, &addr); err != nil {
+			drows.Close()
+			return nil, nil, err
+		}
+		drift[ws+"|"+addr] = true
+	}
+	drows.Close()
+
+	inv, err := s.Inventory(ctx, accountID)
+	if err != nil {
+		return nil, nil, err
+	}
+	invByID := map[string]inventory.Item{}
+	for _, it := range inv {
+		invByID[it.ID] = it
+	}
+
+	nodes := make([]Node, 0, len(sts)+len(inv))
+	seen := map[string]bool{}
+	for _, r := range sts {
+		n := r.n
+		// 关系边优先用清单里的（state 的属性白名单不一定保留 vswitch_id）
+		if it, ok := invByID[n.ID]; ok {
+			if n.VPCID == "" {
+				n.VPCID = it.VPCID
+			}
+			if n.VSwitchID == "" {
+				n.VSwitchID = it.VSwitchID
+			}
+		}
+		switch {
+		case drift[r.wsID+"|"+n.Address]:
+			n.Status = NodeDrifted
+		case !hasKey(invByID, n.ID):
+			n.Status = NodeMissing
+		}
+		nodes = append(nodes, n)
+		seen[n.ID] = true
+	}
+	for _, it := range inv {
+		if seen[it.ID] {
+			continue
+		}
+		nodes = append(nodes, Node{
+			Type: it.Type, ID: it.ID, Name: it.Name, Region: it.Region,
+			Status: NodeUnmanaged, VPCID: it.VPCID, VSwitchID: it.VSwitchID,
+		})
+		seen[it.ID] = true
+	}
+
+	var edges []Edge
+	for _, n := range nodes {
+		if n.Type == "ecs" && n.VSwitchID != "" {
+			edges = append(edges, Edge{From: n.VSwitchID, To: n.ID, Kind: "runs-on"})
+		}
+		if n.VPCID != "" && n.ID != n.VPCID {
+			edges = append(edges, Edge{From: n.VPCID, To: n.ID, Kind: "in-vpc"})
+		}
+	}
+	return nodes, edges, nil
+}
+
+func hasKey(m map[string]inventory.Item, k string) bool {
+	_, ok := m[k]
+	return ok
+}
+
+func attrStr(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	s, _ := m[key].(string)
+	return s
+}

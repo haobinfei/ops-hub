@@ -37,6 +37,7 @@ export const DOMAINS = [
       { k: 'workspaces', n: '工作区', done: true },
       { k: 'runs', n: '运行记录', done: true },
       { k: 'accounts', n: '云账号', done: true },
+      { k: 'resources', n: '资源与拓扑', done: true },
     ], view: () => import('./views/Iac.vue'),
   },
   {
