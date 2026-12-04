@@ -800,6 +800,8 @@ type Node struct {
 	WorkspaceID string `json:"workspace_id"`
 	VPCID       string `json:"vpc_id"`
 	VSwitchID   string `json:"vswitch_id"`
+	// SecurityGroupIDs 只对 ECS 有意义：拓扑上用连线表示「在哪个安全组里」
+	SecurityGroupIDs []string `json:"security_group_ids,omitempty"`
 }
 
 // Edge 用云侧 id 表示关系，跨 workspace 也能连起来。
@@ -904,6 +906,17 @@ func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge,
 			if n.VSwitchID == "" {
 				n.VSwitchID = it.VSwitchID
 			}
+			// 名字优先用云侧真实名字：TF 地址（module.xxx.this）对读图的人没意义
+			if it.Name != "" {
+				n.Name = it.Name
+			}
+			if ids, ok := it.Attrs["security_group_ids"].([]any); ok {
+				for _, x := range ids {
+					if s, _ := x.(string); s != "" {
+						n.SecurityGroupIDs = append(n.SecurityGroupIDs, s)
+					}
+				}
+			}
 		}
 		switch {
 		case drift[r.wsID+"|"+n.Address]:
@@ -918,10 +931,18 @@ func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge,
 		if seen[it.ID] {
 			continue
 		}
-		nodes = append(nodes, Node{
+		n := Node{
 			Type: it.Type, ID: it.ID, Name: it.Name, Region: it.Region,
 			Status: NodeUnmanaged, VPCID: it.VPCID, VSwitchID: it.VSwitchID,
-		})
+		}
+		if ids, ok := it.Attrs["security_group_ids"].([]any); ok {
+			for _, x := range ids {
+				if s, _ := x.(string); s != "" {
+					n.SecurityGroupIDs = append(n.SecurityGroupIDs, s)
+				}
+			}
+		}
+		nodes = append(nodes, n)
 		seen[it.ID] = true
 	}
 
@@ -932,6 +953,9 @@ func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge,
 		}
 		if n.VPCID != "" && n.ID != n.VPCID {
 			edges = append(edges, Edge{From: n.VPCID, To: n.ID, Kind: "in-vpc"})
+		}
+		for _, sg := range n.SecurityGroupIDs {
+			edges = append(edges, Edge{From: sg, To: n.ID, Kind: "in-sg"})
 		}
 	}
 	return nodes, edges, nil

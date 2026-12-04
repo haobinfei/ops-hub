@@ -314,6 +314,91 @@ const topoOrphans = computed(() =>
 const repairing = ref('');
 // 在拓扑上按节点修复：地址来自 state 地址，工作区来自节点自身。
 // 两者都必须是服务端校验过的（地址要在 open 漂移项里），前端只负责传。
+
+// ---- 拓扑布局 ----
+// 简单的分层布局：VPC 框 → 每个交换机的列 → 列内资源卡片。
+// 不引第三方图库：结构只有三层，自己算坐标反而更可控（也不用多几百 KB）。
+const G = { pad: 18, titleH: 24, swW: 200, swGap: 16, nodeH: 54, nodeGap: 8,
+  sgH: 26, sgW: 150, sgGap: 10, head: 20 };
+const STATUS_COLOR = { ok: '#16a34a', drifted: '#d97706', missing: '#dc2626', unmanaged: '#94a3b8' };
+const colorOf = (n) => STATUS_COLOR[n.status] || '#94a3b8';
+const shortName = (n) => {
+  const s = n.name || n.id || '';
+  return s.length > 16 ? s.slice(0, 15) + '…' : s;
+};
+
+const topoSvg = computed(() => {
+  const ns = topo.value.nodes || [];
+  const groups = [];
+
+  const build = (key, title, vpc, members) => {
+    const switches = members.filter((n) => n.type === 'vswitch')
+      .map((sw) => ({ sw, nodes: members.filter((n) => n.vswitch_id === sw.id && n.type !== 'vswitch') }));
+    const sgs = members.filter((n) => n.type === 'security_group');
+    const loose = members.filter((n) => n.type !== 'vswitch' && n.type !== 'security_group' && !n.vswitch_id);
+    return { key, title, vpc, status: vpc ? vpc.status : 'unmanaged', switches, sgs, loose,
+      sgBoxes: {}, nodes: [] };
+  };
+
+  for (const vpc of ns.filter((n) => n.type === 'vpc')) {
+    groups.push(build(vpc.id, vpc.name || vpc.id, vpc, ns.filter((n) => n.vpc_id === vpc.id)));
+  }
+  const orphans = ns.filter((n) => n.type !== 'vpc' && !n.vpc_id);
+  if (orphans.length) groups.push(build('__orphan__', '无 VPC 归属', null, orphans));
+
+  let y = 0;
+  let width = 0;
+  const edges = [];
+
+  for (const g of groups) {
+    const swH = g.switches.map((sw) => G.head + Math.max(sw.nodes.length, 1) * (G.nodeH + G.nodeGap));
+    const looseH = g.loose.length ? G.head + g.loose.length * (G.nodeH + G.nodeGap) : 0;
+    const sgRowH = g.sgs.length ? G.sgH + 10 : 0;
+    const bodyH = Math.max(swH.length ? Math.max(...swH) : 0, looseH, 10);
+    const contentW = g.switches.length
+      ? g.switches.length * G.swW + (g.switches.length - 1) * G.swGap
+      : G.swW;
+    const sgW = g.sgs.length ? g.sgs.length * G.sgW + (g.sgs.length - 1) * G.sgGap : 0;
+    g.x = 0; g.y = y;
+    g.w = Math.max(contentW, sgW, 240) + G.pad * 2;
+    g.h = G.pad * 2 + G.titleH + sgRowH + bodyH;
+    width = Math.max(width, g.w);
+
+    // 安全组：VPC 顶部一行
+    g.sgs.forEach((sg, i) => {
+      g.sgBoxes[sg.id] = {
+        x: G.pad + i * (G.sgW + G.sgGap), y: g.y + G.pad + G.titleH, w: G.sgW, h: G.sgH, node: sg,
+      };
+    });
+
+    const top = g.y + G.pad + G.titleH + sgRowH;
+    g.switches.forEach((sw, i) => {
+      const x = G.pad + i * (G.swW + G.swGap);
+      const h = swH[i];
+      sw.box = { x, y: top, w: G.swW, h };
+      sw.nodes.forEach((n, j) => {
+        const nb = { x: x + 6, y: top + G.head + j * (G.nodeH + G.nodeGap), w: G.swW - 12, h: G.nodeH, node: n };
+        g.nodes.push(nb);
+        (n.security_group_ids || []).forEach((sgID) => {
+          const sb = g.sgBoxes[sgID];
+          if (sb) edges.push({ x1: nb.x + nb.w / 2, y1: nb.y, x2: sb.x + sb.w / 2, y2: sb.y + sb.h });
+        });
+      });
+    });
+
+    // 没有交换机归属的资源（例如被删掉的实例、或未建交换机的资源）
+    if (g.loose.length) {
+      g.loose.forEach((n, j) => {
+        const nb = { x: G.pad, y: top + G.head + j * (G.nodeH + G.nodeGap), w: G.swW, h: G.nodeH, node: n };
+        g.nodes.push(nb);
+      });
+    }
+    y = g.y + g.h + 14;
+  }
+
+  return { width: width || 400, height: y || 200, groups, edges };
+});
+
 async function repairNode(n) {
   if (!n.workspace_id || !n.address) {
     toast('该资源没有对应的 IaC 地址，无法修复', 'bad');
@@ -521,66 +606,73 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
           <span class="pill bad">已丢失 {{ topo.summary.missing || 0 }}</span>
           <span class="pill idle">未纳管 {{ topo.summary.unmanaged || 0 }}</span>
           <button class="btn ghost sm" @click="loadTopo">刷新</button>
+          <span class="tiny dim">虚线 = 安全组归属；点红/橙卡片可直接修复</span>
         </div>
 
         <div v-if="!topo.nodes.length" class="empty">
           还没有数据。先去「云账号」点一次「立即同步」采集清单。
         </div>
 
-        <div v-for="g in topoTree" :key="g.vpc.id" style="margin-bottom:16px">
-          <div style="display:flex;align-items:center;gap:8px">
-            <span class="mono">{{ g.vpc.name || g.vpc.id }}</span>
-            <span class="pill" :class="statusOf(g.vpc).cls">{{ statusOf(g.vpc).label }}</span>
-            <span class="tiny dim mono">{{ g.vpc.id }}</span>
-          </div>
+        <div v-else style="overflow:auto">
+          <svg :viewBox="`0 0 ${topoSvg.width} ${topoSvg.height}`" :width="topoSvg.width"
+               :height="topoSvg.height" style="max-width:100%">
+            <g v-for="g in topoSvg.groups" :key="g.key">
+              <rect :x="g.x" :y="g.y" :width="g.w" :height="g.h" rx="10" fill="#fcfdff"
+                    :stroke="g.vpc ? '#dbe4f0' : '#e2e8f0'" :stroke-dasharray="g.vpc ? '' : '5 4'" />
+              <text :x="g.x + 14" :y="g.y + 17" font-size="12.5" font-weight="600" fill="#0f172a">
+                {{ g.title }}
+              </text>
+              <text :x="g.x + g.w - 14" :y="g.y + 17" text-anchor="end" font-size="11"
+                    :fill="STATUS_COLOR[g.status] || '#94a3b8'">
+                {{ (STATUS_META[g.status] || {}).label || '' }}
+              </text>
 
-          <div v-for="sw in g.vswitches" :key="sw.sw.id" style="margin-left:16px;margin-top:6px">
-            <div style="display:flex;align-items:center;gap:8px">
-              <span class="dim">↳</span>
-              <span class="mono tiny">{{ sw.sw.name || sw.sw.id }}</span>
-              <span class="pill" :class="statusOf(sw.sw).cls">{{ statusOf(sw.sw).label }}</span>
-            </div>
-            <div v-for="c in sw.children" :key="c.id" style="margin-left:22px;margin-top:3px;display:flex;gap:8px;align-items:center">
-              <span class="tiny dim">·</span>
-              <span class="tiny">{{ typeLabel(c.type) }}</span>
-              <span class="mono tiny">{{ c.name || c.id }}</span>
-              <span class="pill" :class="statusOf(c).cls">{{ statusOf(c).label }}</span>
-              <span class="tiny dim">{{ c.workspace || '—' }}</span>
-              <button
-                v-if="(c.status === 'drifted' || c.status === 'missing') && c.workspace_id && c.address"
-                class="btn ghost sm" :disabled="repairing === c.id" @click="repairNode(c)"
-              >{{ repairing === c.id ? '提交中…' : '修复' }}</button>
-            </div>
-          </div>
+              <!-- 安全组：VPC 顶部一行 -->
+              <g v-for="sg in g.sgs" :key="sg.id">
+                <rect :x="g.sgBoxes[sg.id].x" :y="g.sgBoxes[sg.id].y"
+                      :width="g.sgBoxes[sg.id].w" :height="G.sgH" rx="6" fill="#fff"
+                      :stroke="colorOf(sg)" />
+                <text :x="g.sgBoxes[sg.id].x + 9" :y="g.sgBoxes[sg.id].y + 17" font-size="11" fill="#334155">
+                  安全组 · {{ shortName(sg) }}
+                </text>
+              </g>
 
-          <div v-for="c in g.loose" :key="c.id" style="margin-left:16px;margin-top:3px;display:flex;gap:8px;align-items:center">
-            <span class="tiny dim">·</span>
-            <span class="tiny">{{ typeLabel(c.type) }}</span>
-            <span class="mono tiny">{{ c.name || c.id }}</span>
-            <span class="pill" :class="statusOf(c).cls">{{ statusOf(c).label }}</span>
-          </div>
-        </div>
+              <!-- 交换机框 -->
+              <g v-for="sw in g.switches" :key="sw.sw.id">
+                <rect :x="sw.box.x" :y="sw.box.y" :width="sw.box.w" :height="sw.box.h" rx="8"
+                      fill="#fff" :stroke="colorOf(sw.sw)" stroke-opacity="0.45" />
+                <text :x="sw.box.x + 10" :y="sw.box.y + 14" font-size="11" fill="#475569">
+                  交换机 · {{ shortName(sw.sw) }}
+                </text>
+              </g>
 
-        <div v-if="topoOrphans.length" style="margin-top:10px">
-          <div class="tiny dim" style="margin-bottom:4px">
-            没有 VPC 归属（资源被删除时也会落到这里，因为关系随资源一起消失了）
-          </div>
-          <div v-for="c in topoOrphans" :key="c.id" class="tiny"
-               style="margin-left:8px;display:flex;gap:8px;align-items:center">
-            <span class="dim">·</span>
-            <span>{{ typeLabel(c.type) }}</span>
-            <span class="mono">{{ c.name || c.id }}</span>
-            <span class="pill" :class="statusOf(c).cls">{{ statusOf(c).label }}</span>
-            <button
-              v-if="(c.status === 'drifted' || c.status === 'missing') && c.workspace_id && c.address"
-              class="btn ghost sm" :disabled="repairing === c.id" @click="repairNode(c)"
-            >{{ repairing === c.id ? '提交中…' : '修复' }}</button>
-          </div>
+              <!-- 资源卡片 -->
+              <g v-for="b in g.nodes" :key="b.node.id"
+                 :style="{ cursor: (b.node.status === 'drifted' || b.node.status === 'missing') && b.node.workspace_id ? 'pointer' : 'default' }"
+                 @click="(b.node.status === 'drifted' || b.node.status === 'missing') && b.node.workspace_id ? repairNode(b.node) : null">
+                <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="7" fill="#fff"
+                      :stroke="colorOf(b.node)" stroke-width="1.2" />
+                <circle :cx="b.x + 12" :cy="b.y + 15" r="3.5" :fill="colorOf(b.node)" />
+                <text :x="b.x + 21" :y="b.y + 19" font-size="11.5" fill="#0f172a">{{ shortName(b.node) }}</text>
+                <text :x="b.x + 12" :y="b.y + 36" font-size="10.5" fill="#64748b">
+                  {{ typeLabel(b.node.type) }} · {{ (STATUS_META[b.node.status] || {}).label }}
+                  <template v-if="b.node.security_group_ids && b.node.security_group_ids.length">
+                    · 安全组 {{ b.node.security_group_ids.length }}
+                  </template>
+                </text>
+                <text v-if="repairing === b.node.id" :x="b.x + b.w - 10" :y="b.y + 19" text-anchor="end"
+                      font-size="10" fill="#d97706">提交中…</text>
+              </g>
+            </g>
+
+            <line v-for="(e, i) in topoSvg.edges" :key="'e' + i" :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2"
+                  stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0.45" />
+          </svg>
         </div>
       </div>
       <p class="tiny dim" style="margin-top:10px">
-        未纳管 = 云端有、state 里没有，只能 import 或删除，不能用「修复」把改回去。
-        已丢失 = state 里有、云端没有（被删或抢占式实例被回收）。
+        结构：VPC → 交换机 → 资源；虚线是安全组归属。
+        未纳管 = 云端有、state 里没有，只能 import 或删除；已丢失 = state 里有、云端没有（被删或被抢占式回收）。
       </p>
     </template>
 

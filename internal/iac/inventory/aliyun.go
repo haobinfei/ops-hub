@@ -260,11 +260,13 @@ func normalize(t Type, region string, raw map[string]any) ([]Item, int) {
 				// vSwitch 是拓扑的关键边：ECS 挂在交换机下才画得出网络层级
 				VSwitchID: str(vpc["VSwitchId"]),
 				Attrs: map[string]any{
-					"instance_type": m["InstanceType"],
-					"charge_type":   m["InstanceChargeType"],
-					"spot_strategy": m["SpotStrategy"],
-					"zone":          m["ZoneId"],
-					"private_ip":    firstIP(vpc["PrivateIpAddress"]),
+					// 安全组归属：拓扑上「这台机器在哪个安全组里」全靠它
+					"security_group_ids": dig(m, "SecurityGroupIds", "SecurityGroupId"),
+					"instance_type":      m["InstanceType"],
+					"charge_type":        m["InstanceChargeType"],
+					"spot_strategy":      m["SpotStrategy"],
+					"zone":               m["ZoneId"],
+					"private_ip":         firstIP(vpc["PrivateIpAddress"]),
 				},
 			})
 		}
