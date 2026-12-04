@@ -785,6 +785,15 @@ func (s *Store) SetInventoryTypes(ctx context.Context, accountID string, keys []
 	return err
 }
 
+// ResourceCount 返回某工作区当前快照里的资源条数。
+// runner 用它判断「快照是否还是空的」，从而决定 plan 之后要不要补一次。
+func (s *Store) ResourceCount(ctx context.Context, workspaceID string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM core_iac_resources WHERE workspace_id = $1`, workspaceID).Scan(&n)
+	return n, err
+}
+
 // ---------- 拓扑：清单 + state + 漂移三者的对齐结果 ----------
 
 // Node 是拓扑上的一个节点，Status 是它相对 IaC 的处境。
@@ -802,6 +811,8 @@ type Node struct {
 	VSwitchID   string `json:"vswitch_id"`
 	// SecurityGroupIDs 只对 ECS 有意义：拓扑上用连线表示「在哪个安全组里」
 	SecurityGroupIDs []string `json:"security_group_ids,omitempty"`
+	// Attrs 是展示用的关键属性（私网 IP、机型、CIDR…），不做语义判断
+	Attrs map[string]any `json:"attrs,omitempty"`
 }
 
 // Edge 用云侧 id 表示关系，跨 workspace 也能连起来。
@@ -861,7 +872,8 @@ func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge,
 		var m map[string]any
 		_ = json.Unmarshal(attrs, &m)
 		sts = append(sts, stateRow{Node{
-			Type: t, ID: rid, Name: rname, Region: region,
+			Attrs: m,
+			Type:  t, ID: rid, Name: rname, Region: region,
 			Address: rname, Workspace: wsName, WorkspaceID: wsID, Status: NodeOK,
 			VPCID: attrStr(m, "vpc_id"), VSwitchID: attrStr(m, "vswitch_id"),
 		}, wsID})
@@ -910,6 +922,15 @@ func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge,
 			if it.Name != "" {
 				n.Name = it.Name
 			}
+			// 属性以云侧为准（state 白名单只留少数字段）
+			if n.Attrs == nil {
+				n.Attrs = map[string]any{}
+			}
+			for k, v := range it.Attrs {
+				if v != nil {
+					n.Attrs[k] = v
+				}
+			}
 			if ids, ok := it.Attrs["security_group_ids"].([]any); ok {
 				for _, x := range ids {
 					if s, _ := x.(string); s != "" {
@@ -934,6 +955,7 @@ func (s *Store) Topology(ctx context.Context, accountID string) ([]Node, []Edge,
 		n := Node{
 			Type: it.Type, ID: it.ID, Name: it.Name, Region: it.Region,
 			Status: NodeUnmanaged, VPCID: it.VPCID, VSwitchID: it.VSwitchID,
+			Attrs: it.Attrs,
 		}
 		if ids, ok := it.Attrs["security_group_ids"].([]any); ok {
 			for _, x := range ids {

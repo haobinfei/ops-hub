@@ -332,10 +332,17 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 		if err := r.finishPlan(ctx, tf, sink, run, ws, sha, planFile, logKey); err != nil {
 			return err
 		}
-		// plan 会把刷新后的 state 落盘，顺手重建一次资源快照。
-		// 原本只在 apply 后写：一旦那次写失败（例如主键冲突），快照就永远空着，
-		// 拓扑会把已纳管资源全标成「未纳管」——比没有拓扑更糟。
-		r.snapshotResources(ctx, tf, sink, run, ws, acct)
+		// 快照只在「还是空的」时补写，不能每次 plan 都覆盖。
+		//
+		// 原因：plan 会 refresh，云端被删掉的资源会从 state 里消失，
+		// 覆盖快照就等于把「这台机器曾经被纳管」的记录也擦掉了 ——
+		// 拓扑上它就不再显示为「已丢失」，而是直接消失，反而更危险。
+		// 保留最后一次 apply 成功时的快照，才能回答「它原本在哪」。
+		//
+		// 补写是为了修历史上写失败的情况（比如主键冲突导致快照永久为空）。
+		if n, err := r.cfg.Store.ResourceCount(ctx, ws.ID); err == nil && n == 0 {
+			r.snapshotResources(ctx, tf, sink, run, ws, acct)
+		}
 		return nil
 	}
 

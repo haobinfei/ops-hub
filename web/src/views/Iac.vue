@@ -312,6 +312,20 @@ const topoOrphans = computed(() =>
 );
 
 const repairing = ref('');
+// 点卡片 → 右侧详情；修复从详情里发起（避免误点即改生产）
+const selected = ref(null);
+const ATTR_LABEL = {
+  private_ip: '私网 IP', instance_type: '规格', zone: '可用区', status: '云侧状态',
+  cidr: '网段', description: '描述', charge_type: '计费方式', spot_strategy: '抢占策略',
+  engine: '引擎', engine_version: '引擎版本',
+};
+function selectNode(n) { selected.value = n; }
+async function repairSelected() {
+  const n = selected.value;
+  if (!n) return;
+  await repairNode(n);
+  selected.value = null;
+}
 // 在拓扑上按节点修复：地址来自 state 地址，工作区来自节点自身。
 // 两者都必须是服务端校验过的（地址要在 open 漂移项里），前端只负责传。
 
@@ -613,7 +627,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
           <span class="pill bad">已丢失 {{ topo.summary.missing || 0 }}</span>
           <span class="pill idle">未纳管 {{ topo.summary.unmanaged || 0 }}</span>
           <button class="btn ghost sm" @click="loadTopo">刷新</button>
-          <span class="tiny dim">虚线 = 安全组归属；点红/橙卡片可直接修复</span>
+          <span class="tiny dim">虚线 = 安全组归属；点卡片看详情，修复在详情里</span>
         </div>
 
         <div v-if="!topo.nodes.length" class="empty">
@@ -659,9 +673,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               </g>
 
               <!-- 资源卡片 -->
-              <g v-for="b in g.nodes" :key="b.node.id"
-                 :style="{ cursor: (b.node.status === 'drifted' || b.node.status === 'missing') && b.node.workspace_id ? 'pointer' : 'default' }"
-                 @click="(b.node.status === 'drifted' || b.node.status === 'missing') && b.node.workspace_id ? repairNode(b.node) : null">
+              <g v-for="b in g.nodes" :key="b.node.id" style="cursor:pointer" @click="selectNode(b.node)">
                 <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="7" fill="#fff"
                       :stroke="colorOf(b.node)" stroke-width="1.2" />
                 <circle :cx="b.x + 12" :cy="b.y + 15" r="3.5" :fill="colorOf(b.node)" />
@@ -688,6 +700,54 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
           </svg>
         </div>
       </div>
+      <div v-if="selected" class="modal-bg" @click.self="selected = null">
+        <div class="modal" style="width:520px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="pill" :class="statusOf(selected).cls">{{ statusOf(selected).label }}</span>
+            <span class="tiny dim">{{ typeLabel(selected.type) }}</span>
+          </div>
+          <h3 class="mono" style="margin:8px 0 4px">{{ selected.name || selected.id }}</h3>
+          <div class="tiny mono dim">{{ selected.id }}</div>
+
+          <table style="margin-top:12px">
+            <tbody>
+              <tr v-if="selected.vpc_id"><td class="dim" style="width:110px">VPC</td><td class="mono tiny">{{ selected.vpc_id }}</td></tr>
+              <tr v-if="selected.vswitch_id"><td class="dim">交换机</td><td class="mono tiny">{{ selected.vswitch_id }}</td></tr>
+              <tr>
+                <td class="dim">安全组</td>
+                <td class="mono tiny">
+                  {{ selected.security_group_ids && selected.security_group_ids.length ? selected.security_group_ids.join('、') : '—' }}
+                </td>
+              </tr>
+              <tr v-if="selected.workspace"><td class="dim">所属目录</td><td class="mono tiny">{{ selected.workspace }}</td></tr>
+              <tr v-if="selected.address"><td class="dim">IaC 地址</td><td class="mono tiny">{{ selected.address }}</td></tr>
+              <tr v-for="(v, k) in (selected.attrs || {})" :key="k">
+                <td class="dim">{{ ATTR_LABEL[k] || k }}</td>
+                <td class="mono tiny">{{ typeof v === 'object' ? JSON.stringify(v) : v }}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <p v-if="selected.status === 'missing'" class="tiny" style="color:var(--danger);margin-top:10px">
+            云端已经没有这个资源。state 里还留着它，修复会用上次成功部署的代码把它重建回来。
+          </p>
+          <p v-else-if="selected.status === 'drifted'" class="tiny" style="color:var(--warn);margin-top:10px">
+            云端与代码不一致。修复只作用于这一个资源，不会带上未部署的改动。
+          </p>
+          <p v-else-if="selected.status === 'unmanaged'" class="tiny dim" style="margin-top:10px">
+            这个资源不在任何 state 里，说明它是绕过 IaC 建的。只能 import 或删除，平台不能"修复"它。
+          </p>
+
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+            <button class="btn ghost sm" @click="selected = null">关闭</button>
+            <button
+              v-if="(selected.status === 'drifted' || selected.status === 'missing') && selected.workspace_id && selected.address"
+              class="btn sm" :disabled="repairing === selected.id" @click="repairSelected"
+            >{{ repairing === selected.id ? '提交中…' : '修复这个资源' }}</button>
+          </div>
+        </div>
+      </div>
+
       <p class="tiny dim" style="margin-top:10px">
         结构：VPC → 交换机 → 资源；虚线是安全组归属。
         未纳管 = 云端有、state 里没有，只能 import 或删除；已丢失 = state 里有、云端没有（被删或被抢占式回收）。
