@@ -30,8 +30,10 @@ var Catalog = []Type{
 		Endpoint: "https://vpc.aliyuncs.com", PermissionCodes: []string{"Forbidden.RAM", "Forbidden", "NoPermission"}},
 	{Key: "vswitch", Label: "交换机", Category: "网络", API: "DescribeVSwitches", Version: "2016-04-28",
 		Endpoint: "https://vpc.aliyuncs.com", PermissionCodes: []string{"Forbidden.RAM", "Forbidden", "NoPermission"}},
-	{Key: "security_group", Label: "安全组", Category: "网络", API: "DescribeSecurityGroups", Version: "2016-04-28",
-		Endpoint: "https://vpc.aliyuncs.com", PermissionCodes: []string{"Forbidden.RAM", "Forbidden", "NoPermission"}},
+	// 安全组虽然属于"网络"分类，接口却在 ECS 上（vpc 端点不认 DescribeSecurityGroups，
+	// 会返回 InvalidAction.NotFound）。分类是给界面看的，端点是给调用看的，两者不必一致。
+	{Key: "security_group", Label: "安全组", Category: "网络", API: "DescribeSecurityGroups", Version: "2014-05-26",
+		Endpoint: "https://ecs.aliyuncs.com", PermissionCodes: []string{"Forbidden.RAM", "Forbidden", "NoPermission"}},
 	{Key: "ecs", Label: "云服务器", Category: "计算", API: "DescribeInstances", Version: "2014-05-26",
 		Endpoint: "https://ecs.aliyuncs.com", PermissionCodes: []string{"Forbidden.RAM", "Forbidden", "NoPermission"}},
 }
