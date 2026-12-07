@@ -182,6 +182,11 @@ func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode == http.StatusUnauthorized {
+		// deploy token（gitlab+deploy-token-N）只能做 git clone，调 API 一律 401。
+		// 这个错必须说清，否则会以为是地址或项目路径写错了。
+		return nil, fmt.Errorf("仓库令牌无 API 权限：deploy token 只能 clone，扫描需要 read_api 的项目访问令牌")
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GET %s → %d: %s", u, resp.StatusCode, firstLine(string(body)))
 	}

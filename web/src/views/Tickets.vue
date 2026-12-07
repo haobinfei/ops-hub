@@ -31,6 +31,8 @@ let rcaTimer = null;           // 有 pending/running 时的轮询定时器
 const creating = ref(null);
 const action = ref('');      // '' | 'resolve' | 'close'
 const actionText = ref('');
+const rootCause = ref('');   // 解决工单时填写的根因
+const assignee = ref({ email: '', name: '' });   // 指派/转派的目标人
 const commentText = ref('');
 const busy = ref(false);
 
