@@ -4,9 +4,7 @@
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  # 改过一次名字：旧的 Job 卡住后，Forbid 会把后续所有调度静默跳过，
-  # 换名字是为了让新 CronJob 不受那个僵死 Job 影响（旧对象可以手动删）。
-  name: ops-hub-iac-drift-v2
+  name: ops-hub-iac-drift
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: ops-hub-iac-drift
