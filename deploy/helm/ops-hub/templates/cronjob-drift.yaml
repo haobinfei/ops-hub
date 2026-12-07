@@ -4,7 +4,9 @@
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: ops-hub-iac-drift
+  # 改过一次名字：旧的 Job 卡住后，Forbid 会把后续所有调度静默跳过，
+  # 换名字是为了让新 CronJob 不受那个僵死 Job 影响（旧对象可以手动删）。
+  name: ops-hub-iac-drift-v2
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: ops-hub-iac-drift
@@ -12,14 +14,20 @@ metadata:
 spec:
   # 错开整点：整点是集群里所有定时任务的高峰
   schedule: {{ .Values.opsHub.tfrun.driftScan.schedule | default "17 */6 * * *" | quote }}
-  # 上一轮没跑完就不再起新的：一轮全量 refresh 可能比间隔还长
-  concurrencyPolicy: Forbid
+  # 不用 Forbid：Forbid 遇到一个卡住的 Job 就会永久停摆，而且没有任何告警。
+  # 重复扫描本身是安全的 —— 服务端会跳过已有排队/运行中检测的工作区。
+  concurrencyPolicy: Allow
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
   startingDeadlineSeconds: 600
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
       backoffLimit: 0
+      # 兜底：扫描只是一次 HTTP 调用，超过 2 分钟一定是异常，直接杀掉，
+      # 免得一个僵死 Pod 把后续调度拖死。
+      activeDeadlineSeconds: 120
       template:
         spec:
           restartPolicy: Never
