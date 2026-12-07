@@ -1027,3 +1027,33 @@ func (s *Store) DriftCandidatesByAccount(ctx context.Context, accountID string, 
 	}
 	return out, rows.Err()
 }
+
+// WorkspacePathsByRepo 返回某账号下某仓库已登记的工作区：path → name。
+// 发现器用它判断「这个目录是不是已经登记过」，避免重复建、也避免改名换 state。
+func (s *Store) WorkspacePathsByRepo(ctx context.Context, accountID, repoURL string) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT path, name FROM core_iac_workspaces WHERE account_id = $1::uuid AND repo_url = $2`,
+		accountID, repoURL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var p, n string
+		if err := rows.Scan(&p, &n); err != nil {
+			return nil, err
+		}
+		out[p] = n
+	}
+	return out, rows.Err()
+}
+
+// WorkspaceNameTaken 判断名字是否已被占用（名字决定 state 路径，不能重复）。
+func (s *Store) WorkspaceNameTaken(ctx context.Context, accountID, name string) (bool, error) {
+	var n int
+	err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM core_iac_workspaces WHERE account_id = $1::uuid AND name = $2`,
+		accountID, name).Scan(&n)
+	return n > 0, err
+}

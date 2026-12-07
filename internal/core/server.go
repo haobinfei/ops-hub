@@ -41,6 +41,8 @@ type Config struct {
 	OIDCClientID     string
 	OIDCClientSecret string
 	OIDCProviderARN  string
+	// GitToken 用于扫描仓库（GitLab PRIVATE-TOKEN），只读。
+	GitToken string
 
 	// ScanToken 是定时漂移扫描的共享令牌（CronJob 没有登录态）。
 	// 为空时扫描接口直接 503，而不是默默放行。
@@ -212,6 +214,7 @@ func (s *Server) routes() {
 	// 定时任务入口：不经过登录态，靠共享令牌
 	s.mux.HandleFunc("POST /api/v1/iac/drift/scan", s.handleIACDriftScan)
 	s.mux.HandleFunc("POST /api/v1/iac/drift/check", s.handleIACDriftCheck)
+	s.mux.HandleFunc("POST /api/v1/iac/discover", s.handleIACDiscover)
 	s.mux.HandleFunc("POST /api/v1/iac/repairs", s.handleIACRepairs)
 	s.mux.HandleFunc("GET /api/v1/iac/inventory", s.handleIACInventory)
 	s.mux.HandleFunc("POST /api/v1/iac/inventory/sync", s.handleIACInventory)

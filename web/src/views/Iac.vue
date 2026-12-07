@@ -336,6 +336,20 @@ const fmtAttr = (v) => {
   return String(v);
 };
 // 手动检测：不受「距上次检测」窗口限制，点完 1~2 分钟就能看到结果
+// 扫描仓库：把新出现的 Terraform 根模块登记成工作区（名字由规则推导）
+async function discoverNow() {
+  if (!topoAcct.value) { toast('先选云账号', 'bad'); return; }
+  try {
+    const r = await ds.iacDiscover({ account_id: topoAcct.value });
+    if (r.created && r.created.length) {
+      toast(`发现 ${r.created.length} 个新目录：` + r.created.map((c) => c.path).join('、'));
+    } else {
+      toast(`已扫描 ${r.repos} 个仓库，没有新目录`);
+    }
+    if (r.problems && r.problems.length) toast(r.problems[0], 'bad');
+    await loadTopo();
+  } catch (e) { toast(e.message || '扫描失败', 'bad'); }
+}
 async function checkNow() {
   if (!topoAcct.value) return;
   try {
@@ -649,6 +663,7 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
           <span class="pill warn">漂移 {{ topo.summary.drifted || 0 }}</span>
           <span class="pill bad">已丢失 {{ topo.summary.missing || 0 }}</span>
           <span class="pill idle">未纳管 {{ topo.summary.unmanaged || 0 }}</span>
+          <button class="btn ghost sm" @click="discoverNow">扫描目录</button>
           <button class="btn sm" @click="checkNow">立即检测</button>
           <button class="btn ghost sm" @click="loadTopo">刷新</button>
           <span class="tiny dim">虚线 = 安全组归属；点卡片看详情，修复在详情里</span>

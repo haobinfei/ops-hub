@@ -80,6 +80,7 @@ func main() {
 		OIDCClientID:     os.Getenv("OIDC_CLIENT_ID"),
 		OIDCClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
 		OIDCProviderARN:  os.Getenv("OIDC_PROVIDER_ARN"),
+		GitToken:         os.Getenv("IAC_GIT_TOKEN"),
 	}, pool)
 	if err != nil {
 		log.Fatalf("初始化 core 失败: %v", err)

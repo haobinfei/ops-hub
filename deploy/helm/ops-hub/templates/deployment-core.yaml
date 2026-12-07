@@ -40,6 +40,15 @@ spec:
               value: ":8080"
             - name: AUTH_URL
               value: http://ops-hub-auth.{{ .Release.Namespace }}.svc
+            # 扫描仓库用（只读 token）：发现根模块、自动登记工作区
+            {{- if .Values.opsHub.tfrun.gitSecret }}
+            - name: IAC_GIT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.tfrun.gitSecret }}
+                  key: IAC_GIT_TOKEN
+            {{- end }}
+
             # 清单采集用：与 runner 共用同一个 OIDC 客户端，会话名不同
             {{- if .Values.opsHub.tfrun.oidcTokenURL }}
             - name: OIDC_TOKEN_URL

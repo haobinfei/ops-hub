@@ -4,11 +4,13 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"path"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/cloudauth"
+	"github.com/haobinfei/ops-hub/internal/iac/discover"
 	"github.com/haobinfei/ops-hub/internal/iac/inventory"
 )
 
@@ -252,5 +254,117 @@ func (s *Server) handleIACDriftCheck(w http.ResponseWriter, r *http.Request) {
 			names = append(names, c.Name)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"enqueued": len(names), "workspaces": names})
+	})(w, r)
+}
+
+// handleIACDiscover 扫描已知仓库，把新出现的 Terraform 根模块登记成工作区。
+//
+// 为什么要有它：工作区名决定 state 路径（provider/env/name），手输一个字符的偏差
+// 就是另一份 state —— 平台读出来是空的，所有资源会被判成「未纳管」。
+// 名字必须由规则推导，而不是由人记。
+//
+// 只扫「这个账号已经用什么仓库」：新仓库仍需先手工登记一次，扫不出凭空的仓库。
+func (s *Server) handleIACDiscover(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.IACManage) {
+			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IACManage)
+			return
+		}
+		var req struct {
+			AccountID string `json:"account_id"`
+			RepoURL   string `json:"repo_url"`
+		}
+		if err := readJSON(r, &req); err != nil || req.AccountID == "" {
+			writeErr(w, http.StatusBadRequest, "需要 account_id")
+			return
+		}
+		acct, err := s.iac.Account(r.Context(), req.AccountID)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "云账号不存在")
+			return
+		}
+		if s.cfg.GitToken == "" {
+			writeErr(w, http.StatusServiceUnavailable, "未配置仓库令牌（IAC_GIT_TOKEN），无法扫描")
+			return
+		}
+
+		// 候选仓库：指定了就只扫它，否则扫这个账号下所有已登记的仓库
+		repos := []string{}
+		if req.RepoURL != "" {
+			repos = append(repos, req.RepoURL)
+		} else {
+			list, err := s.iac.Workspaces(r.Context(), nil, true)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "查询工作区失败")
+				return
+			}
+			seen := map[string]bool{}
+			for _, w := range list {
+				if w.AccountID == acct.ID && w.RepoURL != "" && !seen[w.RepoURL] {
+					seen[w.RepoURL] = true
+					repos = append(repos, w.RepoURL)
+				}
+			}
+		}
+
+		client := discover.NewClient(s.cfg.GitToken)
+		type created struct {
+			Path string `json:"path"`
+			Name string `json:"name"`
+			Env  string `json:"env"`
+			Key  string `json:"backend_key"`
+		}
+		var added []created
+		var problems []string
+
+		for _, raw := range repos {
+			repo, err := discover.ParseRepoURL(raw)
+			if err != nil {
+				problems = append(problems, err.Error())
+				continue
+			}
+			mods, err := client.Scan(r.Context(), repo, "main")
+			if err != nil {
+				problems = append(problems, repo.Name+": "+err.Error())
+				continue
+			}
+			known, err := s.iac.WorkspacePathsByRepo(r.Context(), acct.ID, raw)
+			if err != nil {
+				problems = append(problems, "查询已登记路径失败: "+err.Error())
+				continue
+			}
+			for _, m := range mods {
+				if m.Path == "" || known[m.Path] != "" {
+					continue // 根目录或已登记
+				}
+				env, err := discover.EnvFromPath(m.Path)
+				if err != nil {
+					problems = append(problems, m.Path+": "+err.Error())
+					continue
+				}
+				// 命名规则必须稳定：先 repo-basename，撞名再加 env。
+				base := path.Base(m.Path)
+				name := repo.Name + "-" + base
+				if taken, _ := s.iac.WorkspaceNameTaken(r.Context(), acct.ID, name); taken {
+					name = repo.Name + "-" + env + "-" + base
+				}
+				ws := iac.Workspace{
+					Name: name, RepoURL: raw, Path: m.Path, DefaultRef: "main",
+					AccountID: acct.ID, Env: env, TFVersion: "1.10",
+					Enabled: true, CreatedBy: id.DisplayName(),
+				}
+				ws.BackendKey = iac.BackendKey(acct.Provider, env, name)
+				if err := s.iac.CreateWorkspace(r.Context(), &ws); err != nil {
+					problems = append(problems, m.Path+": 创建失败（可能是命名冲突）")
+					continue
+				}
+				s.audit.Record(r.Context(), id.DisplayName(), id.ID, "iac.workspace.discover",
+					"iac_workspace", ws.ID, map[string]any{"path": m.Path, "backend_key": ws.BackendKey})
+				added = append(added, created{Path: m.Path, Name: name, Env: env, Key: ws.BackendKey})
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"created": added, "problems": problems, "repos": len(repos),
+		})
 	})(w, r)
 }
