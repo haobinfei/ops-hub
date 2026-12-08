@@ -1,12 +1,25 @@
 :root{
-  --bg:#F6F6F3; --surface:#FFFFFF; --surface-2:#FAFAF7;
-  --border:#E7E5DF; --border-2:#D6D3CA;
-  --text:#1D1D1B; --text-2:#6B6962; --text-3:#9A978E;
-  --accent:#185FA5; --accent-soft:#E9F2FB;
-  --ok:#0F6E56; --ok-soft:#E4F4EE;
-  --warn:#8A5209; --warn-soft:#FBF0DC;
-  --danger:#A32D2D; --danger-soft:#FBEBEB;
+  /* 品牌与中性色：方向 B（明亮专业 + 品牌强调） */
+  --brand:#2457D6; --brand-soft:#E8EEFF; --brand-hover:#1C47B4;
+  --bg:#F7F8FA; --surface:#FFFFFF; --surface-2:#F3F5F9;
+  --border:#E3E7EE; --border-2:#CFD6E2;
+  --text:#111827; --text-2:#5A6472; --text-3:#8A94A6;
+  /* 兼容旧变量名：现有样式无需改动即可继承新主题 */
+  --accent:var(--brand); --accent-soft:var(--brand-soft);
+  --ok:#0E7A5F; --ok-soft:#E3F6EF;
+  --warn:#9A5B08; --warn-soft:#FFF3DC;
+  --danger:#C0392B; --danger-soft:#FDECEA; --danger-border:#E8C4C4;
+  --divider:#EDF0F5;
+  --warn-border:#EFD9B2; --ok-border:#B7E0D0; --brand-border:#C9DFF3;
+  --overlay:rgba(29,29,27,.3); --overlay-soft:rgba(29,29,27,.16);
+  --toast-bg:#24241F; --toast-fg:#FFFFFF;
   --mono:ui-monospace,SFMono-Regular,Menlo,"Cascadia Code",monospace;
+  /* 字号 / 间距 / 圆角 / 阴影 / 动效 */
+  --fs-display:28px; --fs-h1:20px; --fs-h2:16px; --fs-h3:14px; --fs-body:13px; --fs-cap:12px; --fs-micro:11px;
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-6:24px; --sp-8:32px;
+  --r-sm:6px; --r-md:10px; --r-lg:14px; --r-pill:999px;
+  --sh-sm:0 1px 2px rgba(16,24,40,.05); --sh-md:0 4px 12px rgba(16,24,40,.08); --sh-lg:0 12px 32px rgba(16,24,40,.12);
+  --t-fast:120ms; --t-base:200ms; --t-slow:320ms; --ease:cubic-bezier(.2,.8,.2,1);
   /* 布局宽度：随视口分档放宽，避免高分辨率下内容只占中间一条 */
   --page-max:1720px;
   --pad-x:28px;
@@ -31,6 +44,7 @@ a{color:inherit}
 }
 .brand{width:208px;flex:0 0 208px;display:flex;align-items:center;gap:9px;padding-left:16px}
 .mark{width:26px;height:26px;border-radius:7px;background:var(--text);color:#fff;display:grid;place-items:center;font-family:var(--mono);font-size:10px;letter-spacing:.5px}
+.mark-logo{width:26px;height:26px;display:block;flex:0 0 auto}
 .bname{font-size:13px;font-weight:500;letter-spacing:.2px}
 
 .gsearch{flex:1;max-width:460px;position:relative}
@@ -174,6 +188,7 @@ tbody tr:hover{background:var(--surface-2)}
 .taskrow .ts{font-size:11px;color:var(--text-3);margin-top:1px}
 .taskrow .go{margin-left:auto}
 .dtag{font-size:10.5px;color:var(--text-3);border:1px solid var(--border);border-radius:4px;padding:0 5px;line-height:16px;flex:0 0 auto}
+.dtag.danger{color:var(--danger);border-color:var(--danger-border)}
 
 .tplgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:12px}
 .tpl{padding:13px 15px 12px}
@@ -362,4 +377,51 @@ tr.picked td,tr.picked:hover td{background:var(--accent-soft)}
   background:var(--surface);color:var(--text);cursor:pointer;min-width:160px;
 }
 .filterbar select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+
+/* ---- 暗色主题：token 覆写 ---- */
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0B1120; --surface:#111827; --surface-2:#1A2333;
+  --border:#26324A; --border-2:#35435E;
+  --text:#E8EDF7; --text-2:#A7B2C6; --text-3:#6B7891;
+  --brand:#5B8CFF; --brand-soft:#1B2A4A; --brand-hover:#7BA3FF;
+  --ok:#34D399; --ok-soft:#103A2E;
+  --warn:#FBBF24; --warn-soft:#3A2A0C;
+  --danger:#F87171; --danger-soft:#3D1A1A; --danger-border:#7A2E2E;
+  --divider:#1F2A3D;
+  --warn-border:#6B4A14; --ok-border:#1F5A47; --brand-border:#2C4B8F;
+  --overlay:rgba(0,0,0,.6); --overlay-soft:rgba(0,0,0,.35);
+  --toast-bg:#E8EDF7; --toast-fg:#0B1120;
+  --sh-sm:0 1px 2px rgba(0,0,0,.3); --sh-md:0 4px 12px rgba(0,0,0,.35); --sh-lg:0 12px 32px rgba(0,0,0,.45);
+}
+/* 暗色下收敛历史遗留的浅色硬编码值（页面级配色将在 M3/M4 逐页 token 化） */
+:root[data-theme="dark"] .gsearch input:focus,
+:root[data-theme="dark"] .gsearch .kbd,
+:root[data-theme="dark"] .results,
+:root[data-theme="dark"] .panel,
+:root[data-theme="dark"] .nav-item.active .nav-badge{background:var(--surface)}
+:root[data-theme="dark"] td,
+:root[data-theme="dark"] .taskrow,
+:root[data-theme="dark"] .caprow,
+:root[data-theme="dark"] .ptab td{border-color:var(--divider)}
+:root[data-theme="dark"] .capchip.no,
+:root[data-theme="dark"] .nav-badge,
+:root[data-theme="dark"] .pill.idle,
+:root[data-theme="dark"] .logbox,
+:root[data-theme="dark"] .lv-info{background:var(--surface-2)}
+:root[data-theme="dark"] .mark{color:var(--bg)}
+:root[data-theme="dark"] .toast{background:var(--toast-bg);color:var(--toast-fg)}
+:root[data-theme="dark"] .roleitem.on .rm{color:var(--brand)}
+:root[data-theme="dark"] .batchbar{border-color:var(--brand-border);color:var(--brand)}
+:root[data-theme="dark"] .ptab tr.chg td{background:var(--warn-soft)}
+:root[data-theme="dark"] .dnote.warn,
+:root[data-theme="dark"] .deny .hintbox{border-color:var(--warn-border);color:var(--warn)}
+:root[data-theme="dark"] .dnote.ok{border-color:var(--ok-border);color:var(--ok)}
+:root[data-theme="dark"] .ln .msg{color:var(--text-2)}
+:root[data-theme="dark"] .modal-bg{background:var(--overlay)}
+:root[data-theme="dark"] .dr-bg{background:var(--overlay-soft)}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;scroll-behavior:auto!important}
+}
 .filterbar .cnt{font-size:11.5px;color:var(--text-3)}

@@ -5,6 +5,10 @@ import Icon from './Icon.vue';
 import { store, can, roleLabel, initials, logout, closePanels } from '../lib/store';
 import { ALL_CAPS } from '../data/mock';
 import { ds } from '../lib/datasource';
+import { themeMode, isDark, cycleTheme } from '../lib/theme';
+import { Sun, Moon, Monitor } from '@lucide/vue';
+import logo from '../assets/logo.svg';
+import logoDark from '../assets/logo-dark.svg';
 
 const router = useRouter();
 const q = ref('');
@@ -25,6 +29,13 @@ const capCount = computed(() =>
   store.caps.includes('*') ? `全部 ${ALL_CAPS.length} 项` : `${store.caps.length} / ${ALL_CAPS.length}`,
 );
 const capHas = (c) => store.caps.includes('*') || store.caps.includes(c);
+
+const themeIcon = computed(() =>
+  themeMode.value === 'light' ? Sun : themeMode.value === 'dark' ? Moon : Monitor,
+);
+const themeTitle = computed(() =>
+  ({ light: '切换到暗色', dark: '跟随系统', system: '切换到亮色' })[themeMode.value],
+);
 
 function openResult(go) {
   q.value = '';
@@ -56,7 +67,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
 <template>
   <header class="topbar">
     <div class="brand">
-      <div class="mark">ops</div>
+      <img class="mark-logo" :src="isDark ? logoDark : logo" alt="运维中枢" />
       <div class="bname">运维中枢</div>
     </div>
 
@@ -89,6 +100,9 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
     </div>
 
     <div class="tools">
+      <button class="iconbtn" :title="themeTitle" @click.stop="cycleTheme">
+        <component :is="themeIcon" :size="16" :stroke-width="1.6" />
+      </button>
       <button class="iconbtn" title="账号" @click.stop="toggle('user')">
         <span class="avatar">{{ initials() }}</span>
       </button>

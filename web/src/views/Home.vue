@@ -86,7 +86,7 @@ const when = (s) => (s ? s.replace('T', ' ').slice(5, 16) : '');
       <div class="sec"><h2>活跃告警</h2><RouterLink to="/alert">全部</RouterLink></div>
       <template v-if="firingList.length">
         <div v-for="a in firingList" :key="a.fingerprint" class="taskrow">
-          <span class="dtag" style="color:var(--danger);border-color:#E8C4C4">{{ a.team_name || '告警' }}</span>
+          <span class="dtag danger">{{ a.team_name || '告警' }}</span>
           <div>
             <div class="tt">{{ a.rule_name }}</div>
             <div class="ts">
