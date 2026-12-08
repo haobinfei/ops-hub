@@ -110,6 +110,7 @@ const sevCls = (s) => (s === 'S1' || s === 'P1' ? 'p1' : s === 'S2' || s === 'P2
 // ---------- 规则 ----------
 const rules = ref([]);
 const groupFilter = ref('');
+const notifyFilter = ref('');   // page | ticket | evidence，空 = 全部
 const openExpr = ref('');
 const rulesLoading = ref(true);
 const rulesErr = ref('');
@@ -131,11 +132,57 @@ const ruleGroups = computed(() => {
   const m = {};
   for (const r of rules.value) {
     if (groupFilter.value && r.team_name !== groupFilter.value) continue;
+    if (notifyFilter.value && ruleMapOf(r).notify !== notifyFilter.value) continue;
     (m[r.team_name] = m[r.team_name] || []).push(r);
   }
   return m;
 });
 const ruleGroupNames = computed(() => Object.keys(ruleGroups.value).sort());
+
+// ---------- 规则 → 类别 / 响应级别（来自故障树的 fault_rule_map）----------
+// 规则页不再只列 expr：一条规则「算哪类故障、响了叫不叫人」才是值班时要看的。
+// 口径与后端 faulttree.Route 一致：glob 匹配、**长模式优先**。
+const ftRules = ref([]);
+const ftClasses = ref([]);
+const ftMapErr = ref('');
+async function loadFaultMap() {
+  ftMapErr.value = '';
+  try {
+    const d = await api.faultTree();
+    ftRules.value = d.rules || [];
+    ftClasses.value = d.classes || [];
+  } catch (e) {
+    // 映射读不到不影响规则本身展示，只在表头下面提示一句
+    ftMapErr.value = e.message || '类别映射读取失败';
+  }
+}
+
+const classNameOf = (id) => ftClasses.value.find((c) => c.id === id)?.name || '';
+function ruleMapOf(r) {
+  const name = r.name || r.id;
+  let best = null;
+  for (const m of ftRules.value) {
+    if (!m.pattern) continue;
+    if (!globMatch(m.pattern, name)) continue;
+    if (!best || m.pattern.length > best.pattern.length) best = m; // 长模式优先
+  }
+  return best || { class: '', notify: '' };
+}
+const NOTIFY_META = {
+  page: { cls: 'bad', label: 'page', tip: '建单 + 叫人' },
+  ticket: { cls: 'warn', label: 'ticket', tip: '建单不叫人' },
+  evidence: { cls: 'idle', label: 'evidence', tip: '不建单，只做证据' },
+};
+// 某条规则现在有几条在响（按 rule_id / rule_name 对齐 active 告警）
+function firingOf(r) {
+  return active.value.filter((x) => x.rule_id === r.id || x.rule_name === (r.name || r.id)).length;
+}
+// 其中被静默吞掉几条 —— 与「被抑制」同口径
+function silencedOf(r) {
+  return active.value.filter(
+    (x) => (x.rule_id === r.id || x.rule_name === (r.name || r.id)) && isSilenced(x),
+  ).length;
+}
 
 // ---------- 静默 ----------
 const silences = ref([]);
@@ -216,15 +263,26 @@ function globMatch(pattern, str) {
   return new RegExp('^' + re + '$').test(str);
 }
 
-// 这条告警是否被某条生效中的静默命中（多维度 AND，空维度不限制）
-function isSilenced(x) {
-  return silences.value.some((sn) => sn.active
+// 这条告警是否被某条静默命中（多维度 AND，空维度不限制）
+function silenceMatch(sn, x) {
+  return !!(sn.active
     && (!sn.rule_pattern || globMatch(sn.rule_pattern, x.rule_name || x.rule_id))
     && (!sn.team || sn.team === x.team_name)
     && (!sn.label_key || (x.labels?.[sn.label_key] || '') === sn.label_value));
 }
 
-onMounted(() => { load(); loadRules(); loadSilences(); });
+function isSilenced(x) {
+  return silences.value.some((sn) => silenceMatch(sn, x));
+}
+
+// 静默页：这条静默此刻吞掉了几条告警（PRD 子页里写的「被抑制条数」，
+// 现在只能按当前活跃告警算；历史累计需要后端按静默 id 统计，接口还没有）
+function silenceHits(sn) {
+  if (!sn.active) return null;
+  return active.value.filter((x) => silenceMatch(sn, x)).length;
+}
+
+onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); });
 </script>
 
 <template>
@@ -412,8 +470,24 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
           <option value="">全部团队</option>
           <option v-for="g in [...new Set(rules.map(r => r.team_name))]" :key="g" :value="g">{{ g }}</option>
         </select>
+        <span class="lbl">响应级别</span>
+        <select v-model="notifyFilter" aria-label="按响应级别过滤规则">
+          <option value="">全部</option>
+          <option value="page">page（建单 + 叫人）</option>
+          <option value="ticket">ticket（建单不叫人）</option>
+          <option value="evidence">evidence（只做证据）</option>
+        </select>
         <span class="cnt">共 {{ rules.length }} 条</span>
       </div>
+
+      <p v-if="ftMapErr" class="tiny mapwarn">
+        类别与响应级别读不到（{{ ftMapErr }}），下面的「类别 / 通知」列会显示 —。
+        <button class="btn ghost sm" @click="loadFaultMap">重试</button>
+      </p>
+      <p v-else class="tiny maphint">
+        类别与响应级别来自故障树的「规则 → 类别映射」（glob 匹配、长模式优先）。
+        一条规则最近 7 天的触发次数与误报标记需要 alertd 的历史统计接口，暂缺。
+      </p>
 
       <div v-if="rulesErr" class="card">
         <StateBlock kind="error" title="规则加载失败" :desc="rulesErr">
@@ -428,13 +502,20 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
           desc="core 需要挂载 alertd-rules ConfigMap 到 /etc/alerts。如果 ConfigMap 不存在，这里会是空的。"
         />
       </div>
+      <div v-else-if="!ruleGroupNames.length" class="card">
+        <StateBlock kind="empty" title="没有符合筛选的规则" desc="换个团队或把响应级别改回「全部」。" />
+      </div>
       <template v-else>
         <div v-for="g in ruleGroupNames" :key="g" class="card mb-3">
           <div class="sec"><h2>{{ g }}</h2><span class="tiny">{{ ruleGroups[g].length }} 条</span></div>
           <div class="tablewrap">
             <table>
               <thead>
-                <tr><th>规则</th><th style="width:70px">级别</th><th style="width:70px" class="num">for</th><th style="width:80px">数据源</th><th style="width:70px">状态</th></tr>
+                <tr>
+                  <th>规则</th><th style="width:110px">类别</th><th style="width:96px">通知</th>
+                  <th style="width:70px">级别</th><th style="width:70px" class="num">for</th>
+                  <th style="width:116px" class="num">当前在响</th><th style="width:70px">状态</th>
+                </tr>
               </thead>
               <tbody>
                 <template v-for="r in ruleGroups[g]" :key="r.id">
@@ -443,15 +524,30 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
                       <div class="cell-main">{{ r.name || r.id }}</div>
                       <div v-if="r.summary" class="cell-sub">{{ r.summary }}</div>
                     </td>
+                    <td>
+                      <span v-if="ruleMapOf(r).class" class="capchip">{{ classNameOf(ruleMapOf(r).class) || ruleMapOf(r).class }}</span>
+                      <span v-else class="tiny">—</span>
+                    </td>
+                    <td>
+                      <span v-if="NOTIFY_META[ruleMapOf(r).notify]" class="pill"
+                            :class="NOTIFY_META[ruleMapOf(r).notify].cls"
+                            :title="NOTIFY_META[ruleMapOf(r).notify].tip">
+                        {{ NOTIFY_META[ruleMapOf(r).notify].label }}
+                      </span>
+                      <span v-else class="tiny">—</span>
+                    </td>
                     <td><span class="pill" :class="r.severity === 'S1' ? 'bad' : r.severity === 'S2' ? 'warn' : 'idle'">{{ r.severity }}</span></td>
                     <td class="mono dim num">{{ r.for_sec ? r.for_sec + 's' : '—' }}</td>
-                    <td class="dim">{{ r.datasource || 'vm' }}</td>
+                    <td class="num">
+                      <span class="mono">{{ firingOf(r) }}</span>
+                      <div v-if="silencedOf(r)" class="tiny">静默 {{ silencedOf(r) }}</div>
+                    </td>
                     <td><span class="pill" :class="r.enabled ? 'ok' : 'idle'">{{ r.enabled ? '启用' : '停用' }}</span></td>
                   </tr>
                   <tr v-if="openExpr === r.id">
-                    <td colspan="5" class="expr">
+                    <td colspan="7" class="expr">
                       <pre class="mono">{{ r.expr }}</pre>
-                      <div class="tiny">id={{ r.id }}</div>
+                      <div class="tiny">id={{ r.id }} · 数据源 {{ r.datasource || 'vm' }} · 团队 {{ r.team_name || '—' }}</div>
                     </td>
                   </tr>
                 </template>
@@ -483,7 +579,8 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
             <thead>
               <tr>
                 <th style="width:90px">状态</th><th>规则模式</th><th style="width:110px">团队</th>
-                <th style="width:150px">标签</th><th style="width:160px">到期</th><th>原因</th>
+                <th style="width:150px">标签</th><th style="width:160px">到期</th>
+                <th style="width:96px" class="num">当前命中</th><th>原因</th>
                 <th style="width:110px">创建人</th><th style="width:80px"></th>
               </tr>
             </thead>
@@ -494,6 +591,12 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
                 <td class="dim">{{ sn.team || '—' }}</td>
                 <td class="mono dim">{{ sn.label_key ? sn.label_key + '=' + sn.label_value : '—' }}</td>
                 <td class="dim mono">{{ fmtTime(sn.ends_at) }}</td>
+                <td class="num">
+                  <span v-if="silenceHits(sn) !== null" class="mono" :title="`当前有 ${silenceHits(sn)} 条活跃告警落在本静默内`">
+                    {{ silenceHits(sn) }}
+                  </span>
+                  <span v-else class="tiny">—</span>
+                </td>
                 <td class="dim">{{ sn.reason || '—' }}</td>
                 <td class="dim">{{ sn.created_by }}</td>
                 <td class="num">
@@ -503,6 +606,10 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
             </tbody>
           </table>
         </div>
+        <p class="tiny silnote">
+          「当前命中」是此刻落在该静默内的活跃告警数（按规则 glob + 团队 + 标签判定，与后端抑制口径一致）；
+          静默期间累计吞掉多少条要后端按静默 id 统计历史事件，接口还没有。
+        </p>
       </div>
     </template>
 
@@ -560,8 +667,7 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
 </template>
 
 <style scoped>
-/* 降噪漏斗：4 段 + 箭头。窄屏隐藏箭头（纯装饰），卡片自动换行 */
-.funnel { display: flex; align-items: stretch; gap: 10px; padding: 14px 18px 0; flex-wrap: wrap; }
+/* 降噪漏斗：4 段 + 箭头。窄屏隐藏箭头（纯装饰），卡片自动换行 */.funnel { display: flex; align-items: stretch; gap: 10px; padding: 14px 18px 0; flex-wrap: wrap; }
 .fstep {
   flex: 1 1 150px; min-width: 0;
   border: 1px solid var(--border); border-radius: var(--r-md);
@@ -575,6 +681,10 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
 .fstep.pending .fv { color: var(--text-3); }
 .farrow { align-self: center; color: var(--text-3); font-size: 14px; flex: 0 0 auto; }
 .funnelnote { padding: 10px 18px 14px; line-height: 1.6; }
+/* 规则页的映射说明：正常态低调，读不到映射时才显眼 */
+.maphint { margin: -6px 0 12px; line-height: 1.6; }
+.mapwarn { margin: -6px 0 12px; color: var(--warn); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.silnote { padding: 10px 18px 14px; line-height: 1.6; }
 @media (max-width: 1279px) {
   .farrow { display: none; }
 }
