@@ -4,11 +4,11 @@ defineProps({ page: { type: Object, required: true } });
 
 <template>
   <div class="card tpanel">
-    <div style="display:flex;align-items:center;gap:8px">
+    <div class="inline">
       <span class="dtag">待建</span>
-      <span style="font-size:13px;font-weight:500">{{ page.n }}</span>
+      <span class="fs-13 fw-5">{{ page.n }}</span>
     </div>
-    <p class="tiny" style="margin-top:8px">这一页还不在原型里。按现在的设计，它至少要包含：</p>
+    <p class="tiny mt-2">这一页还不在原型里。按现在的设计，它至少要包含：</p>
     <ul class="tlist">
       <li v-for="(line, i) in page.d || []" :key="i">{{ line }}</li>
     </ul>

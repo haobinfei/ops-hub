@@ -21,7 +21,7 @@ const origin = window.location.origin;
 
 
 // ---------- 团队（core ListTeams：成员 + namespace 归属） ----------
-const teamLoading = ref(false);
+// 团队与角色共用一次 loadAccess：accessLoading / accessErr 也是两处共用
 // 每个团队一份「加成员」输入状态，避免两个团队块共用同一输入框
 const teamInputs = reactive({});
 let memberSearchTimer = null;
@@ -102,16 +102,18 @@ async function removeMember(team, member) {
 // ---------- 用户（authd） ----------
 const users = ref([]);
 const loading = ref(false);
+const usersErr = ref('');
 const creating = ref(false);
 const form = reactive({ email: '', name: '', password: '', role: 'user' });
 
 async function loadUsers() {
   loading.value = true;
+  usersErr.value = '';
   try {
     const d = await api.listUsers();
     users.value = d.users || [];
   } catch (e) {
-    toast(e.message || '加载用户失败', 'bad');
+    usersErr.value = e.message || '加载用户失败';
   } finally {
     loading.value = false;
   }
@@ -157,18 +159,20 @@ async function resetPassword(u) {
 // ---------- 权限（core） ----------
 const access = ref({ roles: {}, groups: [], bindings: [] });
 const accessLoading = ref(false);
+const accessErr = ref('');
 const roleId = ref('');
 const newBinding = ref(null);
 const nsDraft = reactive({});
 
 async function loadAccess() {
   accessLoading.value = true;
+  accessErr.value = '';
   try {
     access.value = await api.access();
     const names = Object.keys(access.value.roles || {});
     if (!roleId.value && names.length) roleId.value = names[0];
   } catch (e) {
-    toast(e.message || '加载权限失败', 'bad');
+    accessErr.value = e.message || '加载权限失败';
   } finally {
     accessLoading.value = false;
   }
@@ -241,6 +245,7 @@ async function detachNs(team, ns) {
 // ---------- 变更记录（core_audit） ----------
 const audit = ref([]);
 const auditLoading = ref(false);
+const auditErr = ref('');
 
 const ACTION_META = {
   'rbac.grant': { label: '授权', cls: 'ok' },
@@ -270,11 +275,12 @@ function detailText(d) {
 
 async function loadAudit() {
   auditLoading.value = true;
+  auditErr.value = '';
   try {
     const d = await api.listAudit(50);
     audit.value = d.events || [];
   } catch (e) {
-    toast(e.message || '加载变更记录失败', 'bad');
+    auditErr.value = e.message || '加载变更记录失败';
   } finally {
     auditLoading.value = false;
   }
@@ -282,15 +288,21 @@ async function loadAudit() {
 
 // ---------- OIDC 客户端（authd） ----------
 const clients = ref([]);
+const clientsLoading = ref(false);
+const clientsErr = ref('');
 const newClient = ref(null);
 const issuedSecret = ref('');
 
 async function loadClients() {
+  clientsLoading.value = true;
+  clientsErr.value = '';
   try {
     const d = await api.listClients();
     clients.value = d.clients || [];
   } catch (e) {
-    toast(e.message || '加载客户端失败', 'bad');
+    clientsErr.value = e.message || '加载客户端失败';
+  } finally {
+    clientsLoading.value = false;
   }
 }
 
@@ -381,8 +393,8 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
     </PageHead>
 
     <div v-if="!can('iam:manage')" class="card tpanel">
-      <div style="font-size:13px;font-weight:500">你没有 iam:manage</div>
-      <p class="tiny" style="margin-top:6px">导航里也不会出现这一项。壳只做可见性，接口侧独立校验。</p>
+      <div class="np-title">你没有 iam:manage</div>
+      <p class="tiny np-desc">导航里也不会出现这一项。壳只做可见性，接口侧独立校验。</p>
     </div>
 
     <template v-else>
@@ -410,7 +422,7 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
             <tbody>
               <tr v-for="u in users" :key="u.id" :class="{ umuted: u.status !== 'active' }">
                 <td>
-                  <div style="display:flex;align-items:center;gap:8px">
+                  <div class="inline">
                     <span class="avatar">{{ (u.name || u.email).charAt(0) }}</span>
                     <div>
                       <div class="cell-main">{{ u.name || '—' }}<span v-if="u.id === store.me?.id" class="tiny"> 当前登录</span></div>
@@ -437,7 +449,14 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
                   <button class="btn ghost sm" @click="resetPassword(u)">重置密码</button>
                 </td>
               </tr>
-              <tr v-if="loading">
+              <tr v-if="usersErr">
+                <td colspan="5">
+                  <StateBlock kind="error" title="用户列表加载失败" :desc="usersErr">
+                    <button class="btn ghost sm" @click="loadUsers">重试</button>
+                  </StateBlock>
+                </td>
+              </tr>
+              <tr v-else-if="loading">
                 <td colspan="5"><StateBlock kind="loading" :rows="3" /></td>
               </tr>
               <tr v-else-if="!users.length">
@@ -461,50 +480,56 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
             <h2>团队</h2>
             <span class="tiny">成员多对多：一个人可属多个团队，负责人是成员的一种角色</span>
           </div>
-          <div v-if="!access.groups.length && !teamLoading" class="empty">还没有团队。</div>
+          <div v-if="accessErr">
+            <StateBlock kind="error" title="团队加载失败" :desc="accessErr">
+              <button class="btn ghost sm" @click="loadAccess">重试</button>
+            </StateBlock>
+          </div>
+          <StateBlock v-else-if="accessLoading" kind="loading" variant="card" :rows="2" />
+          <StateBlock
+            v-else-if="!access.groups.length" kind="empty" title="还没有团队"
+            desc="团队是唯一的身份单元：先建团队，再把人和命名空间挂上去。"
+          />
 
-          <div v-for="t in access.groups" :key="t.name" style="border-bottom:1px solid var(--border-2);padding:16px 0">
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-              <span style="font-size:15px;font-weight:600">{{ t.name }}</span>
+          <div v-for="t in access.groups" :key="t.name" class="team-block">
+            <div class="team-head">
+              <span class="team-name">{{ t.name }}</span>
               <span class="pill idle">{{ t.source }}</span>
               <span class="tiny" v-if="t.description">{{ t.description }}</span>
             </div>
 
             <!-- 成员列表 -->
-            <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
-              <div v-for="m in t.members" :key="m.user_id"
-                   style="display:flex;align-items:center;gap:12px;padding:8px 12px;border:1px solid var(--border-2);border-radius:8px">
-                <span class="avatar" style="width:32px;height:32px;font-size:14px;flex:0 0 auto">{{ (m.name || m.email).charAt(0) }}</span>
-                <div style="flex:1;min-width:0">
-                  <div style="font-size:14px;font-weight:500">{{ m.name || m.email }}</div>
-                  <div class="mono" style="font-size:12px;color:var(--text-3)">{{ m.email }}</div>
+            <div class="member-list">
+              <div v-for="m in t.members" :key="m.user_id" class="member-row">
+                <span class="avatar avatar-lg">{{ (m.name || m.email).charAt(0) }}</span>
+                <div class="member-mid">
+                  <div class="member-name">{{ m.name || m.email }}</div>
+                  <div class="mono member-mail">{{ m.email }}</div>
                 </div>
-                <select class="sel" :value="m.role" @change="setRole(t, m, $event.target.value)"
-                        style="width:96px;height:30px;font-size:13px">
+                <select class="sel sel-role" :value="m.role" @change="setRole(t, m, $event.target.value)">
                   <option value="owner">负责人</option>
                   <option value="member">成员</option>
                 </select>
                 <button class="btn ghost sm" @click="removeMember(t, m)">移除</button>
               </div>
-              <div v-if="!t.members.length" class="tiny" style="padding:6px 0">还没有成员</div>
+              <div v-if="!t.members.length" class="tiny member-none">还没有成员</div>
             </div>
 
             <!-- 加成员：按 email/name 搜索（每个团队独立输入） -->
-            <div style="display:flex;gap:10px;align-items:flex-start">
-              <div style="flex:1;position:relative">
-                <input v-model="inputOf(t).query" placeholder="输入姓名或邮箱搜索用户…"
-                       @input="onMemberQuery(t)"
-                       style="width:100%;height:34px;padding:0 12px;font-size:13px;border:1px solid var(--border-2);border-radius:8px" />
+            <div class="team-add">
+              <div class="team-search">
+                <input v-model="inputOf(t).query" class="input team-search-input" placeholder="输入姓名或邮箱搜索用户…"
+                       @input="onMemberQuery(t)" />
                 <div v-if="inputOf(t).candidates.length" class="member-dropdown">
                   <div v-for="u in inputOf(t).candidates" :key="u.id" class="member-option"
                        @click="pickMember(t, u)">
-                    <span class="avatar" style="width:24px;height:24px;font-size:12px">{{ (u.name || u.email).charAt(0) }}</span>
-                    <span style="font-weight:500">{{ u.name || u.email }}</span>
-                    <span class="mono" style="color:var(--text-3);font-size:12px">{{ u.email }}</span>
+                    <span class="avatar avatar-sm">{{ (u.name || u.email).charAt(0) }}</span>
+                    <span class="fw-5">{{ u.name || u.email }}</span>
+                    <span class="mono c-3 fs-12">{{ u.email }}</span>
                   </div>
                 </div>
               </div>
-              <select v-model="inputOf(t).role" class="sel" style="width:96px;height:34px;font-size:13px">
+              <select v-model="inputOf(t).role" class="sel sel-add">
                 <option value="member">成员</option>
                 <option value="owner">负责人</option>
               </select>
@@ -513,23 +538,22 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
             </div>
 
             <!-- 资源作用域（namespace 归属） -->
-            <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border-2)">
-              <div class="tiny" style="margin-bottom:6px">资源作用域（命名空间）</div>
-              <div v-if="t.namespaces.length" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-                <span v-for="ns in t.namespaces" :key="ns" class="capchip"
-                      style="cursor:pointer" :title="'点击解除'" @click="detachNs(t, ns)">{{ ns }} ×</span>
+            <div class="ns-block">
+              <div class="tiny mb-6">资源作用域（命名空间）</div>
+              <div v-if="t.namespaces.length" class="ns-list">
+                <span v-for="ns in t.namespaces" :key="ns" class="capchip ns-chip"
+                      :title="'点击解除'" @click="detachNs(t, ns)">{{ ns }} ×</span>
               </div>
-              <div v-else class="tiny" style="color:var(--text-3)">尚未挂载命名空间</div>
-              <div style="display:flex;gap:6px;margin-top:6px">
-                <input v-model="nsDraft[t.name]" placeholder="namespace，如 serving"
-                       @keyup.enter="attachNs(t)"
-                       style="flex:1;height:32px;padding:0 10px;font-size:13px;border:1px solid var(--border-2);border-radius:8px" />
+              <div v-else class="tiny c-3">尚未挂载命名空间</div>
+              <div class="ns-add">
+                <input v-model="nsDraft[t.name]" class="input ns-input" placeholder="namespace，如 serving"
+                       @keyup.enter="attachNs(t)" />
                 <button class="btn ghost sm" @click="attachNs(t)">挂载</button>
               </div>
             </div>
           </div>
         </div>
-        <p class="tiny" style="margin-top:10px">
+        <p class="tiny mt-10">
           团队是唯一身份：成员（<span class="mono">group_members</span>，负责人是 role=owner 的成员）
           与资源作用域（namespace 归属）都在这里管理。
         </p>
@@ -537,13 +561,20 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
 
       <!-- 角色与权限 -->
       <template v-else-if="tab === 'roles'">
+        <div v-if="accessErr" class="card mb-3">
+          <StateBlock kind="error" title="角色与权限加载失败" :desc="accessErr">
+            <button class="btn ghost sm" @click="loadAccess">重试</button>
+          </StateBlock>
+        </div>
+
         <!-- 角色 -->
-        <div class="card" style="margin-bottom:12px">
+        <div v-else class="card mb-3">
           <div class="sec">
             <h2>角色</h2>
             <span class="tiny">只读 —— 定义在 internal/core/authz/roles.yaml，改它走 PR</span>
           </div>
-          <div class="pmwrap">
+          <StateBlock v-if="accessLoading" kind="loading" variant="card" :rows="2" />
+          <div v-else class="pmwrap">
             <div class="rolelist">
               <div
                 v-for="name in roleNames"
@@ -605,12 +636,18 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
                 </td>
                 <td class="dim">{{ b.granted_by }}</td>
                 <td class="dim">{{ b.granted_at }}</td>
-                <td style="text-align:right">
+                <td class="ta-r">
                   <button class="btn ghost sm" @click="removeBinding(b)">撤销</button>
                 </td>
               </tr>
-              <tr v-if="!access.bindings.length && !accessLoading">
-                <td colspan="6"><div class="empty">还没有任何授权。没有绑定的人登录后什么都看不见。</div></td>
+              <tr v-if="accessLoading">
+                <td colspan="6"><StateBlock kind="loading" :rows="3" /></td>
+              </tr>
+              <tr v-else-if="!access.bindings.length">
+                <td colspan="6">
+                  <StateBlock kind="empty" title="还没有任何授权"
+                              desc="没有绑定的人登录后什么都看不见。" />
+                </td>
               </tr>
             </tbody>
           </table>
@@ -619,13 +656,13 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
 
       <!-- 应用接入 -->
       <template v-else-if="tab === 'clients'">
-        <div class="card" style="padding:14px 16px;margin-bottom:12px">
-          <div style="display:flex;align-items:center;gap:8px">
-            <span style="font-size:12.5px;font-weight:500">authd 自己是 OIDC Provider</span>
+        <div class="card pad-2 mb-3">
+          <div class="inline">
+            <span class="fs-125 fw-5">authd 自己是 OIDC Provider</span>
             <span class="dtag">issuer</span>
           </div>
-          <p class="tiny" style="margin-top:4px">接一个新系统要三件事：这里注册 → 对方配 issuer/clientID/clientSecret → 回调地址对得上。</p>
-          <div class="mono" style="font-size:11px;line-height:1.95;margin-top:8px;color:var(--text-2)">
+          <p class="tiny mt-1">接一个新系统要三件事：这里注册 → 对方配 issuer/clientID/clientSecret → 回调地址对得上。</p>
+          <div class="mono issuer">
             issuer&nbsp;&nbsp;&nbsp;&nbsp;{{ origin }}<br />
             discovery&nbsp;{{ origin }}/.well-known/openid-configuration<br />
             jwks&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{{ origin }}/.well-known/jwks.json
@@ -650,22 +687,35 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
                 <td>
                   <span class="pill" :class="c.public ? 'warn' : 'ok'">{{ c.public ? 'public + PKCE' : 'confidential' }}</span>
                 </td>
-                <td class="dim mono" style="font-size:11px;word-break:break-all;max-width:260px">
+                <td class="dim mono redirect">
                   {{ c.redirect_uris.join('  ') }}
                 </td>
-                <td>
-                  <span v-for="sc in c.scopes" :key="sc" class="capchip" style="margin:0 4px 4px 0">{{ sc }}</span>
+                <td class="scopes">
+                  <span v-for="sc in c.scopes" :key="sc" class="capchip">{{ sc }}</span>
                 </td>
-                <td style="text-align:right">
+                <td class="ta-r">
                   <button class="btn ghost sm" @click="removeClient(c)">删除</button>
                 </td>
               </tr>
-              <tr v-if="!clients.length">
-                <td colspan="5"><div class="empty">还没有客户端。接第一个系统时在这里注册。</div></td>
+              <tr v-if="clientsLoading">
+                <td colspan="5"><StateBlock kind="loading" :rows="3" /></td>
+              </tr>
+              <tr v-else-if="clientsErr">
+                <td colspan="5">
+                  <StateBlock kind="error" title="客户端列表加载失败" :desc="clientsErr">
+                    <button class="btn ghost sm" @click="loadClients">重试</button>
+                  </StateBlock>
+                </td>
+              </tr>
+              <tr v-else-if="!clients.length">
+                <td colspan="5">
+                  <StateBlock kind="empty" title="还没有客户端"
+                              desc="接第一个系统时在这里注册。" />
+                </td>
               </tr>
             </tbody>
           </table>
-          <div class="capnote" style="padding:10px 16px">
+          <div class="capnote note-pad">
             confidential 客户端的 secret 只在创建时返回一次，库里存 bcrypt，丢了只能删了重建。
             public 客户端（SPA/CLI）没有 secret，必须用 PKCE。
           </div>
@@ -685,21 +735,34 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
             </thead>
             <tbody>
               <tr v-for="(e, i) in audit" :key="i">
-                <td class="mono dim" style="font-size:11.5px">{{ e.at }}</td>
+                <td class="mono dim fs-115">{{ e.at }}</td>
                 <td><span class="pill" :class="actionCls(e.action)">{{ actionLabel(e.action) }}</span></td>
                 <td class="dim">{{ e.actor }}</td>
                 <td>
-                  <div class="cell-main" style="font-size:12.5px">{{ e.object }}</div>
+                  <div class="cell-main fs-125">{{ e.object }}</div>
                   <div class="cell-sub mono">{{ e.object_id ? e.object_id.slice(0, 8) : '—' }}</div>
                 </td>
-                <td class="dim mono" style="font-size:11px">{{ detailText(e.detail) }}</td>
+                <td class="dim mono fs-11">{{ detailText(e.detail) }}</td>
               </tr>
-              <tr v-if="!audit.length && !auditLoading">
-                <td colspan="5"><div class="empty">还没有记录。授权、撤销、审批都会写进这里。</div></td>
+              <tr v-if="auditLoading">
+                <td colspan="5"><StateBlock kind="loading" :rows="4" /></td>
+              </tr>
+              <tr v-else-if="auditErr">
+                <td colspan="5">
+                  <StateBlock kind="error" title="变更记录加载失败" :desc="auditErr">
+                    <button class="btn ghost sm" @click="loadAudit">重试</button>
+                  </StateBlock>
+                </td>
+              </tr>
+              <tr v-else-if="!audit.length">
+                <td colspan="5">
+                  <StateBlock kind="empty" title="还没有记录"
+                              desc="授权、撤销、审批都会写进这里。" />
+                </td>
               </tr>
             </tbody>
           </table>
-          <div class="capnote" style="padding:10px 16px">
+          <div class="capnote note-pad">
             权限变更和审批决策共用这一张表。登录事件不在这里 —— 它们归 authd 的 login_events。
           </div>
         </div>
@@ -739,15 +802,14 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
           <div class="fld"><label>显示名</label><input v-model="newClient.name" placeholder="Grafana" /></div>
           <div class="fld">
             <label>回调地址（一行一个，必须精确匹配）</label>
-            <textarea v-model="newClient.redirect_uris" rows="2"
-                      placeholder="https://grafana.ss-vip.cn/login/generic_oauth"
-                      style="width:100%;padding:7px 10px;font-family:var(--mono);font-size:11.5px;border:1px solid var(--border-2);border-radius:8px"></textarea>
+            <textarea v-model="newClient.redirect_uris" rows="2" class="code"
+                      placeholder="https://grafana.ss-vip.cn/login/generic_oauth"></textarea>
           </div>
           <div class="fld">
             <label>scopes（空格分隔）</label>
             <input v-model="newClient.scopes" />
           </div>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px">
+          <label class="check">
             <input type="checkbox" v-model="newClient.public" />
             public 客户端（无 secret，必须 PKCE；SPA / CLI 选这个）
           </label>
@@ -764,7 +826,7 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
       <div class="modal">
         <h3>客户端密钥（只显示这一次）</h3>
         <div class="mb">
-          <p class="tiny" style="margin-bottom:8px">关掉这个框就再也看不到了，库里只有 bcrypt 哈希。现在复制给对接方。</p>
+          <p class="tiny mb-2">关掉这个框就再也看不到了，库里只有 bcrypt 哈希。现在复制给对接方。</p>
           <div class="mono codeblock">{{ issuedSecret }}</div>
         </div>
         <div class="mf">
@@ -823,15 +885,54 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
 </template>
 
 <style scoped>
+/* 团队块：一个团队一张卡内的一段，块间用底线分隔（左右留白与 .sec 对齐） */
+.team-block { border-bottom: 1px solid var(--border-2); padding: 16px 18px; }
+.team-block:last-child { border-bottom: none; padding-bottom: 4px; }
+.team-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.team-name { font-size: 15px; font-weight: 600; }
+
+.member-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.member-row {
+  display: flex; align-items: center; gap: 12px; padding: 8px 12px;
+  border: 1px solid var(--border-2); border-radius: var(--r-sm);
+}
+.member-none { padding: 6px 0; }
+.member-mid { flex: 1; min-width: 0; }
+.member-name { font-size: 14px; font-weight: 500; }
+.member-mail { font-size: 12px; }
+
+.avatar-lg { width: 32px; height: 32px; font-size: 14px; flex: 0 0 auto; }
+.avatar-sm { width: 24px; height: 24px; font-size: 12px; }
+
+.sel-role { width: 96px; height: 30px; font-size: 13px; }
+.sel-add { width: 96px; }
+
+.team-add { display: flex; gap: 10px; align-items: flex-start; }
+.team-search { flex: 1; position: relative; }
+.team-search-input { width: 100%; }
+
+/* 资源作用域 */
+.ns-block { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border-2); }
+.ns-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.ns-chip { cursor: pointer; }
+.ns-add { display: flex; gap: 6px; margin-top: 6px; }
+.ns-input { flex: 1; }
+
+/* 应用接入：issuer 三行、回调地址会被长 URL 撑开 */
+.issuer { font-size: 11px; line-height: 1.95; margin-top: 8px; color: var(--text-2); }
+.redirect { font-size: 11px; word-break: break-all; max-width: 260px; }
+.scopes .capchip { margin: 0 4px 4px 0; }
+.note-pad { padding: 10px 16px; }
+
 .member-dropdown {
   position: absolute;
-  top: 38px;
+  top: 36px;
   left: 0;
   right: 0;
-  background: var(--bg-1);
+  background: var(--bg-1, var(--surface));
   border: 1px solid var(--border-2);
-  border-radius: 8px;
-  box-shadow: 0 6px 20px rgba(0,0,0,0.08);
+  border-radius: var(--r-sm);
+  box-shadow: var(--sh-md);
   z-index: 10;
   max-height: 240px;
   overflow-y: auto;
@@ -844,5 +945,9 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
   cursor: pointer;
   font-size: 13px;
 }
-.member-option:hover { background: var(--bg-2); }
+.member-option:hover { background: var(--surface-2); }
+
+/* 无权限占位 */
+.np-title { font-size: 13px; font-weight: 500; }
+.np-desc { margin-top: 6px; }
 </style>

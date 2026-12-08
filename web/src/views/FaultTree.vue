@@ -4,12 +4,14 @@ import { VueFlow, useVueFlow } from '@vue-flow/core';
 import '@vue-flow/core/dist/style.css';
 import '@vue-flow/core/dist/theme-default.css';
 import PageHead from '../components/PageHead.vue';
+import StateBlock from '../components/StateBlock.vue';
 import { api } from '../lib/api';
 import { useEsc } from '../lib/useEsc';
 import { toast } from '../lib/store';
 
 // ---------- 状态 ----------
 const loading = ref(false);
+const err = ref('');
 const classes = ref([]);   // fault_classes
 const edges = ref([]);     // fault_edges
 const rules = ref([]);     // fault_rule_map
@@ -82,6 +84,7 @@ function buildGraph() {
 // ---------- 加载 ----------
 async function load() {
   loading.value = true;
+  err.value = '';
   try {
     const d = await api.faultTree();
     classes.value = d.classes || [];
@@ -89,7 +92,8 @@ async function load() {
     rules.value = d.rules || [];
     buildGraph();
   } catch (e) {
-    toast(e.message || '加载失败', 'bad');
+    // 失败要能就地重试：画布空着和「一条数据都没有」长得一样，只弹 toast 会让人以为树是空的
+    err.value = e.message || '加载失败';
   } finally {
     loading.value = false;
   }
@@ -157,6 +161,12 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
       <button class="btn sm" @click="load">刷新</button>
     </PageHead>
 
+    <div v-if="err" class="card mb-3">
+      <StateBlock kind="error" title="故障树加载失败" :desc="err">
+        <button class="btn ghost sm" @click="load">重试</button>
+      </StateBlock>
+    </div>
+
     <div class="ft-layout">
       <!-- 画布 -->
       <div class="ft-canvas">
@@ -172,8 +182,11 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
         >
           <template #node-custom v-if="false" />
         </VueFlow>
-        <div v-else-if="loading" class="empty">加载中…</div>
-        <div v-else class="empty">还没有故障类别</div>
+        <StateBlock v-else-if="loading" kind="loading" variant="card" :rows="2" />
+        <StateBlock
+          v-else kind="empty" title="还没有故障类别"
+          desc="先点右上角「＋ 类别」建一个，再把告警模式映射到它，下面的分诊才有依据。"
+        />
       </div>
 
       <!-- 右侧属性面板 -->
@@ -208,7 +221,7 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
     </div>
 
     <!-- 规则映射（点开管理） -->
-    <div class="card" style="margin-top:14px">
+    <div class="card ft-sec">
       <div class="sec"><h2>规则 → 类别映射</h2><span class="tiny">glob 模式（* 通配），长模式优先；evidence 的告警不建单，挂宿主单或建孤儿单</span></div>
       <table>
         <thead><tr><th>模式</th><th>类别</th><th style="width:170px">响应级别</th><th></th></tr></thead>
@@ -224,7 +237,7 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
                 <option value="evidence">evidence（不建单，只做证据）</option>
               </select>
             </td>
-            <td style="text-align:right">
+            <td class="ta-r">
               <button class="btn ghost sm" @click="api.deleteFaultRule(r.pattern).then(load)">删除</button>
             </td>
           </tr>
@@ -243,7 +256,7 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
                 <option value="evidence">evidence</option>
               </select>
             </td>
-            <td style="text-align:right">
+            <td class="ta-r">
               <button class="btn sm" :disabled="!newRule.pattern || !newRule.class"
                       @click="api.upsertFaultRule({ ...newRule }).then(() => { newRule = { pattern: '', class: '', notify: 'page' }; load(); })">添加</button>
             </td>
@@ -253,7 +266,7 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
     </div>
 
     <!-- 类别关系：因果 / 抑制 -->
-    <div class="card" style="margin-top:14px">
+    <div class="card ft-sec">
       <div class="sec"><h2>类别关系</h2><span class="tiny">causes=导致（仍建单）；suppresses=抑制（下游不建单，必须同维度）</span></div>
       <table>
         <thead><tr><th>上游</th><th>下游</th><th style="width:150px">类型</th><th style="width:120px">同维度</th><th>备注</th><th></th></tr></thead>
@@ -269,7 +282,7 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
             </td>
             <td><input v-model="e.equal" placeholder="node" @change="saveEdge(e)" style="width:100%" /></td>
             <td class="tiny">{{ e.note }}</td>
-            <td style="text-align:right">
+            <td class="ta-r">
               <button class="btn ghost sm" @click="api.deleteFaultEdge(e.from, e.to).then(load)">删除</button>
             </td>
           </tr>
@@ -294,7 +307,7 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
             </td>
             <td><input v-model="newEdge.equal" placeholder="node" style="width:100%" /></td>
             <td class="tiny">抑制边必填维度</td>
-            <td style="text-align:right"><button class="btn sm" @click="addEdge">添加</button></td>
+            <td class="ta-r"><button class="btn sm" @click="addEdge">添加</button></td>
           </tr>
         </tbody>
       </table>
@@ -331,4 +344,5 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
 .ft-side .fld { margin-bottom: 10px; }
 .ft-side label { display: block; font-size: 12px; color: var(--text-3); margin-bottom: 4px; }
 .ft-side textarea, .ft-side input { width: 100%; }
+.ft-sec { margin-top: 14px; }
 </style>
