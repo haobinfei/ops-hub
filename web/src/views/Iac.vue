@@ -11,6 +11,7 @@ import StatusPill from '../components/StatusPill.vue';
 import { byKey } from '../domains';
 import { ds } from '../lib/datasource';
 import { can, toast } from '../lib/store';
+import { useEsc } from '../lib/useEsc';
 
 const route = useRoute();
 const router = useRouter();
@@ -478,6 +479,11 @@ const shownRuns = computed(() =>
   showSuperseded.value ? runs.value : runs.value.filter((r) => r.state !== 'superseded')
 );
 const supersededCount = computed(() => runs.value.filter((r) => r.state === 'superseded').length);
+
+// 三个弹窗统一 Esc 关闭
+useEsc(() => !!selected.value, () => { selected.value = null; });
+useEsc(() => !!typesOpen.value, () => { typesOpen.value = false; });
+useEsc(() => !!acOpen.value, () => { acOpen.value = false; });
 </script>
 
 <template>

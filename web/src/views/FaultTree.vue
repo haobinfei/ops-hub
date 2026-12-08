@@ -5,6 +5,7 @@ import '@vue-flow/core/dist/style.css';
 import '@vue-flow/core/dist/theme-default.css';
 import PageHead from '../components/PageHead.vue';
 import { api } from '../lib/api';
+import { useEsc } from '../lib/useEsc';
 import { toast } from '../lib/store';
 
 // ---------- 状态 ----------
@@ -144,6 +145,9 @@ async function addClass() {
 }
 
 onMounted(load);
+
+// 新增边弹窗支持 Esc 关闭
+useEsc(() => !!adding.value, () => { adding.value = false; });
 </script>
 
 <template>

@@ -4,7 +4,7 @@
   --on-brand:#FFFFFF;
   --bg:#F7F8FA; --surface:#FFFFFF; --surface-2:#F3F5F9;
   --border:#E3E7EE; --border-2:#CFD6E2;
-  --text:#111827; --text-2:#5A6472; --text-3:#8A94A6;
+  --text:#111827; --text-2:#5A6472; --text-3:#69707E;
   /* 兼容旧变量名：现有样式无需改动即可继承新主题 */
   --accent:var(--brand); --accent-soft:var(--brand-soft);
   --ok:#0E7A5F; --ok-soft:#E3F6EF;
@@ -614,8 +614,8 @@ tr.picked td,tr.picked:hover td{background:var(--brand-soft)}
   color-scheme:dark;
   --bg:#0B1120; --surface:#111827; --surface-2:#1A2333;
   --border:#26324A; --border-2:#35435E;
-  --text:#E8EDF7; --text-2:#A7B2C6; --text-3:#6B7891;
-  --brand:#5B8CFF; --brand-soft:#1B2A4A; --brand-hover:#7BA3FF;
+  --text:#E8EDF7; --text-2:#A7B2C6; --text-3:#808BA0;
+  --brand:#5B8CFF; --brand-soft:#182640; --brand-hover:#7BA3FF;
   /* 暗色主按钮用提亮品牌色，配深色文字保证对比度 ≥4.5:1 */
   --on-brand:#0B1120;
   --ok:#34D399; --ok-soft:#103A2E;
