@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>故障树 UI 原型 · 方向 B</title>
+<script>
+  if (new URLSearchParams(location.search).get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+</script>
+<style>
+:root{
+  --brand:#2457D6; --brand-soft:#E8EEFF; --brand-hover:#1C47B4;
+  --bg:#F7F8FA; --surface:#FFFFFF; --surface-2:#F3F5F9;
+  --border:#E3E7EE; --border-2:#CFD6E2;
+  --text:#111827; --text-2:#5A6472; --text-3:#8A94A6;
+  --accent:var(--brand); --accent-soft:var(--brand-soft);
+  --ok:#0E7A5F; --ok-soft:#E3F6EF;
+  --warn:#9A5B08; --warn-soft:#FFF3DC; --warn-border:#EFD9B2;
+  --danger:#C0392B; --danger-soft:#FDECEA; --danger-border:#E8C4C4;
+  --divider:#EDF0F5; --brand-border:#C9DFF3;
+  --sh-sm:0 1px 2px rgba(16,24,40,.05); --sh-md:0 4px 12px rgba(16,24,40,.08); --sh-lg:0 12px 32px rgba(16,24,40,.12);
+  --fs-display:28px; --fs-h1:20px; --fs-h2:16px; --fs-h3:14px; --fs-body:13px; --fs-cap:12px; --fs-micro:11px;
+  --r-sm:6px; --r-md:10px; --r-lg:14px; --r-pill:999px;
+  --mono:ui-monospace,SFMono-Regular,Menlo,"Cascadia Code",monospace;
+  --canvas-dot:#D9DEE8;
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --brand:#5B8CFF; --brand-soft:#1B2A4A; --brand-hover:#7BA3FF;
+  --bg:#0B1120; --surface:#111827; --surface-2:#1A2333;
+  --border:#26324A; --border-2:#35435E;
+  --text:#E8EDF7; --text-2:#A7B2C6; --text-3:#6B7891;
+  --ok:#34D399; --ok-soft:#103A2E; --warn:#FBBF24; --warn-soft:#3A2A0C; --warn-border:#6B4A14;
+  --danger:#F87171; --danger-soft:#3D1A1A; --danger-border:#7A2E2E;
+  --divider:#1F2A3D; --brand-border:#2C4B8F;
+  --sh-sm:0 1px 2px rgba(0,0,0,.3); --sh-md:0 4px 12px rgba(0,0,0,.35); --sh-lg:0 12px 32px rgba(0,0,0,.45);
+  --canvas-dot:#1F2A3D;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:var(--fs-body)/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.ic{width:16px;height:16px;flex:0 0 auto;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.shell{height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:56px;flex:0 0 56px;display:flex;align-items:center;gap:14px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);box-shadow:var(--sh-sm);z-index:5}
+.brand{display:flex;align-items:center;gap:10px;width:196px;flex:0 0 196px}
+.brand img{width:28px;height:28px;display:block}
+.brand .bname{font-size:15px;font-weight:600}
+.search{flex:1;max-width:460px;height:34px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid var(--border-2);border-radius:var(--r-md);background:var(--surface-2);color:var(--text-3)}
+.search input{border:0;outline:0;background:transparent;flex:1;font:inherit;font-size:12.5px;color:var(--text)}
+.search .kbd{font:10px var(--mono);border:1px solid var(--border);border-radius:4px;padding:0 5px;background:var(--surface)}
+.tools{margin-left:auto;display:flex;align-items:center;gap:6px}
+.iconbtn{width:32px;height:32px;border-radius:var(--r-sm);border:1px solid transparent;background:transparent;color:var(--text-2);display:grid;place-items:center}
+.iconbtn.on{background:var(--brand-soft);color:var(--brand)}
+.avatar{width:28px;height:28px;border-radius:50%;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center;font-size:11px;font-weight:600}
+.body{flex:1;display:flex;min-height:0}
+.sidenav{width:208px;flex:0 0 208px;background:var(--surface);border-right:1px solid var(--border);padding:14px 10px}
+.navgrp{font-size:10.5px;color:var(--text-3);padding:14px 9px 6px;letter-spacing:.6px}
+.navgrp:first-child{padding-top:4px}
+.navitem{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r-sm);color:var(--text-2);font-size:13px;margin-bottom:2px}
+.navitem.active{background:var(--brand-soft);color:var(--brand);font-weight:600;position:relative}
+.navitem.active::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--brand)}
+.stage{flex:1;overflow:auto;padding:20px 26px 30px;min-width:0}
+.page{max-width:1500px;margin:0 auto}
+.pagehead{display:flex;align-items:flex-start;gap:14px;margin-bottom:16px}
+.pagehead h1{font-size:var(--fs-h1);font-weight:600;margin:0}
+.pagehead p{font-size:var(--fs-cap);color:var(--text-3);margin:3px 0 0}
+.pagehead .acts{margin-left:auto;display:flex;gap:8px}
+.btn{border:1px solid transparent;border-radius:var(--r-sm);padding:7px 14px;background:var(--brand);color:#fff;font:500 12.5px inherit;white-space:nowrap;box-shadow:var(--sh-sm)}
+.btn.ghost{background:var(--surface);border-color:var(--border-2);color:var(--text);font-weight:400;box-shadow:none}
+.btn.sm{padding:4px 10px;font-size:12px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:var(--sh-sm)}
+.sec{display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid var(--border)}
+.sec h2{font-size:var(--fs-h2);font-weight:600;margin:0}
+.tiny{font-size:var(--fs-micro);color:var(--text-3)}
+.hint{background:var(--brand-soft);border:1px solid var(--brand-border);color:var(--brand);border-radius:var(--r-sm);padding:8px 12px;font-size:11.5px;margin-bottom:14px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{font-size:var(--fs-micro);font-weight:500;color:var(--text-3);text-align:left;padding:9px 14px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:10px 14px;border-bottom:1px solid var(--divider)}
+tr:last-child td{border-bottom:0}
+.mono{font-family:var(--mono);font-size:11.5px}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-micro);padding:2px 9px;border-radius:var(--r-pill);white-space:nowrap;font-weight:500}
+.pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.pill.page{color:var(--brand);background:var(--brand-soft)}
+.pill.ticket{color:var(--warn);background:var(--warn-soft)}
+.pill.evidence{color:var(--text-2);background:var(--surface-2)}
+.sel{font:inherit;font-size:11.5px;padding:4px 8px;border:1px solid var(--border-2);border-radius:var(--r-sm);background:var(--surface);color:var(--text)}
+
+/* 故障树画布 */
+.ft-layout{display:flex;gap:14px;align-items:stretch}
+.canvas-wrap{flex:1;position:relative;height:452px;border:1px solid var(--border-2);border-radius:var(--r-md);overflow:hidden;background-color:var(--bg);background-image:radial-gradient(var(--canvas-dot) 1px,transparent 1px);background-size:18px 18px}
+.canvas-head{position:absolute;left:14px;top:12px;display:flex;gap:8px;z-index:3}
+.layer-tag{font-size:10.5px;padding:3px 9px;border-radius:var(--r-pill);background:var(--surface);border:1px solid var(--border);color:var(--text-2);box-shadow:var(--sh-sm)}
+.layer-tag b{color:var(--text);font-weight:600}
+.canvas-tools{position:absolute;right:14px;top:12px;display:flex;gap:6px;z-index:3}
+.canvas-tools button{width:28px;height:28px;border-radius:var(--r-sm);border:1px solid var(--border-2);background:var(--surface);color:var(--text-2);font-size:14px;cursor:pointer}
+.edges{position:absolute;inset:0;width:900px;height:452px;pointer-events:none}
+.edge{fill:none;stroke:var(--text-3);stroke-width:1.6}
+.edge.suppress{stroke-dasharray:5 5}
+.edge-label rect{fill:var(--surface);stroke:var(--border);stroke-width:1}
+.edge-label text{font-size:10px;fill:var(--text-2)}
+.node{position:absolute;width:178px;padding:11px 13px;border-radius:var(--r-md);background:var(--surface);box-shadow:var(--sh-md);border:1.5px solid var(--border-2)}
+.node.infra{border-left:3px solid var(--danger)}
+.node.app{border-left:3px solid var(--warn)}
+.node.selected{box-shadow:0 0 0 3px var(--brand-soft),var(--sh-md);border-color:var(--brand)}
+.node .nk{font-size:9.5px;letter-spacing:.5px;color:var(--text-3);font-family:var(--mono)}
+.node .nt{font-size:12.5px;font-weight:600;margin-top:3px}
+.node .na{font-size:10.5px;color:var(--text-3);margin-top:5px;border-top:1px dashed var(--divider);padding-top:5px}
+.node .dot{position:absolute;right:9px;top:9px;width:7px;height:7px;border-radius:50%}
+.node.infra .dot{background:var(--danger)} .node.app .dot{background:var(--warn)}
+.side{width:272px;flex:0 0 272px;background:var(--surface);border:1px solid var(--border-2);border-radius:var(--r-md);padding:15px;box-shadow:var(--sh-sm)}
+.side h3{margin:0;font-size:14px;font-weight:600;display:flex;align-items:center;gap:7px}
+.side h3 span{font-size:9.5px;font-family:var(--mono);color:var(--text-3);background:var(--surface-2);border-radius:4px;padding:1px 5px;font-weight:400}
+.side .sub{font-size:10.5px;color:var(--text-3);margin:4px 0 14px}
+.field{margin-bottom:11px}
+.field label{display:block;font-size:10.5px;color:var(--text-2);margin-bottom:4px}
+.field select,.field textarea{width:100%;font:inherit;font-size:11.5px;padding:6px 8px;border:1px solid var(--border-2);border-radius:var(--r-sm);background:var(--surface);color:var(--text);outline:none}
+.field textarea{min-height:52px;resize:none}
+.note{font-size:10px;color:var(--text-3);background:var(--surface-2);border-radius:var(--r-sm);padding:7px 9px;line-height:1.6;margin-bottom:11px}
+.statusbar{height:30px;flex:0 0 30px;display:flex;align-items:center;gap:12px;padding:0 16px;background:var(--surface);border-top:1px solid var(--border);font-size:11px;color:var(--text-3)}
+.statusbar .url{font-family:var(--mono);color:var(--text-2)}
+.statusbar .right{margin-left:auto;display:flex;gap:12px}
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-ticket" viewBox="0 0 16 16"><path d="M2.8 4.6h10.4v2.2a1.4 1.4 0 0 0 0 2.8v2.2H2.8V8.9a1.4 1.4 0 0 0 0-2.8z"/><path d="M8 6v4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 6.9a4 4 0 0 1 8 0c0 2.5.7 3.4 1.1 3.8H2.9C3.3 10.3 4 9.4 4 6.9z"/><path d="M6.5 12.4a1.6 1.6 0 0 0 3 0"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 16 16"><rect x="2.6" y="3.2" width="10.8" height="9.6" rx="1.4"/><path d="M5.2 6.4 6.8 8l-1.6 1.6M8.8 9.8h2"/></symbol>
+  <symbol id="i-rocket" viewBox="0 0 16 16"><path d="M8 2.4 12.6 6 8 9.6 3.4 6z"/><path d="M3.4 9.6 8 13.2l4.6-3.6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 16 16"><path d="M8 2.6 13.8 5.5 8 8.4 2.2 5.5 8 2.6Z"/><path d="M2.2 8.2 8 11.1l5.8-2.9"/></symbol>
+  <symbol id="i-server" viewBox="0 0 16 16"><rect x="2.8" y="3.4" width="10.4" height="3.6" rx="1"/><rect x="2.8" y="9" width="10.4" height="3.6" rx="1"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 16 16"><path d="M4.7 12.2a2.7 2.7 0 0 1-.3-5.4 3.7 3.7 0 0 1 7.1-.6 2.5 2.5 0 0 1 .4 5z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 2.4 13 4.1v4.2c0 2.6-1.9 4.4-5 5.3-3.1-.9-5-2.7-5-5.3V4.1z"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="5" cy="3.4" r="1.4"/><circle cx="5" cy="12.6" r="1.4"/><circle cx="11.6" cy="6.4" r="1.4"/><path d="M5 4.8v6.4M5 8c0-1 2.4-1.6 5.2-1.6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.4 13.4"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1.4v1.4M8 13.2v1.4M1.4 8h1.4M13.2 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/></symbol>
+</svg>
+
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><img id="logo" src="" alt="logo"/><div class="bname">运维中枢</div></div>
+    <div class="search"><svg class="ic"><use href="#i-search"/></svg><input placeholder="搜索服务名、告警、作业、发布单…" readonly/><span class="kbd">/</span></div>
+    <div class="tools"><button class="iconbtn on"><svg class="ic"><use href="#i-sun"/></svg></button><div class="avatar">管</div></div>
+  </header>
+
+  <div class="body">
+    <nav class="sidenav">
+      <div class="navgrp">工作台</div><div class="navitem" style="color:var(--text-3)"><svg class="ic"><use href="#i-layers"/></svg>概览</div>
+      <div class="navgrp">运维域</div>
+      <div class="navitem"><svg class="ic"><use href="#i-ticket"/></svg>工单</div>
+      <div class="navitem"><svg class="ic"><use href="#i-bell"/></svg>告警</div>
+      <div class="navitem"><svg class="ic"><use href="#i-terminal"/></svg>作业</div>
+      <div class="navitem"><svg class="ic"><use href="#i-rocket"/></svg>效能</div>
+      <div class="navitem"><svg class="ic"><use href="#i-layers"/></svg>服务</div>
+      <div class="navitem"><svg class="ic"><use href="#i-server"/></svg>资产</div>
+      <div class="navitem"><svg class="ic"><use href="#i-cloud"/></svg>基础设施</div>
+      <div class="navgrp">管理</div>
+      <div class="navitem"><svg class="ic"><use href="#i-shield"/></svg>用户与权限</div>
+      <div class="navitem active"><svg class="ic"><use href="#i-branch"/></svg>故障树</div>
+    </nav>
+
+    <main class="stage">
+      <div class="hint">故障树 UI 原型 · 方向 B · 当前：<span id="theme-name">亮色</span> · 静态原型，用于确认视觉与布局</div>
+      <div class="page">
+        <div class="pagehead">
+          <div><h1>故障树</h1><p>规则分诊（page / ticket / evidence）+ 因果 / 抑制边 + 按单求值；左边根因、右边症状</p></div>
+          <div class="acts"><button class="btn ghost">＋ 类别</button><button class="btn">刷新</button></div>
+        </div>
+
+        <div class="ft-layout">
+          <div class="canvas-wrap">
+            <div class="canvas-head"><span class="layer-tag"><b>根因层</b> · infra</span><span class="layer-tag"><b>症状层</b> · app</span></div>
+            <div class="canvas-tools"><button>+</button><button>−</button><button>⤢</button></div>
+            <svg class="edges" viewBox="0 0 900 452">
+              <defs>
+                <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="var(--text-3)"/></marker>
+                <marker id="arrow-warn" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="var(--warn)"/></marker>
+              </defs>
+              <path class="edge" d="M246 78 C 350 78, 380 68, 486 68" marker-end="url(#arrow)"/>
+              <path class="edge" d="M246 208 C 350 208, 380 68, 486 68" marker-end="url(#arrow)"/>
+              <path class="edge" d="M246 208 C 350 208, 380 198, 486 198" marker-end="url(#arrow)"/>
+              <path class="edge" d="M246 338 C 350 338, 380 198, 486 198" marker-end="url(#arrow)"/>
+              <path class="edge suppress" d="M246 338 C 350 338, 380 328, 486 328" marker-end="url(#arrow-warn)"/>
+              <g class="edge-label"><rect x="338" y="58" width="34" height="17" rx="5"/><text x="345" y="70">导致</text></g>
+              <g class="edge-label"><rect x="338" y="128" width="34" height="17" rx="5"/><text x="345" y="140">导致</text></g>
+              <g class="edge-label"><rect x="338" y="192" width="34" height="17" rx="5"/><text x="345" y="204">导致</text></g>
+              <g class="edge-label"><rect x="338" y="258" width="34" height="17" rx="5"/><text x="345" y="270">导致</text></g>
+              <g class="edge-label"><rect x="338" y="322" width="34" height="17" rx="5"/><text x="345" y="334">抑制</text></g>
+            </svg>
+
+            <div class="node infra selected" style="left:60px;top:40px"><span class="dot"></span><div class="nk">node</div><div class="nt">节点故障</div><div class="na">page · 谁处置、做什么</div></div>
+            <div class="node infra" style="left:60px;top:170px"><span class="dot"></span><div class="nk">network</div><div class="nt">网络抖动</div><div class="na">page · SRE 检查链路</div></div>
+            <div class="node infra" style="left:60px;top:300px"><span class="dot"></span><div class="nk">disk</div><div class="nt">磁盘写满</div><div class="na">ticket · 扩容/清理</div></div>
+            <div class="node app" style="left:486px;top:30px"><span class="dot"></span><div class="nk">serving</div><div class="nt">serving p99 升高</div><div class="na">page · 值班响应</div></div>
+            <div class="node app" style="left:486px;top:160px"><span class="dot"></span><div class="nk">gateway</div><div class="nt">支付网关超时</div><div class="na">page · 值班响应</div></div>
+            <div class="node app" style="left:486px;top:290px"><span class="dot"></span><div class="nk">order</div><div class="nt">订单创建失败</div><div class="na">evidence · 只做证据</div></div>
+          </div>
+
+          <div class="side">
+            <h3>节点故障 <span>node</span></h3>
+            <div class="sub">点画布节点查看 / 编辑属性；拖连线加因果关系</div>
+            <div class="field"><label>层级</label><select><option>根因层（基础设施）</option><option>症状层（应用）</option></select></div>
+            <div class="field"><label>处置动作</label><textarea>节点下线或重启，SRE 先确认宿主机状态</textarea></div>
+            <div class="field"><label>说明</label><textarea>宿主机 NotReady、磁盘/网络异常等底层故障</textarea></div>
+            <div class="note">建不建单由下方「规则 → 类别映射」的响应级别决定，类别本身不决定分诊。</div>
+            <button class="btn" style="width:100%">保存</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:14px">
+          <div class="sec"><h2>规则 → 类别映射</h2><span class="tiny">glob 模式（* 通配），长模式优先；evidence 的告警不建单</span></div>
+          <table>
+            <thead><tr><th>模式</th><th>类别</th><th style="width:210px">响应级别</th><th></th></tr></thead>
+            <tbody>
+              <tr><td class="mono">*磁盘*</td><td>磁盘写满</td><td><span class="pill ticket">ticket</span></td><td style="text-align:right"><button class="btn ghost sm">删除</button></td></tr>
+              <tr><td class="mono">*p99*</td><td>serving p99 升高</td><td><span class="pill page">page</span></td><td style="text-align:right"><button class="btn ghost sm">删除</button></td></tr>
+              <tr><td class="mono">*订单*</td><td>订单创建失败</td><td><span class="pill evidence">evidence</span></td><td style="text-align:right"><button class="btn ghost sm">删除</button></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card" style="margin-top:14px">
+          <div class="sec"><h2>类别关系</h2><span class="tiny">causes = 导致（仍建单）；suppresses = 抑制（下游不建单，必须同维度）</span></div>
+          <table>
+            <thead><tr><th>上游</th><th>下游</th><th style="width:130px">类型</th><th style="width:110px">同维度</th><th></th></tr></thead>
+            <tbody>
+              <tr><td>节点故障</td><td>serving p99 升高</td><td><select class="sel"><option>导致</option></select></td><td class="tiny">—</td><td style="text-align:right"><button class="btn ghost sm">删除</button></td></tr>
+              <tr><td>网络抖动</td><td>支付网关超时</td><td><select class="sel"><option>导致</option></select></td><td class="tiny">—</td><td style="text-align:right"><button class="btn ghost sm">删除</button></td></tr>
+              <tr><td>磁盘写满</td><td>订单创建失败</td><td><select class="sel"><option>抑制</option></select></td><td class="mono">node</td><td style="text-align:right"><button class="btn ghost sm">删除</button></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <footer class="statusbar"><span>管理员 · admin@ops.local</span><span class="url">https://ops.local/fault-tree</span><div class="right"><span>壳内模块 · 随壳发版</span><span>深链可达</span></div></footer>
+</div>
+
+<script>
+  const dark = document.documentElement.dataset.theme === 'dark';
+  document.getElementById('logo').src = dark ? './logo-dark.svg' : './logo.svg';
+  document.getElementById('theme-name').textContent = dark ? '暗色' : '亮色';
+</script>
+</body>
+</html>
