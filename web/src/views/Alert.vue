@@ -54,6 +54,25 @@ const teamOptions = computed(() =>
   [...new Set(active.value.map((x) => x.team_name).filter(Boolean))].sort(),
 );
 
+// ---------- 降噪漏斗（PRD 02 · E7 / US-701）----------
+// 口径：总量 / 建单 / 被抑制 / 被合并。前三项用页面已有的数据就能算，
+// 「被合并」要 incident 模型（后端还没有），所以显示「待接」而不是估算值 —— 这块不许摆假数。
+// 注意这不是时间窗统计，是「当前活跃告警的去向」，所以标题里写明。
+const funnel = computed(() => {
+  const total = active.value.length;
+  // 建单：带 ticket_code 的工单去重（多条告警可能挂在同一张单上）
+  const ticketCodes = new Set();
+  for (const x of active.value) if (x.ticket_code) ticketCodes.add(x.ticket_code);
+  // 被抑制：命中生效中的静默（静默命中的告警只记事件、不建单）
+  const silenced = active.value.filter((x) => isSilenced(x)).length;
+  return {
+    total,
+    ticketed: ticketCodes.size,
+    silenced,
+    silencedRate: total ? silenced / total : 0,
+  };
+});
+
 const filteredActive = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   return active.value.filter((x) => {
@@ -219,6 +238,43 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
           当前 {{ totalFiring }} 条 · 涉及 {{ totalApps }} 个应用<template v-if="unlabeled"> · {{ unlabeled }} 条未标记</template>
         </span>
       </PageHead>
+
+      <!-- 降噪漏斗：PRD 02 US-701 的指标位。只显示能算的（口径见 script 里 funnel） -->
+      <div v-if="!loading && !err && funnel.total" class="card mb-3">
+        <div class="sec">
+          <h2>降噪漏斗</h2>
+          <span class="tiny">当前活跃告警的去向 · 不是时间窗统计</span>
+        </div>
+        <div class="funnel">
+          <div class="fstep">
+            <div class="fk">告警总数</div>
+            <div class="fv">{{ funnel.total }}</div>
+            <div class="fd">按 fingerprint 去重</div>
+          </div>
+          <span class="farrow" aria-hidden="true">→</span>
+          <div class="fstep">
+            <div class="fk">建单</div>
+            <div class="fv">{{ funnel.ticketed }}</div>
+            <div class="fd">工单去重（一张单可挂多条告警）</div>
+          </div>
+          <span class="farrow" aria-hidden="true">→</span>
+          <div class="fstep">
+            <div class="fk">被抑制</div>
+            <div class="fv">{{ funnel.silenced }}</div>
+            <div class="fd">命中生效中的静默 · 占 {{ (funnel.silencedRate * 100).toFixed(0) }}%</div>
+          </div>
+          <span class="farrow" aria-hidden="true">→</span>
+          <div class="fstep pending">
+            <div class="fk">被合并 <span class="dtag">待接</span></div>
+            <div class="fv">—</div>
+            <div class="fd">需要 incident 模型与度量接口</div>
+          </div>
+        </div>
+        <p class="tiny funnelnote">
+          前三项由本页数据算出；「被合并」与「按规则 / 类别下钻」要等故障收敛的 incident 模型（PRD 02 M0/M1），
+          接口没落地之前这里不给估算值。
+        </p>
+      </div>
 
       <div class="filterbar">
         <select v-model="teamFilter" aria-label="按团队过滤">
@@ -502,3 +558,24 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
     </Transition>
   </div>
 </template>
+
+<style scoped>
+/* 降噪漏斗：4 段 + 箭头。窄屏隐藏箭头（纯装饰），卡片自动换行 */
+.funnel { display: flex; align-items: stretch; gap: 10px; padding: 14px 18px 0; flex-wrap: wrap; }
+.fstep {
+  flex: 1 1 150px; min-width: 0;
+  border: 1px solid var(--border); border-radius: var(--r-md);
+  padding: 10px 12px; background: var(--surface);
+}
+.fstep .fk { font-size: var(--fs-micro); color: var(--text-3); display: flex; align-items: center; gap: 6px; }
+.fstep .fv { font-size: 22px; font-weight: 600; line-height: 1.3; margin: 4px 0 2px; letter-spacing: -.3px; }
+.fstep .fd { font-size: var(--fs-micro); color: var(--text-3); line-height: 1.5; }
+/* 待接的一段：虚线 + 降调，避免被误读成「0」 */
+.fstep.pending { border-style: dashed; background: var(--surface-2); }
+.fstep.pending .fv { color: var(--text-3); }
+.farrow { align-self: center; color: var(--text-3); font-size: 14px; flex: 0 0 auto; }
+.funnelnote { padding: 10px 18px 14px; line-height: 1.6; }
+@media (max-width: 1279px) {
+  .farrow { display: none; }
+}
+</style>
