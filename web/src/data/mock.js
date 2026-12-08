@@ -62,13 +62,13 @@ export const PEOPLE = [
 export const PAGES = {
   alert: [
     { k: 'active', n: '活跃告警', done: true },
-    { k: 'rules', n: '规则', d: [
+    { k: 'rules', n: '规则', done: true, d: [
       '规则清单：PromQL、for、阈值、所属团队（只读，源在 alerting/rules/*.yaml）',
       '改动一律跳 Git / MR，这里不提供编辑入口',
       '每条规则最近 7 天的触发次数与误报标记',
       '规则与 runbook 的绑定关系',
     ]},
-    { k: 'silence', n: '静默', d: [
+    { k: 'silence', n: '静默', done: true, d: [
       '静默列表：匹配的 label、范围、到期时间、发起人',
       '到期自动解除，不留永久静默',
       '静默期间被抑制的告警条数',

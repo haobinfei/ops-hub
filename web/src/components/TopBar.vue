@@ -36,6 +36,8 @@ const themeIcon = computed(() =>
 const themeTitle = computed(() =>
   ({ light: '切换到暗色', dark: '跟随系统', system: '切换到亮色' })[themeMode.value],
 );
+// 手动指定过主题才点亮按钮：跟随系统是默认态，不该看起来像被按下了
+const themePinned = computed(() => themeMode.value !== 'system');
 
 function openResult(go) {
   q.value = '';
@@ -77,6 +79,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
         ref="inputEl"
         v-model="q"
         placeholder="搜索服务名、告警、作业、发布单…"
+        aria-label="全局搜索"
         autocomplete="off"
         spellcheck="false"
         @focus="store.panels.search = !!q"
@@ -100,25 +103,31 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
     </div>
 
     <div class="tools">
-      <button class="iconbtn" :title="themeTitle" @click.stop="cycleTheme">
+      <button
+        class="iconbtn"
+        :class="{ on: themePinned }"
+        :title="themeTitle"
+        :aria-label="themeTitle"
+        @click.stop="cycleTheme"
+      >
         <component :is="themeIcon" :size="16" :stroke-width="1.6" />
       </button>
-      <button class="iconbtn" title="账号" @click.stop="toggle('user')">
+      <button class="iconbtn" title="账号" aria-label="账号" @click.stop="toggle('user')">
         <span class="avatar">{{ initials() }}</span>
       </button>
     </div>
 
     <div class="panel" :class="{ on: store.panels.user }" id="panel-user" @click.stop>
       <div class="ph"><h3>当前身份</h3><span>authd 会话</span></div>
-      <div class="who-row on" style="cursor:default">
+      <div class="who-row on static">
         <span class="avatar">{{ initials() }}</span>
         <div class="nm">{{ store.me?.name }}<span>{{ store.me?.email }}</span></div>
         <span class="cur">{{ roleLabel() }}</span>
       </div>
-      <div style="padding:2px 14px 12px">
-        <button class="btn ghost sm" style="width:100%" @click="logout">退出登录</button>
+      <div class="pbody">
+        <button class="btn ghost sm block" @click="logout">退出登录</button>
       </div>
-      <div class="ph" style="border-top:1px solid var(--border)">
+      <div class="ph top">
         <h3>能力清单</h3><span>{{ capCount }}</span>
       </div>
       <div class="caps">

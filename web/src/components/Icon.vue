@@ -5,6 +5,7 @@ import { computed } from 'vue';
 import {
   House, Bell, Terminal, Rocket, Server, Users, Shield, Inbox,
   Search, Ticket, Layers, Cloud, GitBranch,
+  TriangleAlert, Lock, RefreshCw, Plus, Download, Settings,
 } from '@lucide/vue';
 
 const ICONS = {
@@ -21,6 +22,12 @@ const ICONS = {
   layers: Layers,
   cloud: Cloud,
   'git-branch': GitBranch,
+  alert: TriangleAlert,
+  lock: Lock,
+  refresh: RefreshCw,
+  plus: Plus,
+  download: Download,
+  settings: Settings,
 };
 
 const props = defineProps({

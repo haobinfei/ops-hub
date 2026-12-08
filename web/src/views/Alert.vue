@@ -1,31 +1,140 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
+import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
+import SubNav from '../components/SubNav.vue';
+import StateBlock from '../components/StateBlock.vue';
 import { api } from '../lib/api';
 import { toast } from '../lib/store';
+import { byKey, pageOf } from '../domains';
+import { PAGES } from '../data/mock';
+import { useEsc } from '../lib/useEsc';
 
+const route = useRoute();
+const domain = byKey('alert');
+
+// 二级导航走路由（/alert/rules、/alert/silence…）：刷新不丢位置，深链可达。
+// 之前是本地 state 的 .tabs，刷新回到第一页，而状态栏仍写着「深链可达」。
+const page = computed(() => pageOf(domain, route.params.page));
+const tab = computed(() => page.value.k);
+
+// ---------- 活跃告警 ----------
 const apps = ref([]);
 const active = ref([]);
 const recent = ref([]);
 const groups = ref([]);
+const loading = ref(true);
+const err = ref('');
+const expanded = ref('');
+
+const teamFilter = ref('');
+const keyword = ref('');
+
+async function load() {
+  loading.value = true;
+  err.value = '';
+  try {
+    const d = await api.listAlerts();
+    apps.value = d.apps || [];
+    active.value = d.active || [];
+    recent.value = d.recent || [];
+    groups.value = d.groups || [];
+  } catch (e) {
+    err.value = e.message || '加载告警失败';
+  } finally {
+    loading.value = false;
+  }
+}
+
+const totalFiring = computed(() => active.value.length);
+const totalApps = computed(() => apps.value.filter((a) => a.app_id).length);
+const unlabeled = computed(() => apps.value.find((a) => !a.app_id)?.firing || 0);
+
+const teamOptions = computed(() =>
+  [...new Set(active.value.map((x) => x.team_name).filter(Boolean))].sort(),
+);
+
+const filteredActive = computed(() => {
+  const kw = keyword.value.trim().toLowerCase();
+  return active.value.filter((x) => {
+    if (teamFilter.value && x.team_name !== teamFilter.value) return false;
+    if (!kw) return true;
+    const hay = `${x.rule_name || ''} ${x.rule_id || ''} ${x.app_id || ''} ${x.app_service || ''} ${x.target || ''}`;
+    return hay.toLowerCase().includes(kw);
+  });
+});
+
+// 过滤后仍有点击的分组才展示
+const visibleApps = computed(() => {
+  const hit = new Set(filteredActive.value.map((x) => x.app_id || '_unlabeled'));
+  return apps.value.filter((a) => hit.has(a.app_id || '_unlabeled'));
+});
+
+function detailOf(appID) {
+  return filteredActive.value.filter((a) => a.app_id === appID);
+}
+
+const fmt = (s) => (s ? s.replace('T', ' ').slice(0, 19) : '—');
+const since = (s) => {
+  if (!s) return '—';
+  const ms = Date.now() - new Date(s).getTime();
+  if (Number.isNaN(ms) || ms < 0) return '—';
+  const m = Math.floor(ms / 60000);
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时`;
+  return `${Math.floor(h / 24)} 天`;
+};
+const sevOf = (x) => String(x.labels?.severity || '').toUpperCase();
+const sevCls = (s) => (s === 'S1' || s === 'P1' ? 'p1' : s === 'S2' || s === 'P2' ? 'p2' : 'p3');
+
+// ---------- 规则 ----------
 const rules = ref([]);
-const tab = ref('active');    // active | rules | silences
 const groupFilter = ref('');
 const openExpr = ref('');
-const loading = ref(false);
-const expanded = ref('');
+const rulesLoading = ref(true);
+const rulesErr = ref('');
+
+async function loadRules() {
+  rulesLoading.value = true;
+  rulesErr.value = '';
+  try {
+    const d = await api.alertRules();
+    rules.value = d.rules || [];
+  } catch (e) {
+    rulesErr.value = e.message || '加载规则失败';
+  } finally {
+    rulesLoading.value = false;
+  }
+}
+
+const ruleGroups = computed(() => {
+  const m = {};
+  for (const r of rules.value) {
+    if (groupFilter.value && r.team_name !== groupFilter.value) continue;
+    (m[r.team_name] = m[r.team_name] || []).push(r);
+  }
+  return m;
+});
+const ruleGroupNames = computed(() => Object.keys(ruleGroups.value).sort());
 
 // ---------- 静默 ----------
 const silences = ref([]);
+const silencesLoading = ref(true);
+const silencesErr = ref('');
 const silenceFor = ref(null); // 正在给哪条告警建静默（null=关闭）
 const silenceForm = ref({ duration: '1h', reason: '' });
 
 async function loadSilences() {
+  silencesLoading.value = true;
+  silencesErr.value = '';
   try {
     const d = await api.listSilences();
     silences.value = d.silences || [];
   } catch (e) {
-    toast(e.message || '加载静默失败', 'bad');
+    silencesErr.value = e.message || '加载静默失败';
+  } finally {
+    silencesLoading.value = false;
   }
 }
 
@@ -69,6 +178,8 @@ async function removeSilence(sn) {
   }
 }
 
+useEsc(() => !!silenceFor.value, () => { silenceFor.value = null; });
+
 const fmtTime = (t) => (t ? new Date(t).toLocaleString() : '—');
 
 // glob 匹配（和 Go path.Match 同语义：* ? 和 \ 转义），用来判断告警是否落在某条静默里
@@ -94,254 +205,300 @@ function isSilenced(x) {
     && (!sn.label_key || (x.labels?.[sn.label_key] || '') === sn.label_value));
 }
 
-async function load() {
-  loading.value = true;
-  try {
-    const d = await api.listAlerts();
-    apps.value = d.apps || [];
-    active.value = d.active || [];
-    recent.value = d.recent || [];
-    groups.value = d.groups || [];
-  } catch (e) {
-    toast(e.message || '加载告警失败', 'bad');
-  } finally {
-    loading.value = false;
-  }
-}
-
-const totalFiring = computed(() => active.value.length);
-const totalApps = computed(() => apps.value.filter((a) => a.app_id).length);
-const unlabeled = computed(() => apps.value.find((a) => !a.app_id)?.firing || 0);
-
-function detailOf(appID) {
-  return active.value.filter((a) => a.app_id === appID);
-}
-
-const fmt = (s) => (s ? s.replace('T', ' ').slice(0, 19) : '—');
-
-async function loadRules() {
-  try {
-    const d = await api.alertRules();
-    rules.value = d.rules || [];
-  } catch (e) {
-    toast(e.message || '加载规则失败', 'bad');
-  }
-}
-
-const ruleGroups = computed(() => {
-  const m = {};
-  for (const r of rules.value) {
-    if (groupFilter.value && r.team_name !== groupFilter.value) continue;
-    (m[r.team_name] = m[r.team_name] || []).push(r);
-  }
-  return m;
-});
-const ruleGroupNames = computed(() => Object.keys(ruleGroups.value).sort());
-
 onMounted(() => { load(); loadRules(); loadSilences(); });
 </script>
 
 <template>
   <div class="page">
-    <div class="tabs" style="margin-bottom:12px">
-      <span class="tab" :class="{ on: tab === 'active' }" @click="tab = 'active'">
-        当前告警<template v-if="totalFiring"> · {{ totalFiring }}</template>
-      </span>
-      <span class="tab" :class="{ on: tab === 'rules' }" @click="tab = 'rules'">
-        规则<template v-if="rules.length"> · {{ rules.length }}</template>
-      </span>
-      <span class="tab" :class="{ on: tab === 'silences' }" @click="tab = 'silences'">
-        静默<template v-if="silences.filter(s => s.active).length"> · {{ silences.filter(s => s.active).length }}</template>
-      </span>
-    </div>
+    <SubNav site="alert" :pages="PAGES.alert" :current="tab" />
 
-    <PageHead v-if="tab === 'active'" title="告警" sub="按应用聚合 —— 每个 Pod 的 catalog 身份由 platform.io/app-id 标签带出来">
-      <span class="tiny">
-        当前 {{ totalFiring }} 条 · 涉及 {{ totalApps }} 个应用<template v-if="unlabeled"> · {{ unlabeled }} 条未标记</template>
-      </span>
-    </PageHead>
+    <!-- ============ 活跃告警 ============ -->
+    <template v-if="tab === 'active'">
+      <PageHead title="告警" sub="按应用聚合 —— 每个 Pod 的 catalog 身份由 platform.io/app-id 标签带出来">
+        <span class="tiny">
+          当前 {{ totalFiring }} 条 · 涉及 {{ totalApps }} 个应用<template v-if="unlabeled"> · {{ unlabeled }} 条未标记</template>
+        </span>
+      </PageHead>
 
-    <div v-if="tab === 'active'">
-    <!-- 当前告警：按应用 -->
-    <div v-if="!apps.length" class="card" style="padding:26px 16px;text-align:center">
-      <div style="font-size:13px;font-weight:500">当前没有告警</div>
-      <p class="tiny" style="margin-top:6px">
-        alertd 在运行，规则已加载；没有事件说明指标都在阈值内。
-        最近一次评估的结果会在下面「最近事件」里出现。
-      </p>
-    </div>
-
-    <div v-for="a in apps" :key="a.app_id || '_unlabeled'" class="card" style="margin-bottom:10px">
-      <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer"
-           @click="expanded = expanded === a.app_id ? '' : a.app_id">
-        <div style="flex:1;min-width:0">
-          <div class="cell-main" style="display:flex;align-items:center;gap:8px">
-            <span class="mono">{{ a.app_id || '未标记应用' }}</span>
-            <span v-if="a.app_tier" class="pill" :class="a.app_tier === 'P0' ? 'bad' : a.app_tier === 'P1' ? 'warn' : 'idle'">{{ a.app_tier }}</span>
-            <span v-if="a.app_owner" class="tiny">· {{ a.app_owner }}</span>
-          </div>
-          <div class="cell-sub">
-            <span v-for="s in a.services" :key="s" class="capchip" style="margin-right:4px">{{ s }}</span>
-            <span v-if="!a.services.length" class="tiny">—</span>
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;gap:10px;flex:0 0 auto">
-          <span v-for="t in a.tickets" :key="t" class="pill run">{{ t }}</span>
-          <span class="pill bad">{{ a.firing }} 条告警</span>
-          <span class="tiny">{{ expanded === a.app_id ? '收起' : '展开' }}</span>
-        </div>
+      <div class="filterbar">
+        <select v-model="teamFilter" aria-label="按团队过滤">
+          <option value="">全部团队</option>
+          <option v-for="t in teamOptions" :key="t" :value="t">{{ t }}</option>
+        </select>
+        <input v-model="keyword" class="input" placeholder="搜索规则 / 应用 / 对象…" aria-label="搜索告警" />
+        <span class="cnt">共 {{ filteredActive.length }} 条</span>
       </div>
 
-      <table v-if="expanded === a.app_id" style="border-top:1px solid var(--border)">
-        <thead>
-          <tr><th>规则</th><th style="width:130px">对象</th><th style="width:90px">触发值</th><th style="width:150px">开始</th><th style="width:110px">团队</th><th style="width:70px"></th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="x in detailOf(a.app_id)" :key="x.fingerprint">
-            <td><div class="cell-main" style="font-size:12px">{{ x.rule_name || x.rule_id }}</div>
-              <div class="cell-sub">{{ x.labels?.summary || x.labels?.name || '' }}</div></td>
-            <td class="mono dim" style="font-size:11px">{{ x.target || '—' }}</td>
-            <td class="mono">{{ x.value.toFixed(2) }}</td>
-            <td class="mono dim" style="font-size:11px">{{ x.firing_since }}</td>
-            <td class="dim">{{ x.team_name }}</td>
-            <td style="text-align:right">
-              <span v-if="isSilenced(x)" class="pill idle" style="margin-right:6px" title="命中静默，不会建单">已静默</span>
-              <button v-else class="btn ghost sm" @click="openSilence(x)">静默</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+      <div v-if="err" class="card mb-3">
+        <StateBlock kind="error" title="告警加载失败" :desc="err">
+          <button class="btn ghost sm" @click="load">重试</button>
+        </StateBlock>
+      </div>
 
-    <!-- 最近事件 -->
-    <div class="card" style="margin-top:12px">
-      <div class="sec"><h2>最近事件</h2><span class="tiny">firing / resolved，最近 50 条</span></div>
-      <table>
-        <thead><tr><th style="width:150px">时间</th><th style="width:80px">状态</th><th style="width:110px">应用</th><th>规则</th><th style="width:130px">对象</th></tr></thead>
-        <tbody>
-          <tr v-for="(e, i) in recent" :key="i">
-            <td class="mono dim" style="font-size:11px">{{ e.at }}</td>
-            <td><span class="pill" :class="e.status === 'firing' ? 'bad' : 'ok'">{{ e.status === 'firing' ? '触发' : '恢复' }}</span></td>
-            <td class="mono dim" style="font-size:11px">{{ e.app_id || '—' }}</td>
-            <td>
-              <div class="cell-main" style="font-size:12px">{{ e.rule_name || e.rule_id }}</div>
-              <div class="cell-sub mono" v-if="e.rule_id && e.rule_name" style="font-size:10px">{{ e.rule_id }}</div>
-            </td>
-            <td class="mono dim" style="font-size:11px">{{ e.target || '—' }}</td>
-          </tr>
-          <tr v-if="!recent.length && !loading"><td colspan="5"><div class="empty">还没有任何告警事件。</div></td></tr>
-        </tbody>
-      </table>
-    </div>
-    </div>
+      <template v-else-if="loading">
+        <div class="card"><StateBlock kind="loading" :rows="4" /></div>
+      </template>
 
-    <!-- 规则 -->
-    <div v-if="tab === 'rules'">
-      <PageHead title="告警规则" sub="来自 gitops 的 alertd-rules ConfigMap；改规则走 PR，alertd 60 秒内热加载">
-        <select v-model="groupFilter" class="tiny" style="padding:4px 8px">
+      <template v-else-if="!apps.length">
+        <div class="card">
+          <StateBlock
+            kind="empty"
+            title="当前没有告警"
+            desc="alertd 在运行，规则已加载；没有事件说明指标都在阈值内。最近一次评估的结果会在下面「最近事件」里出现。"
+          />
+        </div>
+      </template>
+
+      <template v-else-if="!visibleApps.length">
+        <div class="card">
+          <StateBlock kind="empty" title="没有匹配的告警" desc="换个团队或清空搜索词再试。" />
+        </div>
+      </template>
+
+      <template v-else>
+        <div v-for="a in visibleApps" :key="a.app_id || '_unlabeled'" class="card mb-3">
+          <button
+            class="apphead"
+            :aria-expanded="expanded === a.app_id"
+            @click="expanded = expanded === a.app_id ? '' : a.app_id"
+          >
+            <div class="mid">
+              <div class="cell-main inline">
+                <span class="mono">{{ a.app_id || '未标记应用' }}</span>
+                <span v-if="a.app_tier" class="pill" :class="a.app_tier === 'P0' ? 'bad' : a.app_tier === 'P1' ? 'warn' : 'idle'">{{ a.app_tier }}</span>
+                <span v-if="a.app_owner" class="tiny">· {{ a.app_owner }}</span>
+              </div>
+              <div class="cell-sub">
+                <span v-for="s in a.services" :key="s" class="capchip">{{ s }}</span>
+                <span v-if="!a.services.length" class="tiny">—</span>
+              </div>
+            </div>
+            <div class="right">
+              <span v-for="t in a.tickets" :key="t" class="pill run">{{ t }}</span>
+              <span class="pill bad">{{ a.firing }} 条告警</span>
+              <span class="chev">{{ expanded === a.app_id ? '收起' : '展开' }}</span>
+            </div>
+          </button>
+
+          <div v-if="expanded === a.app_id" class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:64px">级别</th>
+                  <th>规则</th>
+                  <th style="width:130px">对象</th>
+                  <th style="width:90px" class="num">触发值</th>
+                  <th style="width:96px">持续</th>
+                  <th style="width:150px">开始</th>
+                  <th style="width:110px">团队</th>
+                  <th style="width:96px"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="x in detailOf(a.app_id)" :key="x.fingerprint">
+                  <td>
+                    <span v-if="sevOf(x)" class="tag" :class="sevCls(sevOf(x))">{{ sevOf(x) }}</span>
+                    <span v-else class="tiny">—</span>
+                  </td>
+                  <td>
+                    <div class="cell-main">{{ x.rule_name || x.rule_id }}</div>
+                    <div class="cell-sub">{{ x.labels?.summary || x.labels?.name || '' }}</div>
+                  </td>
+                  <td class="mono dim nowrap">{{ x.target || '—' }}</td>
+                  <td class="mono num nowrap">{{ x.value.toFixed(2) }}</td>
+                  <td class="dim nowrap">{{ since(x.firing_since) }}</td>
+                  <td class="mono dim nowrap">{{ fmt(x.firing_since) }}</td>
+                  <td class="dim nowrap">{{ x.team_name }}</td>
+                  <td class="num">
+                    <span v-if="isSilenced(x)" class="pill idle" title="命中静默，不会建单">已静默</span>
+                    <button v-else class="btn ghost sm" @click="openSilence(x)">静默</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+
+      <!-- 最近事件 -->
+      <div v-if="!loading && !err" class="card">
+        <div class="sec"><h2>最近事件</h2><span class="tiny">firing / resolved，最近 50 条</span></div>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr><th style="width:170px">时间</th><th style="width:80px">状态</th><th style="width:150px">应用</th><th>规则</th><th style="width:160px">对象</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(e, i) in recent" :key="i">
+                <td class="mono dim nowrap">{{ fmt(e.at) }}</td>
+                <td><span class="pill" :class="e.status === 'firing' ? 'bad' : 'ok'">{{ e.status === 'firing' ? '触发' : '恢复' }}</span></td>
+                <td class="mono dim nowrap">{{ e.app_id || '—' }}</td>
+                <td>
+                  <div class="cell-main">{{ e.rule_name || e.rule_id }}</div>
+                  <div v-if="e.rule_id && e.rule_name" class="cell-sub mono">{{ e.rule_id }}</div>
+                </td>
+                <td class="mono dim nowrap">{{ e.target || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <StateBlock v-if="!recent.length" kind="empty" title="还没有任何告警事件" />
+      </div>
+    </template>
+
+    <!-- ============ 规则 ============ -->
+    <template v-else-if="tab === 'rules'">
+      <PageHead title="告警规则" sub="来自 gitops 的 alertd-rules ConfigMap；改规则走 PR，alertd 60 秒内热加载" />
+
+      <div class="filterbar">
+        <span class="lbl">团队</span>
+        <select v-model="groupFilter" aria-label="按团队过滤规则">
           <option value="">全部团队</option>
           <option v-for="g in [...new Set(rules.map(r => r.team_name))]" :key="g" :value="g">{{ g }}</option>
         </select>
-      </PageHead>
-
-      <div v-for="g in ruleGroupNames" :key="g" class="card" style="margin-bottom:12px">
-        <div class="sec"><h2>{{ g }}</h2><span class="tiny">{{ ruleGroups[g].length }} 条</span></div>
-        <table>
-          <thead><tr><th>规则</th><th style="width:70px">级别</th><th style="width:70px">for</th><th style="width:80px">数据源</th><th style="width:70px">状态</th></tr></thead>
-          <tbody>
-            <template v-for="r in ruleGroups[g]" :key="r.id">
-              <tr style="cursor:pointer" @click="openExpr = openExpr === r.id ? '' : r.id">
-                <td>
-                  <div class="cell-main">{{ r.name || r.id }}</div>
-                  <div class="cell-sub" v-if="r.summary">{{ r.summary }}</div>
-                </td>
-                <td><span class="pill" :class="r.severity === 'S1' ? 'bad' : r.severity === 'S2' ? 'warn' : 'idle'">{{ r.severity }}</span></td>
-                <td class="mono dim">{{ r.for_sec ? r.for_sec + 's' : '—' }}</td>
-                <td class="dim">{{ r.datasource || 'vm' }}</td>
-                <td><span class="pill" :class="r.enabled ? 'ok' : 'idle'">{{ r.enabled ? '启用' : '停用' }}</span></td>
-              </tr>
-              <tr v-if="openExpr === r.id">
-                <td colspan="5" style="background:var(--bg-2,#FAF9F7)">
-                  <pre class="mono" style="margin:0;font-size:11.5px;white-space:pre-wrap">{{ r.expr }}</pre>
-                  <div class="tiny" style="margin-top:4px">id={{ r.id }}</div>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
+        <span class="cnt">共 {{ rules.length }} 条</span>
       </div>
 
-      <div v-if="!rules.length" class="card" style="padding:16px">
-        <div style="font-size:13px">没有读到规则</div>
-        <p class="tiny" style="margin-top:6px">
-          core 需要挂载 alertd-rules ConfigMap 到 /etc/alerts。如果 ConfigMap 不存在，这里会是空的。
-        </p>
+      <div v-if="rulesErr" class="card">
+        <StateBlock kind="error" title="规则加载失败" :desc="rulesErr">
+          <button class="btn ghost sm" @click="loadRules">重试</button>
+        </StateBlock>
       </div>
-    </div>
+      <div v-else-if="rulesLoading" class="card"><StateBlock kind="loading" :rows="4" /></div>
+      <div v-else-if="!rules.length" class="card">
+        <StateBlock
+          kind="empty"
+          title="没有读到规则"
+          desc="core 需要挂载 alertd-rules ConfigMap 到 /etc/alerts。如果 ConfigMap 不存在，这里会是空的。"
+        />
+      </div>
+      <template v-else>
+        <div v-for="g in ruleGroupNames" :key="g" class="card mb-3">
+          <div class="sec"><h2>{{ g }}</h2><span class="tiny">{{ ruleGroups[g].length }} 条</span></div>
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr><th>规则</th><th style="width:70px">级别</th><th style="width:70px" class="num">for</th><th style="width:80px">数据源</th><th style="width:70px">状态</th></tr>
+              </thead>
+              <tbody>
+                <template v-for="r in ruleGroups[g]" :key="r.id">
+                  <tr class="clickable" @click="openExpr = openExpr === r.id ? '' : r.id">
+                    <td>
+                      <div class="cell-main">{{ r.name || r.id }}</div>
+                      <div v-if="r.summary" class="cell-sub">{{ r.summary }}</div>
+                    </td>
+                    <td><span class="pill" :class="r.severity === 'S1' ? 'bad' : r.severity === 'S2' ? 'warn' : 'idle'">{{ r.severity }}</span></td>
+                    <td class="mono dim num">{{ r.for_sec ? r.for_sec + 's' : '—' }}</td>
+                    <td class="dim">{{ r.datasource || 'vm' }}</td>
+                    <td><span class="pill" :class="r.enabled ? 'ok' : 'idle'">{{ r.enabled ? '启用' : '停用' }}</span></td>
+                  </tr>
+                  <tr v-if="openExpr === r.id">
+                    <td colspan="5" class="expr">
+                      <pre class="mono">{{ r.expr }}</pre>
+                      <div class="tiny">id={{ r.id }}</div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+    </template>
 
-    <!-- 静默 -->
-    <div v-if="tab === 'silences'">
+    <!-- ============ 静默 ============ -->
+    <template v-else-if="tab === 'silence'">
       <PageHead title="告警静默" sub="命中静默的告警只记事件、不建单；到期自动失效">
         <button class="btn ghost sm" @click="loadSilences">刷新</button>
       </PageHead>
 
-      <div class="card">
-        <table>
-          <thead>
-            <tr><th style="width:90px">状态</th><th>规则模式</th><th style="width:110px">团队</th><th style="width:150px">标签</th><th style="width:160px">到期</th><th>原因</th><th style="width:110px">创建人</th><th style="width:80px"></th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="sn in silences" :key="sn.id" :class="{ umuted: !sn.active }">
-              <td><span class="pill" :class="sn.active ? 'run' : 'idle'">{{ sn.active ? '生效中' : '已过期' }}</span></td>
-              <td class="mono" style="font-size:11.5px">{{ sn.rule_pattern || '（不限）' }}</td>
-              <td class="dim">{{ sn.team || '—' }}</td>
-              <td class="mono dim" style="font-size:11px">{{ sn.label_key ? sn.label_key + '=' + sn.label_value : '—' }}</td>
-              <td class="dim mono" style="font-size:11px">{{ fmtTime(sn.ends_at) }}</td>
-              <td class="dim" style="font-size:12px">{{ sn.reason || '—' }}</td>
-              <td class="dim" style="font-size:11.5px">{{ sn.created_by }}</td>
-              <td style="text-align:right">
-                <button v-if="sn.active" class="btn ghost sm" @click="removeSilence(sn)">解除</button>
-              </td>
-            </tr>
-            <tr v-if="!silences.length"><td colspan="8"><div class="empty">没有静默规则。</div></td></tr>
-          </tbody>
-        </table>
+      <div v-if="silencesErr" class="card">
+        <StateBlock kind="error" title="静默加载失败" :desc="silencesErr">
+          <button class="btn ghost sm" @click="loadSilences">重试</button>
+        </StateBlock>
       </div>
-    </div>
+      <div v-else-if="silencesLoading" class="card"><StateBlock kind="loading" :rows="3" /></div>
+      <div v-else-if="!silences.length" class="card">
+        <StateBlock kind="empty" title="没有静默规则" desc="在「活跃告警」里展开任一应用，点某条告警的「静默」就能建一条。" />
+      </div>
+      <div v-else class="card">
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:90px">状态</th><th>规则模式</th><th style="width:110px">团队</th>
+                <th style="width:150px">标签</th><th style="width:160px">到期</th><th>原因</th>
+                <th style="width:110px">创建人</th><th style="width:80px"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="sn in silences" :key="sn.id" :class="{ umuted: !sn.active }">
+                <td><span class="pill" :class="sn.active ? 'run' : 'idle'">{{ sn.active ? '生效中' : '已过期' }}</span></td>
+                <td class="mono">{{ sn.rule_pattern || '（不限）' }}</td>
+                <td class="dim">{{ sn.team || '—' }}</td>
+                <td class="mono dim">{{ sn.label_key ? sn.label_key + '=' + sn.label_value : '—' }}</td>
+                <td class="dim mono">{{ fmtTime(sn.ends_at) }}</td>
+                <td class="dim">{{ sn.reason || '—' }}</td>
+                <td class="dim">{{ sn.created_by }}</td>
+                <td class="num">
+                  <button v-if="sn.active" class="btn ghost sm" @click="removeSilence(sn)">解除</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </template>
 
-    <!-- 建静默弹窗 -->
-    <div v-if="silenceFor" class="modal-bg" @click.self="silenceFor = null">
-      <div class="modal">
-        <h3>静默告警</h3>
-        <div class="mb">
-          <div class="fld">
-            <label>规则</label>
-            <div class="mono" style="font-size:12px;padding:6px 0">{{ silenceFor.rule_name || silenceFor.rule_id }}</div>
-          </div>
-          <div class="fld">
-            <label>团队</label>
-            <div class="dim" style="font-size:12px;padding:2px 0">{{ silenceFor.team_name || '（不限）' }}</div>
-          </div>
-          <div class="fld">
-            <label>时长</label>
-            <select v-model="silenceForm.duration">
-              <option value="1h">1 小时</option>
-              <option value="4h">4 小时</option>
-              <option value="24h">24 小时</option>
-              <option value="7d">7 天</option>
-            </select>
-          </div>
-          <div class="fld">
-            <label>原因（给自己和别人留个交代）</label>
-            <input v-model="silenceForm.reason" placeholder="如：正在发布 serving v2，5xx 预期内" />
-          </div>
-          <p class="tiny">命中范围内同名规则的告警不再建单，但事件仍记录；到期自动失效。</p>
-        </div>
-        <div class="mf">
-          <button class="btn ghost sm" @click="silenceFor = null">取消</button>
-          <button class="btn sm" @click="submitSilence">静默</button>
+    <!-- ============ 通知与值班（待建） ============ -->
+    <template v-else>
+      <PageHead title="通知与值班" sub="这一页还没做，下面是已经定下来的内容范围" />
+      <div class="card">
+        <div class="tpanel">
+          <h2>计划内容</h2>
+          <ul class="tlist">
+            <li v-for="(d, i) in page.d" :key="i">{{ d }}</li>
+          </ul>
+          <div class="thint">等告警侧的通知渠道与值班数据接口就绪后再实现；在此之前不展示假数据。</div>
         </div>
       </div>
-    </div>
+    </template>
+
+    <!-- ============ 建静默弹窗 ============ -->
+    <Transition name="md">
+      <div v-if="silenceFor" class="modal-bg" @click.self="silenceFor = null">
+        <div class="modal" role="dialog" aria-modal="true">
+          <h3>静默告警</h3>
+          <div class="mb">
+            <div class="fld">
+              <label>规则</label>
+              <div class="mono readonly">{{ silenceFor.rule_name || silenceFor.rule_id }}</div>
+            </div>
+            <div class="fld">
+              <label>团队</label>
+              <div class="dim readonly">{{ silenceFor.team_name || '（不限）' }}</div>
+            </div>
+            <div class="fld">
+              <label for="silence-duration">时长</label>
+              <select id="silence-duration" v-model="silenceForm.duration">
+                <option value="1h">1 小时</option>
+                <option value="4h">4 小时</option>
+                <option value="24h">24 小时</option>
+                <option value="7d">7 天</option>
+              </select>
+            </div>
+            <div class="fld">
+              <label for="silence-reason">原因（给自己和别人留个交代）</label>
+              <input id="silence-reason" v-model="silenceForm.reason" placeholder="如：正在发布 serving v2，5xx 预期内" />
+            </div>
+            <p class="tiny">命中范围内同名规则的告警不再建单，但事件仍记录；到期自动失效。</p>
+          </div>
+          <div class="mf">
+            <button class="btn ghost sm" @click="silenceFor = null">取消</button>
+            <button class="btn sm" @click="submitSilence">静默</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>
