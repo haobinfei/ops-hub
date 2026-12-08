@@ -371,8 +371,9 @@ async function repairSelected() {
 // 不引第三方图库：结构只有三层，自己算坐标反而更可控（也不用多几百 KB）。
 const G = { pad: 18, titleH: 24, swW: 240, swGap: 16, nodeH: 56, nodeGap: 8,
   sgH: 26, sgW: 150, sgGap: 10, head: 20 };
-const STATUS_COLOR = { ok: '#16a34a', drifted: '#d97706', missing: '#dc2626', unmanaged: '#94a3b8' };
-const colorOf = (n) => STATUS_COLOR[n.status] || '#94a3b8';
+// 状态色不再写死 hex：类名映射到 token（.st-* / .sk-*），暗色下自动跟随
+const statusCls = (n) => `st-${n?.status || 'unmanaged'}`;
+const strokeCls = (n) => `sk-${n?.status || 'unmanaged'}`;
 const shortName = (n) => {
   let s = n.name || n.id || '';
   // 没有云侧名字时（例如资源已被删），TF 地址退化成 "module.ecs.alicloud_instance.this"，
@@ -512,14 +513,14 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
 
         <div class="grid2">
           <div>
-            <div class="card" style="overflow:hidden;margin-bottom:12px">
+            <div class="card mb-3">
               <div class="sec">
                 <h2>执行日志</h2>
                 <span class="tiny">{{ logs.length }} 行</span>
               </div>
               <div class="logbox">
                 <div v-if="!logs.length" class="ln">
-                  <span class="msg" style="color:#9a978e">暂无日志（排队中或尚未开始）</span>
+                  <span class="msg dim">暂无日志（排队中或尚未开始）</span>
                 </div>
                 <div v-for="(l, i) in logs" :key="i" class="ln">
                   <span class="msg">{{ l }}</span>
@@ -531,9 +532,9 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               <div class="sec">
                 <h2>变更摘要</h2>
                 <span class="tiny">
-                  <span style="color:var(--ok)">+{{ summaryOf(detail).add }}</span>
-                  <span style="margin:0 6px">~{{ summaryOf(detail).change }}</span>
-                  <span style="color:var(--danger)">-{{ summaryOf(detail).destroy }}</span>
+                  <span class="c-ok">+{{ summaryOf(detail).add }}</span>
+                  <span class="mx-1">~{{ summaryOf(detail).change }}</span>
+                  <span class="c-bad">-{{ summaryOf(detail).destroy }}</span>
                 </span>
               </div>
               <table>
@@ -673,28 +674,28 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
           还没有数据。先去「云账号」点一次「立即同步」采集清单。
         </div>
 
-        <div v-else style="overflow:auto">
+        <div v-else class="ovauto">
           <svg :viewBox="`0 0 ${topoSvg.width} ${topoSvg.height}`" :width="topoSvg.width"
-               :height="topoSvg.height" style="max-width:100%">
+               :height="topoSvg.height" class="topo">
             <g v-for="g in topoSvg.groups" :key="g.key">
-              <rect :x="g.x" :y="g.y" :width="g.w" :height="g.h" rx="10" fill="#fcfdff"
-                    :stroke="g.vpc ? '#dbe4f0' : '#e2e8f0'" :stroke-dasharray="g.vpc ? '' : '5 4'" />
-              <text :x="g.x + 14" :y="g.y + 17" font-size="12.5" font-weight="600" fill="#0f172a"
+              <rect :x="g.x" :y="g.y" :width="g.w" :height="g.h" rx="10" class="grp"
+                    :class="{ dash: !g.vpc }" />
+              <text :x="g.x + 14" :y="g.y + 17" font-size="12.5" font-weight="600" class="ttl"
                     :style="{ cursor: g.vpc ? 'pointer' : 'default' }"
                     @click="g.vpc ? selectNode(g.vpc) : null">
                 {{ g.title }}
               </text>
               <text :x="g.x + g.w - 14" :y="g.y + 17" text-anchor="end" font-size="11"
-                    :fill="STATUS_COLOR[g.status] || '#94a3b8'">
+                    :class="'st-' + (g.status || 'unmanaged')">
                 {{ (STATUS_META[g.status] || {}).label || '' }}
               </text>
 
               <!-- 安全组：VPC 顶部一行 -->
               <g v-for="sg in g.sgs" :key="sg.id" style="cursor:pointer" @click="selectNode(sg)">
                 <rect :x="g.sgBoxes[sg.id].x" :y="g.sgBoxes[sg.id].y"
-                      :width="g.sgBoxes[sg.id].w" :height="G.sgH" rx="6" fill="#fff"
-                      :stroke="colorOf(sg)" />
-                <text :x="g.sgBoxes[sg.id].x + 9" :y="g.sgBoxes[sg.id].y + 17" font-size="11" fill="#334155">
+                      :width="g.sgBoxes[sg.id].w" :height="G.sgH" rx="6" class="box"
+                      :class="strokeCls(sg)" />
+                <text :x="g.sgBoxes[sg.id].x + 9" :y="g.sgBoxes[sg.id].y + 17" font-size="11" class="cap">
                   安全组 · {{ shortName(sg) }}
                   <title>{{ sg.name }}（{{ sg.id }}）</title>
                 </text>
@@ -703,26 +704,26 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
               <!-- 交换机框 -->
               <g v-for="sw in g.switches" :key="sw.sw.id" style="cursor:pointer" @click="selectNode(sw.sw)">
                 <rect :x="sw.box.x" :y="sw.box.y" :width="sw.box.w" :height="sw.box.h" rx="8"
-                      fill="#fff" :stroke="colorOf(sw.sw)" stroke-opacity="0.45" />
-                <text :x="sw.box.x + 10" :y="sw.box.y + 14" font-size="11" fill="#475569">
+                      class="box" :class="strokeCls(sw.sw)" stroke-opacity="0.45" />
+                <text :x="sw.box.x + 10" :y="sw.box.y + 14" font-size="11" class="cap">
                   交换机 · {{ shortName(sw.sw) }}
                   <title>{{ sw.sw.name }}（{{ sw.sw.id }}）</title>
                 </text>
-                <text v-if="!sw.nodes.length" :x="sw.box.x + 10" :y="sw.box.y + 36" font-size="10.5" fill="#94a3b8">
+                <text v-if="!sw.nodes.length" :x="sw.box.x + 10" :y="sw.box.y + 36" font-size="10.5" class="cap2">
                   暂无纳管资源
                 </text>
               </g>
 
               <!-- 资源卡片 -->
               <g v-for="b in g.nodes" :key="b.node.id" style="cursor:pointer" @click="selectNode(b.node)">
-                <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="7" fill="#fff"
-                      :stroke="colorOf(b.node)" stroke-width="1.2" />
-                <circle :cx="b.x + 12" :cy="b.y + 15" r="3.5" :fill="colorOf(b.node)" />
-                <text :x="b.x + 21" :y="b.y + 19" font-size="11.5" fill="#0f172a">
+                <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="7" class="box"
+                      :class="strokeCls(b.node)" stroke-width="1.2" />
+                <circle :cx="b.x + 12" :cy="b.y + 15" r="3.5" :class="statusCls(b.node)" />
+                <text :x="b.x + 21" :y="b.y + 19" font-size="11.5" class="ttl">
                   {{ shortName(b.node) }}
                   <title>{{ b.node.name || b.node.id }}{{ b.node.address ? ' · ' + b.node.address : '' }}</title>
                 </text>
-                <text :x="b.x + 12" :y="b.y + 36" font-size="10.5" fill="#64748b">
+                <text :x="b.x + 12" :y="b.y + 36" font-size="10.5" class="cap2">
                   {{ typeLabel(b.node.type) }} · {{ (STATUS_META[b.node.status] || {}).label }}
                   <template v-if="b.node.security_group_ids && b.node.security_group_ids.length">
                     · 安全组 {{ b.node.security_group_ids.length }}
@@ -732,17 +733,17 @@ const supersededCount = computed(() => runs.value.filter((r) => r.state === 'sup
                   </template>
                 </text>
                 <text v-if="repairing === b.node.id" :x="b.x + b.w - 10" :y="b.y + 19" text-anchor="end"
-                      font-size="10" fill="#d97706">提交中…</text>
+                      font-size="10" class="st-warn">提交中…</text>
               </g>
             </g>
 
             <line v-for="(e, i) in topoSvg.edges" :key="'e' + i" :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2"
-                  stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0.45" />
+                  class="edge" stroke-width="1" stroke-dasharray="3 3" />
           </svg>
         </div>
       </div>
       <div v-if="selected" class="modal-bg" @click.self="selected = null">
-        <div class="modal" style="width:520px">
+        <div class="modal mid" role="dialog" aria-modal="true">
           <div style="display:flex;align-items:center;gap:8px">
             <span class="pill" :class="statusOf(selected).cls">{{ statusOf(selected).label }}</span>
             <span class="tiny dim">{{ typeLabel(selected.type) }}</span>

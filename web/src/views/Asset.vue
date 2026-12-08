@@ -3,16 +3,20 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import SubNav from '../components/SubNav.vue';
+import StateBlock from '../components/StateBlock.vue';
+import UiDrawer from '../components/UiDrawer.vue';
 import TodoPanel from '../components/TodoPanel.vue';
 import { PAGES } from '../data/mock';
 import { api } from '../lib/api';
 import { can, toast } from '../lib/store';
+import { useEsc } from '../lib/useEsc';
 
 const route = useRoute();
 const pages = PAGES.asset;
 const page = computed(() => pages.find((p) => p.k === (route.params.page || pages[0].k)) || pages[0]);
 
-const loading = ref(false);
+const loading = ref(true);
+const err = ref('');
 
 const middleware = ref([]);
 const nodes = ref([]);
@@ -44,6 +48,7 @@ const installIdc = computed(() =>
 // 按子页懒加载：切到哪页查哪页，服务台账的团队筛选不影响另两页
 async function load() {
   loading.value = true;
+  err.value = '';
   try {
     if (page.value.k === 'middleware') {
       const d = await api.listMiddleware();
@@ -66,11 +71,12 @@ async function load() {
       }
     }
   } catch (e) {
-    toast(e.message || '加载失败', 'bad');
+    err.value = e.message || '加载失败';
   } finally {
     loading.value = false;
   }
 }
+
 
 watch(() => page.value.k, load);
 
@@ -219,6 +225,10 @@ function memPct(n) {
 }
 
 onMounted(load);
+// 机房 / 安装命令两个面板仍是弹窗（只读信息与管理列表），Esc 统一关
+useEsc(() => !!idcPanel.value, () => { idcPanel.value = false; });
+useEsc(() => !!installCmd.value, () => { installCmd.value = null; });
+
 </script>
 
 <template>
@@ -233,49 +243,59 @@ onMounted(load);
     <SubNav site="asset" :pages="pages" :current="page.k" />
 
     <template v-if="page.done">
+    <!-- 三态：两个子页共用，失败优先 -->
+    <div v-if="err" class="card">
+      <StateBlock kind="error" title="资产加载失败" :desc="err">
+        <button class="btn ghost sm" @click="load">重试</button>
+      </StateBlock>
+    </div>
+    <div v-else-if="loading" class="card"><StateBlock kind="loading" variant="table" :rows="5" /></div>
+
     <!-- 中间件 -->
-    <template v-if="page.k === 'middleware'">
-      <div class="card">
-        <table>
-          <thead>
-            <tr>
-              <th>实例</th>
-              <th style="width:100px">种类</th>
-              <th style="width:110px">归属团队</th>
-              <th style="width:90px">命名空间</th>
-              <th style="width:90px">状态</th>
-              <th>关键指标</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="m in middleware" :key="m.namespace + '/' + m.name">
-              <td><div class="cell-main mono">{{ m.name }}</div></td>
-              <td class="dim">{{ m.kind === 'postgresql' ? 'PostgreSQL' : 'Redis' }}</td>
-              <td class="dim">
-                <span v-if="m.team" class="pill idle">{{ m.team }}</span>
-                <span v-else class="tiny">未归属</span>
-              </td>
-              <td class="dim mono" style="font-size:11.5px">{{ m.namespace }}</td>
-              <td><span class="pill" :class="m.up ? 'ok' : 'bad'">{{ m.up ? '在线' : '不可用' }}</span></td>
-              <td class="dim" style="font-size:12px">
-                <template v-if="m.kind === 'postgresql'">
-                  数据量 {{ gb(m.size_bytes) }}
-                  <template v-if="m.max_conns"> · 连接 {{ m.conns }}/{{ m.max_conns }}</template>
-                  <template v-else-if="m.conns"> · 连接 {{ m.conns }}</template>
-                </template>
-                <template v-else>
-                  内存 {{ gb(m.mem_bytes) }}
-                  <template v-if="m.keys"> · {{ m.keys }} 键</template>
-                </template>
-              </td>
-            </tr>
-            <tr v-if="!middleware.length && !loading">
-              <td colspan="6"><div class="empty">没有发现中间件实例。识别依据是命名空间（postgres / redis）。</div></td>
-            </tr>
-          </tbody>
-        </table>
+    <template v-else-if="page.k === 'middleware'">
+      <div v-if="!middleware.length" class="card">
+        <StateBlock kind="empty" title="没有发现中间件实例" desc="识别依据是命名空间（postgres / redis）。" />
       </div>
-      <p class="tiny" style="margin-top:10px">
+      <div v-else class="card">
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>实例</th>
+                <th style="width:100px">种类</th>
+                <th style="width:110px">归属团队</th>
+                <th style="width:90px">命名空间</th>
+                <th style="width:90px">状态</th>
+                <th>关键指标</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="m in middleware" :key="m.namespace + '/' + m.name">
+                <td><div class="cell-main mono">{{ m.name }}</div></td>
+                <td class="dim">{{ m.kind === 'postgresql' ? 'PostgreSQL' : 'Redis' }}</td>
+                <td class="dim">
+                  <span v-if="m.team" class="pill idle">{{ m.team }}</span>
+                  <span v-else class="tiny">未归属</span>
+                </td>
+                <td class="dim mono">{{ m.namespace }}</td>
+                <td><span class="pill" :class="m.up ? 'ok' : 'bad'">{{ m.up ? '在线' : '不可用' }}</span></td>
+                <td class="dim">
+                  <template v-if="m.kind === 'postgresql'">
+                    数据量 {{ gb(m.size_bytes) }}
+                    <template v-if="m.max_conns"> · 连接 {{ m.conns }}/{{ m.max_conns }}</template>
+                    <template v-else-if="m.conns"> · 连接 {{ m.conns }}</template>
+                  </template>
+                  <template v-else>
+                    内存 {{ gb(m.mem_bytes) }}
+                    <template v-if="m.keys"> · {{ m.keys }} 键</template>
+                  </template>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p class="tiny mt-3">
         中间件按命名空间识别（<span class="mono">postgres</span> / <span class="mono">redis</span>），
         状态与指标来自各自的 exporter（pg_up / redis_up）。
       </p>
@@ -283,70 +303,76 @@ onMounted(load);
 
     <!-- 服务器 -->
     <template v-else-if="page.k === 'nodes'">
-      <div class="card">
-        <table>
-          <thead>
-            <tr>
-              <th>主机</th>
-              <th style="width:90px">状态</th>
-              <th style="width:90px">归属团队</th>
-              <th style="width:80px">负责人</th>
-              <th style="width:90px">机房</th>
-              <th style="width:120px">IP</th>
-              <th style="width:80px">CPU</th>
-              <th style="width:130px">内存</th>
-              <th style="width:90px">agent</th>
-              <th style="width:70px"></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="n in nodes" :key="n.name">
-              <td>
-                <div class="cell-main mono">{{ n.name }}</div>
-                <div class="cell-sub" v-if="n.note">{{ n.note }}</div>
-              </td>
-              <td><span class="pill" :class="serverState(n).cls">{{ serverState(n).label }}</span></td>
-              <td class="dim">
-                <span v-if="n.team" class="pill idle">{{ n.team }}</span>
-                <span v-else class="tiny">未登记</span>
-              </td>
-              <td class="dim">{{ ownerName(n.owner) || '—' }}</td>
-              <td class="dim">{{ n.idc || '—' }}</td>
-              <td class="mono dim" style="font-size:11.5px">{{ n.ip || '—' }}</td>
-              <td class="mono">{{ n.cpu_cores ? n.cpu_cores + ' 核' : '—' }}</td>
-              <td class="mono" style="font-size:11.5px">
-                <template v-if="n.mem_bytes">
-                  {{ gb(n.mem_used) }} / {{ gb(n.mem_bytes) }}
-                  <span class="tiny" :class="{ 'is-off': memPct(n) >= 85 }">（{{ memPct(n) }}%）</span>
-                </template>
-                <template v-else>—</template>
-              </td>
-              <td>
-                <span v-if="n.agent" class="pill" :class="n.agent_online ? 'ok' : 'bad'">
-                  {{ n.agent_online ? '在线' : '离线' }}
-                </span>
-                <span v-else class="dim">—</span>
-              </td>
-              <td style="text-align:right;white-space:nowrap">
-                <template v-if="can('asset:write')">
-                  <button class="btn ghost sm" @click="openServer(n)">{{ n.registered ? '编辑' : '登记' }}</button>
-                  <button v-if="n.registered" class="btn ghost sm" @click="removeServer(n)">删</button>
-                </template>
-                <span v-else class="dim">—</span>
-              </td>
-            </tr>
-            <tr v-if="!nodes.length && !loading">
-              <td colspan="10"><div class="empty">没有服务器数据。用右上角「安装 agent」在机器上装一个，或手工登记。</div></td>
-            </tr>
-          </tbody>
-        </table>
+      <div v-if="!nodes.length" class="card">
+        <StateBlock
+          kind="empty"
+          title="没有服务器数据"
+          desc="用右上角「安装 agent」在机器上装一个，或手工登记。"
+        />
       </div>
-      <div class="capnote" style="padding:10px 16px">
+      <div v-else class="card">
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:170px">主机</th>
+                <th style="width:90px">状态</th>
+                <th style="width:90px">归属团队</th>
+                <th style="width:80px">负责人</th>
+                <th style="width:90px">机房</th>
+                <th style="width:130px">IP</th>
+                <th style="width:80px" class="num">CPU</th>
+                <th style="width:150px">内存</th>
+                <th style="width:80px">agent</th>
+                <th style="width:96px"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="n in nodes" :key="n.name">
+                <td>
+                  <div class="cell-main mono nowrap">{{ n.name }}</div>
+                  <div class="cell-sub" v-if="n.note">{{ n.note }}</div>
+                </td>
+                <td><span class="pill" :class="serverState(n).cls">{{ serverState(n).label }}</span></td>
+                <td class="dim">
+                  <span v-if="n.team" class="pill idle">{{ n.team }}</span>
+                  <span v-else class="tiny">未登记</span>
+                </td>
+                <td class="dim">{{ ownerName(n.owner) || '—' }}</td>
+                <td class="dim">{{ n.idc || '—' }}</td>
+                <td class="mono dim nowrap">{{ n.ip || '—' }}</td>
+                <td class="mono num">{{ n.cpu_cores ? n.cpu_cores + ' 核' : '—' }}</td>
+                <td class="mono nowrap">
+                  <template v-if="n.mem_bytes">
+                    {{ gb(n.mem_used) }} / {{ gb(n.mem_bytes) }}
+                    <span class="tiny" :class="{ 'c-bad': memPct(n) >= 85 }">（{{ memPct(n) }}%）</span>
+                  </template>
+                  <template v-else>—</template>
+                </td>
+                <td>
+                  <span v-if="n.agent" class="pill" :class="n.agent_online ? 'ok' : 'bad'">
+                    {{ n.agent_online ? '在线' : '离线' }}
+                  </span>
+                  <span v-else class="dim">—</span>
+                </td>
+                <td class="num nowrap">
+                  <template v-if="can('asset:write')">
+                    <button class="btn ghost sm" @click="openServer(n)">{{ n.registered ? '编辑' : '登记' }}</button>
+                    <button v-if="n.registered" class="btn ghost sm" @click="removeServer(n)">删</button>
+                  </template>
+                  <span v-else class="dim">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="capnote">
         <b>全部走 agent 上报</b>：在机器上跑一条安装命令即可，不依赖 k8s（集群内节点、
         物理机、集群外 VM 都适用）。每分钟一次心跳，3 分钟没心跳算离线 —— 能上报就说明机器活着。<br />
         <b>人工登记</b>：归属团队、负责人、机房这些机器自己不知道，需要人补。
-        <button v-if="can('asset:write')" class="btn ghost sm" style="margin-left:8px"
-                @click="serverForm = { hostname: '', ip: '', role: '', team: '', owner: '', idc: '', note: '' }">
+        <button v-if="can('asset:write')" class="btn ghost sm ml-2"
+                @click="serverForm = { hostname: '', ip: '', role: '', team: '', owner: '', note: '', idcSel: '', idcCustom: '' }">
           ＋ 手工登记
         </button>
       </div>
@@ -356,42 +382,42 @@ onMounted(load);
 
     <!-- 机房管理弹窗 -->
     <div v-if="idcPanel" class="modal-bg" @click.self="idcPanel = false">
-      <div class="modal" style="max-width:720px">
+      <div class="modal wide" role="dialog" aria-modal="true">
         <h3>机房</h3>
         <div class="mb">
-          <div class="fld"><label>机房名</label><input v-model="idcForm.name" placeholder="如：北京-亦庄-A01" /></div>
-          <div class="fld"><label>地址</label><input v-model="idcForm.location" placeholder="如：北京市大兴区" /></div>
-          <div class="fld"><label>备注</label><input v-model="idcForm.note" placeholder="可选" /></div>
-          <div style="display:flex;gap:8px;margin-top:8px">
+          <div class="fld"><label for="idc-name">机房名</label><input id="idc-name" v-model="idcForm.name" placeholder="如：北京-亦庄-A01" /></div>
+          <div class="fld"><label for="idc-loc">地址</label><input id="idc-loc" v-model="idcForm.location" placeholder="如：北京市大兴区" /></div>
+          <div class="fld"><label for="idc-note">备注</label><input id="idc-note" v-model="idcForm.note" placeholder="可选" /></div>
+          <div class="inline mt-2">
             <button class="btn sm" @click="saveIdc">保存</button>
             <button class="btn ghost sm" @click="idcForm = { name: '', location: '', note: '' }">清空</button>
           </div>
         </div>
-        <div class="card" style="margin-top:12px">
-          <table>
-            <thead>
-              <tr>
-                <th>机房</th>
-                <th style="width:180px">地址</th>
-                <th style="width:90px">服务器</th>
-                <th style="width:110px"></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="i in idcs" :key="i.name">
-                <td><div class="cell-main">{{ i.name }}</div></td>
-                <td class="dim">{{ i.location || '—' }}</td>
-                <td class="mono">{{ i.servers }} 台</td>
-                <td style="text-align:right;white-space:nowrap">
-                  <button class="btn ghost sm" @click="editIdc(i)">编辑</button>
-                  <button class="btn ghost sm" :disabled="i.servers > 0" @click="removeIdc(i)">删</button>
-                </td>
-              </tr>
-              <tr v-if="!idcs.length">
-                <td colspan="4"><div class="empty">还没有机房。在上面填一个名字保存即可。</div></td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="card mt-3">
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>机房</th>
+                  <th style="width:180px">地址</th>
+                  <th style="width:90px" class="num">服务器</th>
+                  <th style="width:110px"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="i in idcs" :key="i.name">
+                  <td><div class="cell-main">{{ i.name }}</div></td>
+                  <td class="dim">{{ i.location || '—' }}</td>
+                  <td class="mono num">{{ i.servers }} 台</td>
+                  <td class="num nowrap">
+                    <button class="btn ghost sm" @click="editIdc(i)">编辑</button>
+                    <button class="btn ghost sm" :disabled="i.servers > 0" @click="removeIdc(i)">删</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <StateBlock v-if="!idcs.length" kind="empty" title="还没有机房" desc="在上面填一个名字保存即可。" />
         </div>
         <div class="mf">
           <button class="btn ghost sm" @click="idcPanel = false">关闭</button>
@@ -401,27 +427,27 @@ onMounted(load);
 
     <!-- 安装 agent 弹窗 -->
     <div v-if="installCmd" class="modal-bg" @click.self="installCmd = null">
-      <div class="modal" style="max-width:720px">
+      <div class="modal wide" role="dialog" aria-modal="true">
         <h3>安装服务器 agent</h3>
         <div class="mb">
-          <div v-if="!installCmd.token_configured" class="pill bad" style="margin-bottom:10px">
+          <div v-if="!installCmd.token_configured" class="pill bad mb-2">
             服务端没有配置 AGENT_TOKEN，安装命令不可用
           </div>
           <template v-else>
-            <div class="fld" style="margin-bottom:10px">
+            <div class="fld">
               <label>平台地址（内网机器要改成内网地址，否则装不上）</label>
-              <div class="tabs" style="margin-bottom:6px">
+              <div class="tabs mb-2">
                 <span class="tab" :class="{ on: pickedServer === installCmd.external }"
                       @click="pickedServer = installCmd.external">公网</span>
                 <span v-if="installCmd.internal" class="tab"
                       :class="{ on: pickedServer === installCmd.internal }"
                       @click="pickedServer = installCmd.internal">内网</span>
               </div>
-              <input v-model="pickedServer" placeholder="https://hub.ss-vip.cn 或 http://192.168.1.100:30080" />
+              <input v-model="pickedServer" aria-label="平台地址" placeholder="https://hub.ss-vip.cn 或 http://192.168.1.100:30080" />
             </div>
-            <div class="fld" style="margin-bottom:10px">
-              <label>机房 / 位置（可选，装完也能在平台上改）</label>
-              <select v-model="idcPick">
+            <div class="fld">
+              <label for="install-idc">机房 / 位置（可选，装完也能在平台上改）</label>
+              <select id="install-idc" v-model="idcPick">
                 <option value="">不指定</option>
                 <option v-for="i in idcs" :key="i.name" :value="i.name">
                   {{ i.name }}<template v-if="i.location">（{{ i.location }}）</template>
@@ -431,19 +457,19 @@ onMounted(load);
               <input
                 v-if="idcPick === '__manual__'"
                 v-model="idcCustom"
+                class="mt-2"
+                aria-label="新机房名"
                 placeholder="新机房名，例如 bj-a"
-                style="margin-top: 6px"
               />
-              <div v-if="!idcs.length" class="tiny" style="margin-top: 4px">
+              <div v-if="!idcs.length" class="help">
                 机房字典还是空的。可以先到「服务器 → 机房」里加，或直接选「其它」手填。
               </div>
             </div>
-            <p class="tiny" style="margin-bottom:8px">
+            <p class="tiny mb-2">
               在目标机器上以 root 执行（会自动下载二进制、装 systemd 服务并注册）：
             </p>
-            <pre class="mono" style="background:var(--bg-2,#FAF9F7);padding:12px;border-radius:8px;
-                 font-size:11.5px;white-space:pre-wrap;word-break:break-all;margin:0">{{ installText || '（地址为空）' }}</pre>
-            <p class="tiny" style="margin-top:10px">
+            <pre class="mono codeblock">{{ installText || '（地址为空）' }}</pre>
+            <p class="tiny mt-3">
               装完后机器会出现在下面的列表里（约 1 分钟内）。<br />
               <b>内网安装</b>：命令里的地址换成内网 VIP / 节点 IP 即可，agent 的安装和上报都走内网，不出公网。<br />
               需要额外标签（机房/角色）可以在机器上编辑 <span class="mono">/etc/ops-hub-agent.labels</span>。
@@ -457,68 +483,75 @@ onMounted(load);
       </div>
     </div>
 
-    <!-- 服务器登记弹窗 -->
-    <div v-if="serverForm" class="modal-bg" @click.self="serverForm = null">
-      <div class="modal">
-        <h3>{{ serverForm.hostname ? '登记服务器' : '手工登记服务器' }}</h3>
-        <div class="mb">
-          <div class="fld">
-            <label>主机名</label>
-            <input v-model="serverForm.hostname" placeholder="k8s-pr-01" :disabled="!!nodes.find(n => n.name === serverForm.hostname && n.registered)" />
-          </div>
-          <div class="fld"><label>IP</label><input v-model="serverForm.ip" placeholder="192.168.1.101" /></div>
-          <div class="fld">
-            <label>角色</label>
-            <select v-model="serverForm.role">
-              <option value="">未指定</option>
-              <option value="master">master</option>
-              <option value="worker">worker</option>
-              <option value="db">db</option>
-              <option value="other">other</option>
-            </select>
-          </div>
-          <div class="fld">
-            <label>归属团队</label>
-            <select v-model="serverForm.team">
-              <option value="">未指定</option>
-              <option v-for="t in ['platform', 'serving']" :key="t" :value="t">{{ t }}</option>
-            </select>
-          </div>
-          <div class="fld">
-            <label>负责人</label>
-            <select v-model="serverForm.owner">
-              <option value="">未指定</option>
-              <option v-for="u in owners" :key="u.id" :value="u.email">
-                {{ u.name }}（{{ u.email }}）
-              </option>
-            </select>
-            <div v-if="!owners.length" class="tiny" style="margin-top:4px">
-              读不到用户列表（需要 asset:write 权限），保存时会保留原值。
-            </div>
-          </div>
-          <div class="fld">
-            <label>机房 / 位置</label>
-            <select v-model="serverForm.idcSel">
-              <option value="">不指定</option>
-              <option v-for="i in idcs" :key="i.name" :value="i.name">
-                {{ i.name }}<template v-if="i.location">（{{ i.location }}）</template>
-              </option>
-              <option value="__manual__">其它（手动输入）</option>
-            </select>
-            <input
-              v-if="serverForm.idcSel === '__manual__'"
-              v-model="serverForm.idcCustom"
-              placeholder="新机房名，例如 bj-a"
-              style="margin-top: 6px"
-            />
-          </div>
-          <div class="fld"><label>备注</label><input v-model="serverForm.note" placeholder="用途说明" /></div>
+    <!-- 服务器登记（抽屉） -->
+    <UiDrawer :open="!!serverForm" @close="serverForm = null">
+      <template #header>
+        <h2>{{ serverForm?.hostname ? '登记服务器' : '手工登记服务器' }}</h2>
+        <p>归属团队、负责人、机房这些机器自己不知道，需要人补。</p>
+      </template>
+
+      <template v-if="serverForm">
+        <div class="fld">
+          <label for="srv-host">主机名</label>
+          <input id="srv-host" v-model="serverForm.hostname" placeholder="k8s-pr-01"
+                 :disabled="!!nodes.find(n => n.name === serverForm.hostname && n.registered)" />
         </div>
-        <div class="mf">
-          <button class="btn ghost sm" @click="serverForm = null">取消</button>
+        <div class="fld"><label for="srv-ip">IP</label><input id="srv-ip" v-model="serverForm.ip" placeholder="192.168.1.101" /></div>
+        <div class="fld">
+          <label for="srv-role">角色</label>
+          <select id="srv-role" v-model="serverForm.role">
+            <option value="">未指定</option>
+            <option value="master">master</option>
+            <option value="worker">worker</option>
+            <option value="db">db</option>
+            <option value="other">other</option>
+          </select>
+        </div>
+        <div class="fld">
+          <label for="srv-team">归属团队</label>
+          <select id="srv-team" v-model="serverForm.team">
+            <option value="">未指定</option>
+            <option v-for="t in ['platform', 'serving']" :key="t" :value="t">{{ t }}</option>
+          </select>
+        </div>
+        <div class="fld">
+          <label for="srv-owner">负责人</label>
+          <select id="srv-owner" v-model="serverForm.owner">
+            <option value="">未指定</option>
+            <option v-for="u in owners" :key="u.id" :value="u.email">
+              {{ u.name }}（{{ u.email }}）
+            </option>
+          </select>
+          <div v-if="!owners.length" class="help">
+            读不到用户列表（需要 asset:write 权限），保存时会保留原值。
+          </div>
+        </div>
+        <div class="fld">
+          <label for="srv-idc">机房 / 位置</label>
+          <select id="srv-idc" v-model="serverForm.idcSel">
+            <option value="">不指定</option>
+            <option v-for="i in idcs" :key="i.name" :value="i.name">
+              {{ i.name }}<template v-if="i.location">（{{ i.location }}）</template>
+            </option>
+            <option value="__manual__">其它（手动输入）</option>
+          </select>
+          <input
+            v-if="serverForm.idcSel === '__manual__'"
+            v-model="serverForm.idcCustom"
+            class="mt-2"
+            aria-label="新机房名"
+            placeholder="新机房名，例如 bj-a"
+          />
+        </div>
+        <div class="fld"><label for="srv-note">备注</label><input id="srv-note" v-model="serverForm.note" placeholder="用途说明" /></div>
+      </template>
+
+      <template #footer>
+        <button class="btn ghost sm" @click="serverForm = null">取消</button>
+        <div class="right">
           <button class="btn sm" @click="saveServer">保存</button>
         </div>
-      </div>
-    </div>
+      </template>
+    </UiDrawer>
   </div>
 </template>

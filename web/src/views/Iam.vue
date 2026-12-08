@@ -2,9 +2,11 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
+import StateBlock from '../components/StateBlock.vue';
 import { api } from '../lib/api';
 import { store, can, toast } from '../lib/store';
 import { DOMAINS, CAP_DOMAIN } from '../data/mock';
+import { useEsc } from '../lib/useEsc';
 
 const route = useRoute();
 const tabs = [
@@ -16,6 +18,7 @@ const tabs = [
 ];
 const tab = computed(() => route.params.tab || 'users');
 const origin = window.location.origin;
+
 
 // ---------- 团队（core ListTeams：成员 + namespace 归属） ----------
 const teamLoading = ref(false);
@@ -362,6 +365,13 @@ watch(tab, async (t) => {
   if (t === 'clients') await loadClients();
   if (t === 'log') await loadAudit();
 });
+
+// 四个弹窗统一 Esc 关闭（原先只能点遮罩）
+useEsc(() => !!creating.value, () => { creating.value = false; });
+useEsc(() => !!newClient.value, () => { newClient.value = null; });
+useEsc(() => !!issuedSecret.value, () => { issuedSecret.value = ''; });
+useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
+
 </script>
 
 <template>
@@ -423,17 +433,22 @@ watch(tab, async (t) => {
                   />
                 </td>
                 <td class="dim">{{ u.last_login_at ? new Date(u.last_login_at).toLocaleString() : '从未登录' }}</td>
-                <td style="text-align:right">
+                <td class="num">
                   <button class="btn ghost sm" @click="resetPassword(u)">重置密码</button>
                 </td>
               </tr>
-              <tr v-if="!users.length && !loading">
-                <td colspan="5"><div class="empty">还没有用户。先建一个管理员。</div></td>
+              <tr v-if="loading">
+                <td colspan="5"><StateBlock kind="loading" :rows="3" /></td>
+              </tr>
+              <tr v-else-if="!users.length">
+                <td colspan="5">
+                  <StateBlock kind="empty" title="还没有用户" desc="先建一个管理员。" />
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
-        <p class="tiny" style="margin-top:10px">
+        <p class="tiny mt-3">
           这张表来自 authd 的 <span class="mono">/api/v1/users</span>。这里的「平台角色」只管能不能进认证控制台，
           真正的业务权限在下面的「角色与权限」里。
         </p>
@@ -750,7 +765,7 @@ watch(tab, async (t) => {
         <h3>客户端密钥（只显示这一次）</h3>
         <div class="mb">
           <p class="tiny" style="margin-bottom:8px">关掉这个框就再也看不到了，库里只有 bcrypt 哈希。现在复制给对接方。</p>
-          <div class="mono" style="padding:10px;background:#FAFAF7;border:1px solid var(--border);border-radius:8px;word-break:break-all;font-size:11.5px">{{ issuedSecret }}</div>
+          <div class="mono codeblock">{{ issuedSecret }}</div>
         </div>
         <div class="mf">
           <button class="btn sm" @click="issuedSecret = ''">我已复制</button>

@@ -35,7 +35,8 @@ async function addEdge() {
   newEdge.value = { from: '', to: '', kind: 'causes', equal: '' };
 }
 
-const colorOf = (c) => (c.layer === 'infra' ? '#e5484d' : '#f59e0b');
+// 用 token 而不是写死色值：VueFlow 把它写进行内样式，行内样式能解析 var()
+const colorOf = (c) => (c.layer === 'infra' ? 'var(--danger)' : 'var(--warn)');
 
 // ---------- Vue Flow ----------
 const nodes = ref([]);
@@ -55,14 +56,14 @@ function buildGraph() {
     nodeList.push({
       id: c.id, type: 'default', position: { x: xInfra, y: 40 + i * 140 },
       data: { label: c.name, layer: c.layer, action: c.action },
-      style: { background: '#fff', border: `2px solid ${colorOf(c)}`, borderRadius: '10px', padding: '10px 16px', width: '180px' },
+      style: { background: 'var(--surface)', color: 'var(--text)', border: `2px solid ${colorOf(c)}`, borderRadius: '10px', padding: '10px 16px', width: '180px' },
     });
   });
   app.forEach((c, i) => {
     nodeList.push({
       id: c.id, type: 'default', position: { x: xApp, y: 40 + i * 140 },
       data: { label: c.name, layer: c.layer, action: c.action },
-      style: { background: '#fff', border: `2px solid ${colorOf(c)}`, borderRadius: '10px', padding: '10px 16px', width: '180px' },
+      style: { background: 'var(--surface)', color: 'var(--text)', border: `2px solid ${colorOf(c)}`, borderRadius: '10px', padding: '10px 16px', width: '180px' },
     });
   });
   const edgeList = edges.value.map((e) => ({
@@ -70,8 +71,8 @@ function buildGraph() {
     source: e.from, target: e.to,
     label: e.kind === 'suppresses' ? '抑制' : '导致',
     animated: e.kind !== 'suppresses',
-    style: { stroke: '#9aa0a6', strokeWidth: 2 },
-    markerEnd: { type: 'arrowclosed', color: '#9aa0a6' },
+    style: { stroke: 'var(--text-3)', strokeWidth: 2 },
+    markerEnd: { type: 'arrowclosed', color: 'var(--text-3)' },
   }));
   nodes.value = nodeList;
   flowEdges.value = edgeList;
@@ -320,8 +321,8 @@ onMounted(load);
 
 <style scoped>
 .ft-layout { display: flex; gap: 14px; align-items: stretch; }
-.ft-canvas { flex: 1; height: 480px; border: 1px solid var(--border-2); border-radius: 10px; overflow: hidden; background: #fafafa; }
-.ft-side { width: 280px; border: 1px solid var(--border-2); border-radius: 10px; padding: 14px; }
+.ft-canvas { flex: 1; height: 480px; border: 1px solid var(--border-2); border-radius: var(--r-md); overflow: hidden; background: var(--surface-2); }
+.ft-side { width: 280px; border: 1px solid var(--border-2); border-radius: var(--r-md); padding: 14px; }
 .ft-side h3 { margin: 0 0 12px; }
 .ft-side .fld { margin-bottom: 10px; }
 .ft-side label { display: block; font-size: 12px; color: var(--text-3); margin-bottom: 4px; }
