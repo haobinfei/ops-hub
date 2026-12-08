@@ -339,9 +339,9 @@ useEsc(() => !!installCmd.value, () => { installCmd.value = null; });
                   <span v-else class="tiny">未登记</span>
                 </td>
                 <td class="dim">{{ ownerName(n.owner) || '—' }}</td>
-                <td class="dim">{{ n.idc || '—' }}</td>
+                <td class="dim nowrap">{{ n.idc || '—' }}</td>
                 <td class="mono dim nowrap">{{ n.ip || '—' }}</td>
-                <td class="mono num">{{ n.cpu_cores ? n.cpu_cores + ' 核' : '—' }}</td>
+                <td class="mono num nowrap">{{ n.cpu_cores ? n.cpu_cores + ' 核' : '—' }}</td>
                 <td class="mono nowrap">
                   <template v-if="n.mem_bytes">
                     {{ gb(n.mem_used) }} / {{ gb(n.mem_bytes) }}
