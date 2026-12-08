@@ -269,8 +269,8 @@ onMounted(() => { load(); loadRules(); loadSilences(); });
                 <span v-if="a.app_owner" class="tiny">· {{ a.app_owner }}</span>
               </div>
               <div class="cell-sub">
-                <span v-for="s in a.services" :key="s" class="capchip">{{ s }}</span>
-                <span v-if="!a.services.length" class="tiny">—</span>
+                <span v-for="s in a.services || []" :key="s" class="capchip">{{ s }}</span>
+                <span v-if="!(a.services || []).length" class="tiny">—</span>
               </div>
             </div>
             <div class="right">

@@ -204,6 +204,13 @@ func rollup(active []AlertView) []AppRollup {
 
 	out := make([]AppRollup, 0, len(byApp))
 	for _, r := range byApp {
+		// 空切片而不是 nil：JSON 里必须是 []，前端会直接读 .length
+		if r.Services == nil {
+			r.Services = []string{}
+		}
+		if r.Tickets == nil {
+			r.Tickets = []string{}
+		}
 		out = append(out, *r)
 	}
 	// 告警多的排前面；同数量时按 app_id 稳定排序

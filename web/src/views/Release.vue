@@ -42,7 +42,12 @@ async function load() {
     loading.value = false;
   }
   try {
-    delivery.value = await api.effiDelivery(7);
+    const d = await api.effiDelivery(7);
+    // 后端曾经在「窗口内没有流水线」时把 recent 编成 null（nil slice），
+    // 前端读 .length 就崩了整页。这里统一把数组兜成 []：页面该显示空态，不该白屏。
+    delivery.value = d
+      ? { ...d, trend: d.trend || [], recent: d.recent || [] }
+      : null;
   } catch (e) {
     dErr.value = e.message || '交付指标不可用';
   }
@@ -122,7 +127,8 @@ onMounted(load);
             <h2>近 {{ delivery.window_days }} 天流水线</h2>
             <span class="tiny">{{ delivery.success }} 成功 · {{ delivery.failed }} 失败 · {{ delivery.other }} 跳过/取消</span>
           </div>
-          <div class="trend">
+          <StateBlock v-if="!delivery.trend.length" kind="empty" title="窗口内没有流水线" />
+          <div v-else class="trend">
             <div v-for="d in delivery.trend" :key="d.day" class="col">
               <div class="stack">
                 <div class="seg" :style="{ height: (d.failed / maxBar * 100) + '%', background: 'var(--danger)' }" />
@@ -130,13 +136,12 @@ onMounted(load);
               </div>
               <span class="day">{{ d.day.slice(5) }}</span>
             </div>
-            <div v-if="!delivery.trend.length" class="tiny">窗口内没有流水线</div>
           </div>
         </div>
 
         <div class="card mb-4">
           <div class="sec"><h2>最近流水线</h2><span class="tiny">{{ delivery.project }} · {{ delivery.generated_at }}</span></div>
-          <div class="tablewrap">
+          <div v-if="delivery.recent.length" class="tablewrap">
             <table>
               <thead><tr><th style="width:80px">#</th><th style="width:150px">ref</th><th style="width:90px">状态</th><th style="width:90px">构建</th><th style="width:90px">交付</th><th>时间</th></tr></thead>
               <tbody>

@@ -278,6 +278,12 @@ func (s *Server) computeDelivery(ctx context.Context, days int) (*DeliveryMetric
 	if len(recent) > 12 {
 		recent = recent[:12]
 	}
+	// 窗口内没有流水线时 recent 是 nil：JSON 会编码成 null，
+	// 前端 `delivery.recent.length` 直接抛 "Cannot read properties of null"。
+	// 响应里数组永远给 []，别让调用方猜。
+	if recent == nil {
+		recent = []PipelineRow{}
+	}
 	m.Recent = recent
 	m.GeneratedAt = time.Now().Format("2006-01-02 15:04:05")
 	return m, nil
