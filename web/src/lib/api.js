@@ -61,6 +61,9 @@ export const api = {
     return request('/api/v1/tickets?' + q.toString());
   },
   getTicket: (id) => request(`/api/v1/tickets/${id}`),
+  // 故障实例（方案 B）：工单详情里显示"这次故障还有哪些单"、合并依据、升级倒计时
+  getIncident: (id) => request(`/api/v1/incidents/${id}`),
+  listIncidents: (status = 'open') => request(`/api/v1/incidents?status=${status}`),
   ticketEvents: (id) => request(`/api/v1/tickets/${id}/events`),
   ticketRCA: (id) => request(`/api/v1/tickets/${id}/rca`),
   triggerRCA: (id) => request(`/api/v1/tickets/${id}/rca`, { method: 'POST' }),

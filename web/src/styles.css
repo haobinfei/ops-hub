@@ -650,3 +650,19 @@ tr.picked td,tr.picked:hover td{background:var(--brand-soft)}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;scroll-behavior:auto!important}
 }
+
+/* ---- 关联故障（工单详情里的 incident 块）----
+   一次故障可能带多张单，这块回答的是"还有其他单吗、会不会被升级"。
+   升级框用左侧色条区分状态：已升级最醒目，已确认最安静。 */
+.escbox{border-radius:var(--r-sm);padding:9px 11px;margin:8px 0 10px;border-left:3px solid var(--warn);background:var(--warn-soft)}
+.escbox.warn{background:var(--warn-soft);border-left-color:var(--warn);color:var(--warn)}
+.escbox.bad{background:var(--bad-soft);border-left-color:var(--bad);color:var(--bad)}
+.escbox.ok{background:var(--ok-soft);border-left-color:var(--ok);color:var(--ok)}
+.escline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.escline .tiny{color:var(--text-3)}
+.inc_tickets{margin-top:8px}
+.incrow{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--divider)}
+.incrow .incrow-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.mergebox{margin-top:8px}
+.mergebox summary{cursor:pointer;color:var(--text-3);outline:none}
+.mergebody{margin-top:5px;padding:7px 9px;background:var(--surface-2);border-radius:var(--r-sm);line-height:1.7}

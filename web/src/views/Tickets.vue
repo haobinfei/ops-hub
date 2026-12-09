@@ -25,6 +25,10 @@ let teamInit = false;        // 首次加载时把 teamFilter 默认设为我的
 let suppressWatch = false;   // init 期间设 teamFilter 不重复触发 load
 const me = computed(() => store.me);
 const detail = ref(null);
+// incident 详情：工单挂在哪个故障实例上、同实例还有哪些单、会不会被升级
+const incident = ref(null);
+const incLoading = ref(false);
+const incErr = ref('');
 const linkedAlerts = ref([]);
 const events = ref([]);
 // 根因分析：enabled=false 表示后端没配模型服务，整块不渲染。
@@ -105,10 +109,57 @@ async function loadMore() {
   }
 }
 
+// loadIncident 拉故障实例详情。没有 incident_id 时清空 ——
+// 历史单、人工建的单本来就没有归属，不该显示一个空的"关联故障"块。
+async function loadIncident(incID) {
+  incident.value = null;
+  incErr.value = '';
+  if (!incID) return;
+  incLoading.value = true;
+  try {
+    const d = await api.getIncident(incID);
+    incident.value = d.incident || null;
+  } catch (e) {
+    incErr.value = e.message || '故障实例加载失败';
+  } finally {
+    incLoading.value = false;
+  }
+}
+
+// escClass 决定升级框的颜色：已升级最醒目，已确认最安静。
+function escClass(e) {
+  if (e.escalated) return 'bad';
+  if (e.acked || e.after_minutes === 0) return 'ok';
+  return 'warn';
+}
+
+// fmtRemaining 把秒数说成人话。负数/零都表示"已到期"。
+function fmtRemaining(sec) {
+  if (!sec || sec <= 0) return '即将';
+  if (sec < 60) return sec + ' 秒';
+  const m = Math.floor(sec / 60);
+  if (m < 60) return m + ' 分钟';
+  return Math.floor(m / 60) + ' 小时';
+}
+
+// mergeReason 把 merge_decision 翻成一句人话。
+// 后端记的是结构（边/维度/候选数/是否升锚点），这里只挑能解释"凭什么并"的部分。
+function mergeReason(d) {
+  if (!d || typeof d !== 'object') return '';
+  const parts = [];
+  if (d.action) parts.push({ create: '新建实例', merge: '并入已有实例', ambiguous: '平局，留人工消歧' }[d.action] || d.action);
+  if (d.edge) parts.push('依据因果边：' + d.edge);
+  if (d.anchor_up) parts.push('本次把锚点上移到更靠根因的类别');
+  if (d.scope) parts.push('作用域：' + d.scope);
+  if (d.reason) parts.push(d.reason);
+  return parts.join(' · ');
+}
+
 async function open(id) {
   try {
     const d = await api.getTicket(id);
     detail.value = d.ticket || d;
+    loadIncident(detail.value.incident_id);
     linkedAlerts.value = d.alerts || [];
     events.value = (await api.ticketEvents(id)).events || [];
     findings.value = [];   // 先清空，避免上一张单的结果闪一下
@@ -447,11 +498,62 @@ watch(
         <div :class="{ mono: isExpr(detail.description) }" class="pre">{{ detail.description || '（空）' }}</div>
       </div>
 
-      <!-- 预留位：故障收敛的 incident / 锚点 / 订阅信息。
-           后端还没给这些字段，所以只在真的带回来时才渲染，不摆假数据。 -->
-      <div v-if="detail.incident" class="dsec">
-        <h3>关联故障<span class="tiny">incident 模型落地后补全字段</span></h3>
-        <div class="dnote warn">{{ detail.incident.id || detail.incident.key || '—' }}</div>
+      <!-- 关联故障：同一实例下的其他单 + 合并依据 + 升级倒计时。
+           一次故障可能带多张单 —— 值班最需要知道的是"这次故障还有别的单吗"。 -->
+      <div v-if="detail.incident_id" class="dsec">
+        <h3>
+          关联故障
+          <span class="tiny">同类告警已并入同一实例；工单状态仍各自独立</span>
+        </h3>
+
+        <div v-if="incLoading" class="tiny dim">加载中…</div>
+        <div v-else-if="incErr" class="dnote warn">{{ incErr }}</div>
+        <template v-else-if="incident">
+          <div class="inline mb-2">
+            <span class="pill idle">{{ incident.fault_class || '未判定类别' }}</span>
+            <span v-if="incident.scope" class="pill idle">{{ incident.scope }}</span>
+            <span class="pill idle">{{ incident.alert_count }} 条告警</span>
+            <span v-if="incident.status !== 'open'" class="pill ok">已恢复</span>
+          </div>
+
+          <!-- 升级状态：值班要知道"还有多久会被升级"，而不是等研发收到通知才发现 -->
+          <div v-if="incident.escalation" class="escbox" :class="escClass(incident.escalation)">
+            <div class="escline">
+              <span v-if="incident.escalation.escalated" class="pill bad">已升级研发</span>
+              <span v-else-if="incident.escalation.acked" class="pill ok">已确认接手，不会升级</span>
+              <span v-else-if="incident.escalation.after_minutes === 0" class="pill idle">该级别不升级</span>
+              <span v-else class="pill warn">
+                未确认 · 约 {{ fmtRemaining(incident.escalation.remaining_seconds) }}后升级研发
+              </span>
+              <span class="tiny">
+                判据是「未确认」而非「未解决」：
+                确认一次故障要几十分钟，用未解决会人人都在升级。
+              </span>
+            </div>
+          </div>
+
+          <!-- 同实例的其他单 -->
+          <div v-if="incident.tickets && incident.tickets.length > 1" class="inc_tickets">
+            <div class="tiny mb-1">同一故障实例下的其他工单（{{ incident.tickets.length - 1 }} 张）</div>
+            <div v-for="t in incident.tickets.filter((x) => x.id !== detail.id)" :key="t.id" class="incrow">
+              <span class="mono tiny">{{ t.code }}</span>
+              <span class="incrow-title">{{ t.title }}</span>
+              <span class="pill" :class="statusOf(t.status).cls">{{ statusOf(t.status).label }}</span>
+            </div>
+          </div>
+          <div v-else-if="incident.tickets" class="tiny dim">
+            这个故障实例下只有当前这一张工单。
+          </div>
+
+          <!-- 合并依据：并错了这是唯一能复盘的东西 -->
+          <details v-if="incident.merge_decision && mergeReason(incident.merge_decision)" class="mergebox">
+            <summary class="tiny">合并依据</summary>
+            <div class="tiny mergebody">{{ mergeReason(incident.merge_decision) }}</div>
+            <div v-if="incident.merge_decision.candidates" class="tiny dim">
+              候选实例数：{{ incident.merge_decision.candidates }}
+            </div>
+          </details>
+        </template>
       </div>
 
       <div class="dsec">
