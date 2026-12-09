@@ -157,6 +157,9 @@ func (s *Server) routes() {
 	// 分诊与升级策略：页面可配（升级时长/渠道），重启分档与冷却期只读
 	s.mux.HandleFunc("GET /api/v1/alert-policies", s.handleGetAlertPolicies)
 	s.mux.HandleFunc("PUT /api/v1/alert-policies", s.handlePutAlertPolicies)
+	// 故障实例（方案 B）：只读，供工单页显示"这次故障还有哪些单"
+	s.mux.HandleFunc("GET /api/v1/incidents", s.handleListIncidents)
+	s.mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
 	s.mux.HandleFunc("GET /api/v1/assets", s.handleListAssets)
 	s.mux.HandleFunc("GET /api/v1/assets/middleware", s.handleListMiddleware)
 	s.mux.HandleFunc("GET /api/v1/assets/nodes", s.handleListNodes)

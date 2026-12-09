@@ -34,10 +34,13 @@ type Ticket struct {
 	AssigneeName  string `json:"assignee_name"`
 	RootCause     string `json:"root_cause"`
 	// FaultClass 由规则树按整单求值写入；空 = 未能判定（或还没到求值时间）。
-	FaultClass   string     `json:"fault_class"`
-	FaultRunbook string     `json:"fault_runbook"`
-	AssignedAt   *time.Time `json:"assigned_at,omitempty"`
-	ReopenCount  int        `json:"reopen_count"`
+	FaultClass   string `json:"fault_class"`
+	FaultRunbook string `json:"fault_runbook"`
+	// IncidentID 是所属故障实例（方案 B）。空 = 未归属：历史单、
+	// 人工建的单、或合并层失败时按无归属落的单。
+	IncidentID  string     `json:"incident_id,omitempty"`
+	AssignedAt  *time.Time `json:"assigned_at,omitempty"`
+	ReopenCount int        `json:"reopen_count"`
 	// 关联告警统计，列表页显示「1/3 在响」。不落库，列表时批量算。
 	AlertTotal  int        `json:"alert_total"`
 	AlertFiring int        `json:"alert_firing"`
@@ -123,7 +126,7 @@ const cols = `id::text, code, title, description, status, severity, source, team
               root_cause, resolution, review, assigned_at, reopen_count,
               created_at, updated_at,
               acknowledged_at, resolved_at, closed_at,
-              fault_class, fault_runbook`
+              fault_class, fault_runbook, incident_id::text`
 
 func scan(row pgx.Row) (*Ticket, error) {
 	var t Ticket
@@ -132,7 +135,7 @@ func scan(row pgx.Row) (*Ticket, error) {
 		&t.RootCause, &t.Resolution, &t.Review, &t.AssignedAt, &t.ReopenCount,
 		&t.CreatedAt, &t.UpdatedAt,
 		&t.AckedAt, &t.ResolvedAt, &t.ClosedAt,
-		&t.FaultClass, &t.FaultRunbook)
+		&t.FaultClass, &t.FaultRunbook, &t.IncidentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
