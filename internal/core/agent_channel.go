@@ -252,12 +252,11 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		host, req.IP, req.OS, req.Kernel, req.Arch, req.CPUCores, req.MemBytes, req.MemUsedBytes,
 		string(labels), req.AgentVersion, agentID, secret, string(caps), maxPar)
 	if err != nil {
-		logx.Errorf("agent enroll 失败 host=%s: %v", host, err)
+		logx.Ctx(r.Context()).Errorf("agent enroll 失败 host=%s: %v", host, err)
 		writeErr(w, http.StatusInternalServerError, "保存失败")
 		return
 	}
-
-	logx.Infof("agent 已登记 host=%s id=%s ver=%s", host, agentID, req.AgentVersion)
+	logx.Ctx(r.Context()).Infof("agent 已登记 host=%s id=%s ver=%s", host, agentID, req.AgentVersion)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"agent_id": agentID,
 		"secret":   secret,
@@ -346,13 +345,14 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			WHERE agent_id = $1`,
 			agentID, req.MemUsedBytes, req.AgentVersion, string(caps), maxPar, string(running))
 		if err != nil {
-			logx.Errorf("agent 心跳写入失败 id=%s: %v", agentID, err)
+			logx.Ctx(r.Context()).Errorf("agent 心跳写入失败 id=%s: %v", agentID, err)
 			writeErr(w, http.StatusInternalServerError, "心跳写入失败")
 			return
 		}
 		if tag.RowsAffected() == 0 {
-			// agent_id 在库里不存在：本地凭据是旧的（换过库、被清理过）。让 agent 重新登记。
-			logx.Infof("心跳命中 0 行 id=%s —— agent_id 与库不一致，要求重新登记", agentID)
+			logx.
+				// agent_id 在库里不存在：本地凭据是旧的（换过库、被清理过）。让 agent 重新登记。
+				Ctx(r.Context()).Infof("心跳命中 0 行 id=%s —— agent_id 与库不一致，要求重新登记", agentID)
 			writeErr(w, http.StatusConflict, "agent_id 与库不一致，请重新登记")
 			return
 		}
@@ -368,7 +368,7 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 		cancels, err := s.pendingCancels(r.Context(), agentID)
 		if err != nil {
-			logx.Errorf("查询待中止任务失败 id=%s: %v", agentID, err)
+			logx.Ctx(r.Context()).Errorf("查询待中止任务失败 id=%s: %v", agentID, err)
 		}
 
 		// 自更新也走心跳：agent 每 30 秒都会来一次，不需要额外的轮询通道。
@@ -434,7 +434,7 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		for {
 			tasks, err := s.dispatch(r.Context(), agentID)
 			if err != nil {
-				logx.Errorf("派发任务失败 id=%s: %v", agentID, err)
+				logx.Ctx(r.Context()).Errorf("派发任务失败 id=%s: %v", agentID, err)
 				writeErr(w, http.StatusInternalServerError, "派发失败")
 				return
 			}
@@ -580,7 +580,7 @@ func (s *Server) handleAgentTaskLog(w http.ResponseWriter, r *http.Request) {
 				INSERT INTO core_job_logs (task_id, seq, stream, line)
 				VALUES ($1::uuid, $2, $3, $4) ON CONFLICT DO NOTHING`,
 				taskID, l.Seq, stream, l.Line); err != nil {
-				logx.Errorf("写日志失败 task=%s seq=%d: %v", taskID, l.Seq, err)
+				logx.Ctx(r.Context()).Errorf("写日志失败 task=%s seq=%d: %v", taskID, l.Seq, err)
 			}
 		}
 
@@ -640,13 +640,13 @@ func (s *Server) handleAgentTaskFinish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			logx.Errorf("写结果失败 task=%s: %v", taskID, err)
+			logx.Ctx(r.Context()).Errorf("写结果失败 task=%s: %v", taskID, err)
 			writeErr(w, http.StatusInternalServerError, "保存失败")
 			return
 		}
 
 		if err := s.recomputeRun(r.Context(), runID); err != nil {
-			logx.Errorf("汇总 run 状态失败 run=%s: %v", runID, err)
+			logx.Ctx(r.Context()).Errorf("汇总 run 状态失败 run=%s: %v", runID, err)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})(w, r)

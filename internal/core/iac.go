@@ -35,7 +35,7 @@ func (s *Server) handleIACAccounts(w http.ResponseWriter, r *http.Request) {
 		case http.MethodGet:
 			accounts, err := s.iac.Accounts(r.Context())
 			if err != nil {
-				logx.Error("查询云账号失败", "err", err)
+				logx.Ctx(r.Context()).Error("查询云账号失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "查询失败")
 				return
 			}
@@ -80,7 +80,7 @@ func (s *Server) handleIACAccounts(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, http.StatusConflict, "账号名已存在")
 					return
 				}
-				logx.Error("创建云账号失败", "err", err)
+				logx.Ctx(r.Context()).Error("创建云账号失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "创建失败")
 				return
 			}
@@ -99,7 +99,7 @@ func (s *Server) handleIACWorkspaces(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		global, teams, err := s.iacScope(r, id)
 		if err != nil {
-			logx.Error("解析可见团队失败", "err", err)
+			logx.Ctx(r.Context()).Error("解析可见团队失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -111,7 +111,7 @@ func (s *Server) handleIACWorkspaces(w http.ResponseWriter, r *http.Request) {
 			}
 			list, err := s.iac.Workspaces(r.Context(), teams, global)
 			if err != nil {
-				logx.Error("查询工作区失败", "err", err)
+				logx.Ctx(r.Context()).Error("查询工作区失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "查询失败")
 				return
 			}
@@ -172,7 +172,7 @@ func (s *Server) handleIACWorkspaces(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, http.StatusConflict, "工作区名已存在")
 					return
 				}
-				logx.Error("创建工作区失败", "err", err)
+				logx.Ctx(r.Context()).Error("创建工作区失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "创建失败")
 				return
 			}
@@ -238,7 +238,7 @@ func (s *Server) handleIACPatchWorkspace(w http.ResponseWriter, r *http.Request)
 			Enabled: req.Enabled, Vars: req.Vars, SecretRefs: req.SecretRefs,
 		}
 		if err := s.iac.UpdateWorkspace(r.Context(), wsID, p); err != nil {
-			logx.Error("更新工作区失败", "err", err)
+			logx.Ctx(r.Context()).Error("更新工作区失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "更新失败")
 			return
 		}
@@ -274,7 +274,7 @@ func (s *Server) handleIACRuns(w http.ResponseWriter, r *http.Request) {
 			}
 			runs, err := s.iac.Runs(r.Context(), r.URL.Query().Get("workspace_id"), teams, global, 100)
 			if err != nil {
-				logx.Error("查询运行失败", "err", err)
+				logx.Ctx(r.Context()).Error("查询运行失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "查询失败")
 				return
 			}
@@ -353,7 +353,7 @@ func (s *Server) createIACRun(w http.ResponseWriter, r *http.Request, id *Identi
 		RequestedBy: id.DisplayName(), RequestedID: id.ID,
 	}
 	if err := s.iac.CreateRun(r.Context(), &run); err != nil {
-		logx.Error("创建运行失败", "err", err)
+		logx.Ctx(r.Context()).Error("创建运行失败", "err", err)
 		writeErr(w, http.StatusInternalServerError, "创建失败")
 		return
 	}
@@ -451,7 +451,7 @@ func (s *Server) handleIACCancelRun(w http.ResponseWriter, r *http.Request) {
 		}
 		ok, err := s.iac.Cancel(r.Context(), runID)
 		if err != nil {
-			logx.Error("取消运行失败", "err", err)
+			logx.Ctx(r.Context()).Error("取消运行失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "取消失败")
 			return
 		}
@@ -479,7 +479,7 @@ func (s *Server) handleIACResources(w http.ResponseWriter, r *http.Request) {
 		}
 		rs, err := s.iac.Resources(r.Context(), r.URL.Query().Get("workspace_id"), teams, global)
 		if err != nil {
-			logx.Error("查询资源失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询资源失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -511,7 +511,7 @@ func (s *Server) handleIACDrift(w http.ResponseWriter, r *http.Request) {
 		}
 		items, err := s.iac.DriftItems(r.Context(), wsID)
 		if err != nil {
-			logx.Error("查询漂移失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询漂移失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -674,7 +674,7 @@ func (s *Server) handleIACRepairs(w http.ResponseWriter, r *http.Request) {
 			RequestedBy: id.DisplayName(), RequestedID: id.ID,
 		}
 		if err := s.iac.CreateRun(r.Context(), &run); err != nil {
-			logx.Error("创建修复失败", "err", err)
+			logx.Ctx(r.Context()).Error("创建修复失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "创建失败")
 			return
 		}

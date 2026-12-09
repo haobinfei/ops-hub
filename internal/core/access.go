@@ -227,7 +227,7 @@ func (s *Server) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusNotFound, "绑定不存在")
 				return
 			}
-			logx.Error("删除绑定失败", "err", err)
+			logx.Ctx(r.Context()).Error("删除绑定失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "删除失败")
 			return
 		}

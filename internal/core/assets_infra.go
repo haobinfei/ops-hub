@@ -83,7 +83,7 @@ func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 		}
 		items, err := s.collectMiddleware(r.Context())
 		if err != nil {
-			logx.Error("查询中间件失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询中间件失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
@@ -236,7 +236,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes, err := s.collectNodes(r.Context())
 		if err != nil {
-			logx.Error("查询节点失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询节点失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
@@ -359,7 +359,7 @@ func (s *Server) handleListOwners(w http.ResponseWriter, r *http.Request) {
 			SELECT id::text, name, email FROM users
 			WHERE status = 'active' ORDER BY name, email`)
 		if err != nil {
-			logx.Error("查询用户列表失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询用户列表失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -408,7 +408,7 @@ func (s *Server) handleUpsertServer(w http.ResponseWriter, r *http.Request) {
 			SET ip=$2, role=$3, team=$4, owner=$5, idc=$6, note=$7, updated_at=now()`,
 			host, body.IP, body.Role, body.Team, body.Owner, body.IDC, body.Note, id.Email)
 		if err != nil {
-			logx.Error("登记服务器失败", "err", err)
+			logx.Ctx(r.Context()).Error("登记服务器失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "保存失败")
 			return
 		}

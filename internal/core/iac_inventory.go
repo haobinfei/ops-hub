@@ -43,7 +43,7 @@ func (s *Server) handleIACInventory(w http.ResponseWriter, r *http.Request) {
 			}
 			items, err := s.iac.Inventory(r.Context(), r.URL.Query().Get("account_id"))
 			if err != nil {
-				logx.Error("查询清单失败", "err", err)
+				logx.Ctx(r.Context()).Error("查询清单失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "查询失败")
 				return
 			}
@@ -115,7 +115,7 @@ func (s *Server) syncInventory(w http.ResponseWriter, r *http.Request, id *Ident
 		}
 	}
 	if err := s.iac.ReplaceInventory(r.Context(), acct.ID, acct.Provider, all); err != nil {
-		logx.Error("写入清单失败", "err", err)
+		logx.Ctx(r.Context()).Error("写入清单失败", "err", err)
 		writeErr(w, http.StatusInternalServerError, "写入失败")
 		return
 	}
@@ -175,7 +175,7 @@ func (s *Server) handleIACPatchAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		accID := r.PathValue("id")
 		if err := s.iac.SetInventoryTypes(r.Context(), accID, *req.InventoryTypes); err != nil {
-			logx.Error("更新账号同步范围失败", "err", err)
+			logx.Ctx(r.Context()).Error("更新账号同步范围失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "更新失败")
 			return
 		}
@@ -202,7 +202,7 @@ func (s *Server) handleIACTopology(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes, edges, err := s.iac.Topology(r.Context(), accID)
 		if err != nil {
-			logx.Error("查询拓扑失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询拓扑失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -238,7 +238,7 @@ func (s *Server) handleIACDriftCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		cands, err := s.iac.DriftCandidatesByAccount(r.Context(), req.AccountID, 0, 20)
 		if err != nil {
-			logx.Error("查询候选项失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询候选项失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}

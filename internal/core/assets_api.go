@@ -47,7 +47,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		// 所以先算可见范围，一个团队都没有才拒。（告警页也是这个写法）
 		scope, err := s.assetScopeOf(r, id)
 		if err != nil {
-			logx.Error("解析可见团队失败", "err", err)
+			logx.Ctx(r.Context()).Error("解析可见团队失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -58,7 +58,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 
 		assets, err := s.collectAssets(r.Context())
 		if err != nil {
-			logx.Error("查询资产失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询资产失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}

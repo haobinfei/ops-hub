@@ -68,7 +68,7 @@ func (s *Server) handleEffiApps(w http.ResponseWriter, r *http.Request) {
 		}
 		apps, unmanaged, err := s.collectEffi(r.Context())
 		if err != nil {
-			logx.Error("查询效能指标失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询效能指标失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}

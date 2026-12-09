@@ -58,7 +58,7 @@ func (s *Server) handleListRCA(w http.ResponseWriter, r *http.Request) {
 		}
 		findings, err := s.rca.List(r.Context(), t.ID)
 		if err != nil {
-			logx.Errorf("查询根因分析失败 ticket=%s: %v", t.ID, err)
+			logx.Ctx(r.Context()).Errorf("查询根因分析失败 ticket=%s: %v", t.ID, err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -83,7 +83,7 @@ func (s *Server) handleTriggerRCA(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, rca.ErrBusy):
 				writeErr(w, http.StatusConflict, "该工单已有调查在进行")
 			default:
-				logx.Errorf("触发根因分析失败 ticket=%s: %v", t.ID, err)
+				logx.Ctx(r.Context()).Errorf("触发根因分析失败 ticket=%s: %v", t.ID, err)
 				writeErr(w, http.StatusInternalServerError, "触发失败")
 			}
 			return
@@ -111,7 +111,7 @@ func (s *Server) handleAcceptRCA(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, rca.ErrAccepted):
 				writeErr(w, http.StatusConflict, "该候选根因已被采纳")
 			default:
-				logx.Errorf("采纳根因失败 ticket=%s: %v", t.ID, err)
+				logx.Ctx(r.Context()).Errorf("采纳根因失败 ticket=%s: %v", t.ID, err)
 				writeErr(w, http.StatusInternalServerError, "采纳失败")
 			}
 			return

@@ -386,7 +386,7 @@ func (s *Server) requireIdentity(next func(http.ResponseWriter, *http.Request, *
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := s.identity(r)
 		if err != nil {
-			logx.Error("解析身份失败", "err", err)
+			logx.Ctx(r.Context()).Error("解析身份失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "认证服务不可用")
 			return
 		}

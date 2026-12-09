@@ -64,10 +64,14 @@ logx.Fatal("数据库不可用", "err", err)
 
 ```go
 logx.Ctx(r.Context()).Error("查询告警失败", "err", err)
+logx.Ctx(r.Context()).Errorf("建单失败 ticket=%s: %v", code, err) // 存量写法也能用
 ```
 
-> 注意：已迁移的存量代码用的是 `logx.Errorf(...)` 这类**包级**方法（没有 ctx），
-> 因此不会带 request_id。handler 里改成 `logx.Ctx(r.Context())` 是下一批活儿。
+**已接线**：所有带 `r *http.Request` 的 handler 里的 69 处日志都改成了 `logx.Ctx(r.Context())`，
+请求内的每条日志都带同一个 `request_id`（有测试钉住）。`logx.Ctx` 返回的 `*CtxLogger`
+额外提供 `Infof/Warnf/Errorf`，所以存量的 printf 写法不用改参数就能带上下文。
+
+**尚未接线**：定时任务、goroutine 里没有 `r`，这些仍然用包级 `logx.Info/Error`（没有 request_id，正常）。
 
 ## 还没做
 

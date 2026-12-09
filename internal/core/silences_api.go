@@ -20,7 +20,7 @@ func (s *Server) handleListSilences(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err := s.tickets.ListSilences(r.Context())
 		if err != nil {
-			logx.Error("查询静默失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询静默失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -72,7 +72,7 @@ func (s *Server) handleCreateSilence(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			logx.Error("建静默失败", "err", err)
+			logx.Ctx(r.Context()).Error("建静默失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "创建失败")
 			return
 		}

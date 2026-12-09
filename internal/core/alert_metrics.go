@@ -98,7 +98,7 @@ func (s *Server) handleAlertMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 		m, err := s.alertMetrics(r.Context(), days)
 		if err != nil {
-			logx.Error("降噪度量查询失败", "err", err)
+			logx.Ctx(r.Context()).Error("降噪度量查询失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "度量查询失败")
 			return
 		}

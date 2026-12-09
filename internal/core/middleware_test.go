@@ -1,12 +1,15 @@
 package core
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // 请求里能看到下游日志带上的 request_id，且响应头回填
@@ -65,5 +68,27 @@ func TestHealthzSkipped(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/healthz", nil))
 	if buf.Len() != 0 {
 		t.Errorf("/healthz 不该产生日志：%s", buf.String())
+	}
+}
+
+// handler 里用 logx.Ctx(r.Context()) 打的日志必须带上同一个 request_id
+func TestHandlerLogCarriesRequestID(t *testing.T) {
+	var buf strings.Builder
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+
+	var id string
+	h := withRequestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id = requestIDFromCtx(r.Context())
+		logx.Ctx(r.Context()).Error("查库失败", "err", errors.New("boom"))
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/v1/alerts", nil))
+
+	out := buf.String()
+	if id == "" || !strings.Contains(out, `"request_id":"`+id+`"`) {
+		t.Fatalf("业务日志没带上 request_id: %s", out)
+	}
+	if !strings.Contains(out, "查库失败") {
+		t.Errorf("业务日志丢失: %s", out)
 	}
 }

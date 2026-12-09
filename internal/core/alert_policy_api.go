@@ -44,7 +44,7 @@ func (s *Server) handleGetAlertPolicies(w http.ResponseWriter, r *http.Request) 
 		}
 		rows, err := s.listEscalationPolicies(r)
 		if err != nil {
-			logx.Error("读取升级策略失败", "err", err)
+			logx.Ctx(r.Context()).Error("读取升级策略失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "读取失败")
 			return
 		}
@@ -135,7 +135,7 @@ func (s *Server) handlePutAlertPolicies(w http.ResponseWriter, r *http.Request) 
 				    note = COALESCE(NULLIF(EXCLUDED.note, ''), core_escalation_policy.note),
 				    updated_at = now(), updated_by = EXCLUDED.updated_by`,
 				p.Severity, p.AfterSeconds, p.Channels, p.Note, id.DisplayName()); err != nil {
-				logx.Errorf("保存升级策略失败 severity=%s: %v", p.Severity, err)
+				logx.Ctx(r.Context()).Errorf("保存升级策略失败 severity=%s: %v", p.Severity, err)
 				writeErr(w, http.StatusInternalServerError, "保存失败")
 				return
 			}

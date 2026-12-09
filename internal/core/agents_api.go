@@ -100,7 +100,7 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 			mem_used_bytes=$8, labels=$9, agent_version=$10, last_seen=now()`,
 		host, req.IP, req.OS, req.Kernel, req.Arch, req.CPUCores, req.MemBytes, req.MemUsed, labels, req.AgentVersion)
 	if err != nil {
-		logx.Errorf("agent 注册失败 host=%s: %v", host, err)
+		logx.Ctx(r.Context()).Errorf("agent 注册失败 host=%s: %v", host, err)
 		writeErr(w, http.StatusInternalServerError, "保存失败")
 		return
 	}
@@ -180,7 +180,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err := s.listAgents(r.Context())
 		if err != nil {
-			logx.Error("查询 agent 失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询 agent 失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}

@@ -13,7 +13,7 @@ import (
 func (s *Server) canWrite(r *http.Request, id *Identity, groupID string) bool {
 	ok, err := s.authz.CanGroup(r.Context(), id.subject(), authz.TicketWrite, groupID)
 	if err != nil {
-		logx.Error("判定 ticket:write 失败", "err", err)
+		logx.Ctx(r.Context()).Error("判定 ticket:write 失败", "err", err)
 		return false
 	}
 	return ok
@@ -68,7 +68,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 			Severity: req.Severity, CreatorMail: id.Email, CreatorName: id.Name,
 		})
 		if err != nil {
-			logx.Error("建单失败", "err", err)
+			logx.Ctx(r.Context()).Error("建单失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "建单失败")
 			return
 		}

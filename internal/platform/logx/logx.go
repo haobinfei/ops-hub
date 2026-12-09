@@ -86,17 +86,29 @@ func With(ctx context.Context, args ...any) context.Context {
 	return context.WithValue(ctx, ctxKey{}, append(prev, attrsOf(args)...))
 }
 
-// Ctx 取出 ctx 上的字符，返回带这些字段的 logger。
+// CtxLogger 是带 ctx 字段的 logger，额外提供 printf 风格方法 ——
+// 存量代码大量是 logx.Errorf("%s: %v", x, err) 这种写法，
+// 直接返回 *slog.Logger 会编译不过（slog 没有 Errorf）。
+type CtxLogger struct {
+	*slog.Logger
+}
+
+// Infof / Warnf / Errorf 是 printf 透传，等价于把格式化结果当 msg。
+// 新代码请用 Info/Warn/Error + 字段。
+func (l *CtxLogger) Infof(format string, args ...any)  { l.Logger.Info(fmt.Sprintf(format, args...)) }
+func (l *CtxLogger) Warnf(format string, args ...any)  { l.Logger.Warn(fmt.Sprintf(format, args...)) }
+func (l *CtxLogger) Errorf(format string, args ...any) { l.Logger.Error(fmt.Sprintf(format, args...)) }
+
+// Ctx 取出 ctx 上的字段，返回带这些字段的 logger。
 // ctx 为空时返回默认 logger，调用方不需要判空。
-func Ctx(ctx context.Context) *slog.Logger {
+func Ctx(ctx context.Context) *CtxLogger {
 	l := slog.Default()
-	if ctx == nil {
-		return l
+	if ctx != nil {
+		if as, ok := ctx.Value(ctxKey{}).([]slog.Attr); ok && len(as) > 0 {
+			l = l.With(toAny(as)...)
+		}
 	}
-	if as, ok := ctx.Value(ctxKey{}).([]slog.Attr); ok && len(as) > 0 {
-		return l.With(toAny(as)...)
-	}
-	return l
+	return &CtxLogger{l}
 }
 
 func attrsOf(args []any) []slog.Attr {

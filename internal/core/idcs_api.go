@@ -55,7 +55,7 @@ func (s *Server) handleListIDCs(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err := s.listIDCs(r.Context())
 		if err != nil {
-			logx.Error("查询机房失败", "err", err)
+			logx.Ctx(r.Context()).Error("查询机房失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -90,7 +90,7 @@ func (s *Server) handleUpsertIDC(w http.ResponseWriter, r *http.Request) {
 				location=$2, note=$3, updated_at=now()`,
 			name, strings.TrimSpace(body.Location), strings.TrimSpace(body.Note))
 		if err != nil {
-			logx.Error("保存机房失败", "err", err)
+			logx.Ctx(r.Context()).Error("保存机房失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "保存失败")
 			return
 		}
