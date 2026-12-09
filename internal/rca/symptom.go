@@ -19,7 +19,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -29,6 +28,7 @@ import (
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/alertengine"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 const (
@@ -107,7 +107,7 @@ func (s *Service) ResolveSymptomStart(ctx context.Context, ticketID string) {
 
 	rules, err := s.rulesForTeam(team)
 	if err != nil {
-		log.Printf("反推症状起点失败（读规则）ticket=%s team=%s: %v", ticketID, team, err)
+		logx.Errorf("反推症状起点失败（读规则）ticket=%s team=%s: %v", ticketID, team, err)
 		return
 	}
 	byName := make(map[string]alertengine.Rule, len(rules))
@@ -167,7 +167,7 @@ func (s *Service) ResolveSymptomStart(ctx context.Context, ticketID string) {
 				UPDATE core_ticket_alerts
 				SET symptom_started_at = NULL, symptom_source = 'persistent', rule_for_seconds = $2
 				WHERE id = $1::uuid`, r.id, int(rule.For.Seconds())); err != nil {
-				log.Printf("写入持续越界标记失败 alert=%s: %v", r.id, err)
+				logx.Errorf("写入持续越界标记失败 alert=%s: %v", r.id, err)
 				continue
 			}
 			persistent++
@@ -177,16 +177,16 @@ func (s *Service) ResolveSymptomStart(ctx context.Context, ticketID string) {
 			UPDATE core_ticket_alerts
 			SET symptom_started_at = $2, symptom_source = 'rule_expr', rule_for_seconds = $3
 			WHERE id = $1::uuid`, r.id, *onset, int(rule.For.Seconds())); err != nil {
-			log.Printf("写入症状起点失败 alert=%s: %v", r.id, err)
+			logx.Errorf("写入症状起点失败 alert=%s: %v", r.id, err)
 			continue
 		}
 		resolved++
 	}
 	if resolved > 0 || persistent > 0 {
-		log.Printf("症状起点反推 ticket=%s：%d/%d 条成功，%d 条判定为持续越界（%s 前就已异常）",
+		logx.Infof("症状起点反推 ticket=%s：%d/%d 条成功，%d 条判定为持续越界（%s 前就已异常）",
 			ticketID, resolved, len(todo), persistent, symptomMaxAge)
 	} else if len(todo) > 0 {
-		log.Printf("症状起点反推 ticket=%s：0/%d 条（规则未匹配或表达式无法拆解）", ticketID, len(todo))
+		logx.Infof("症状起点反推 ticket=%s：0/%d 条（规则未匹配或表达式无法拆解）", ticketID, len(todo))
 	}
 
 	// 顺带校准排队时间：建单时按固定延迟排上，那时还不知道规则的 for。
@@ -215,7 +215,7 @@ func warnNoRuleMeta(ticketID string, want []string, got int) {
 		return
 	}
 	noRuleMetaWarnAt.Store(now)
-	log.Printf("排队校准拿不到规则元数据 ticket=%s（本单 %d 条规则，规则源返回 %d 条）："+
+	logx.Infof("排队校准拿不到规则元数据 ticket=%s（本单 %d 条规则，规则源返回 %d 条）："+
 		"排队退化成固定时长，等不到 for 更长的级联告警。"+
 		"检查 ALERT_RULES_DIR 是否挂载、规则名与本单 rule_name 是否一致",
 		ticketID, len(want), got)
@@ -265,11 +265,11 @@ func (s *Service) calibrateQueue(ctx context.Context, ticketID string, matched [
 		  AND t.severity <> 'S1'`,
 		ticketID, int(d.Seconds()))
 	if err != nil {
-		log.Printf("校准排队时间失败 ticket=%s: %v", ticketID, err)
+		logx.Errorf("校准排队时间失败 ticket=%s: %v", ticketID, err)
 		return
 	}
 	if tag.RowsAffected() > 0 {
-		log.Printf("排队时间按规则校准 ticket=%s → %s", ticketID, d)
+		logx.Infof("排队时间按规则校准 ticket=%s → %s", ticketID, d)
 	}
 }
 
@@ -291,7 +291,7 @@ func (s *Service) rulesForTeam(team string) ([]alertengine.Rule, error) {
 		}
 	}
 	if len(out) == 0 {
-		log.Printf("症状反推：团队 %q 没有匹配的告警规则，退回全量按规则名匹配", team)
+		logx.Warnf("症状反推：团队 %q 没有匹配的告警规则，退回全量按规则名匹配", team)
 		return all, nil
 	}
 	return out, nil

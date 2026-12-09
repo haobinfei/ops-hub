@@ -8,7 +8,6 @@ package core
 // 解析用 alertengine.LoadRules，格式校验与 alertd 完全一致。
 
 import (
-	"log"
 	"net/http"
 	"os"
 	"sort"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/haobinfei/ops-hub/internal/alertengine"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 type RuleView struct {
@@ -51,7 +51,7 @@ func (s *Server) loadRules() ([]RuleView, string) {
 	}
 	rr, err := alertengine.LoadRules(dir)
 	if err != nil {
-		log.Printf("读取告警规则失败（%s）: %v", dir, err)
+		logx.Errorf("读取告警规则失败（%s）: %v", dir, err)
 		s.rCache.err = err.Error()
 		// 读失败保留上一份，不让页面突然空掉
 		if s.rCache.rules != nil {

@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -31,6 +30,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/alertengine"
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 var (
@@ -377,10 +377,10 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 		UPDATE rca_finding
 		SET status = 'failed', error = 'rcad 重启，调查中断', finished_at = now()
 		WHERE status = 'running' AND started_at < now() - interval '30 minutes'`); err != nil {
-		log.Printf("清理中断的根因分析失败: %v", err)
+		logx.Error("清理中断的根因分析失败", "err", err)
 	}
 
-	log.Printf("根因分析执行器已启动：模型 %s，排队延迟 %s，症状反推 %v",
+	logx.Infof("根因分析执行器已启动：模型 %s，排队延迟 %s，症状反推 %v",
 		s.cfg.Model, s.cfg.Delay, s.cfg.MetricsURL != "" && s.cfg.RulesDir != "")
 
 	go func() {
@@ -445,11 +445,11 @@ func (s *Service) enqueueNew(ctx context.Context) {
 		LIMIT 20
 		ON CONFLICT DO NOTHING`, s.cfg.Model, int(s.cfg.Delay.Seconds()), sevs)
 	if err != nil {
-		log.Printf("自动入队失败: %v", err)
+		logx.Error("自动入队失败", "err", err)
 		return
 	}
 	if n := tag.RowsAffected(); n > 0 {
-		log.Printf("自动入队 %d 张工单（级别门槛 %s，延迟 %s）", n, s.cfg.MinSeverity, s.cfg.Delay)
+		logx.Infof("自动入队 %d 张工单（级别门槛 %s，延迟 %s）", n, s.cfg.MinSeverity, s.cfg.Delay)
 	}
 }
 
@@ -517,7 +517,7 @@ func (s *Service) runDue(ctx context.Context) {
 		FROM due WHERE f.id = due.id
 		RETURNING f.id::text, f.ticket_id::text`)
 	if err != nil {
-		log.Printf("领取待执行的根因分析失败: %v", err)
+		logx.Error("领取待执行的根因分析失败", "err", err)
 		return
 	}
 	type job struct{ id, ticketID string }
@@ -525,7 +525,7 @@ func (s *Service) runDue(ctx context.Context) {
 	for rows.Next() {
 		var j job
 		if err := rows.Scan(&j.id, &j.ticketID); err != nil {
-			log.Printf("读取待执行任务失败: %v", err)
+			logx.Error("读取待执行任务失败", "err", err)
 			break
 		}
 		jobs = append(jobs, j)
@@ -549,7 +549,7 @@ func (s *Service) run(findingID, ticketID string) {
 		// 失败也进时间线：否则用户只看到「调查中」一直不结束，不知道为什么
 		_ = s.tickets.SystemEvent(ctx, ticketID, "rca_failed",
 			"根因分析未完成："+truncate(msg, 120))
-		log.Printf("根因分析失败 ticket=%s finding=%s: %s", ticketID, findingID, msg)
+		logx.Infof("根因分析失败 ticket=%s finding=%s: %s", ticketID, findingID, msg)
 	}
 
 	ask, meta, alerts, err := s.buildAsk(ctx, ticketID)
@@ -571,13 +571,13 @@ func (s *Service) run(findingID, ticketID string) {
 		//    再撞一次墙**，必须带历史让它收口——证据已在历史里，它只差写结论。
 		// 只处理这一种错误：超时/连接失败重试只是白花时间。
 		if res != nil && res.toolCallCount() > 0 && len(res.ConversationHistory) > 0 {
-			log.Printf("步数预算耗尽（tool_calls=%d），改发收口请求 ticket=%s", res.toolCallCount(), ticketID)
+			logx.Infof("步数预算耗尽（tool_calls=%d），改发收口请求 ticket=%s", res.toolCallCount(), ticketID)
 			res, err = s.callHolmesClosure(ctx, res.ConversationHistory, systemPrompt, closureAsk)
 			if err != nil && errors.Is(err, errToolMarkup) {
 				err = fmt.Errorf("收口请求仍返回工具调用方言：%w", err)
 			}
 		} else {
-			log.Printf("模型返回工具调用方言（本轮未消耗工具预算），重试一次 ticket=%s", ticketID)
+			logx.Warnf("模型返回工具调用方言（本轮未消耗工具预算），重试一次 ticket=%s", ticketID)
 			res, err = s.callHolmes(ctx, ask, meta)
 			if err != nil && errors.Is(err, errToolMarkup) {
 				err = fmt.Errorf("重试一次后仍然失败：%w", err)
@@ -595,14 +595,14 @@ func (s *Service) run(findingID, ticketID string) {
 		SET status='done', analysis=$2, evidence=$3, duration_ms=$4, finished_at=now(), verdict=$5
 		WHERE id=$1`, findingID, res.Analysis, evidence, time.Since(started).Milliseconds(), res.Verdict)
 	if err != nil {
-		log.Printf("保存根因分析结果失败 finding=%s: %v", findingID, err)
+		logx.Errorf("保存根因分析结果失败 finding=%s: %v", findingID, err)
 		return
 	}
 
 	body := fmt.Sprintf("根因分析完成（%s，%d 条工具调用，耗时 %.0fs）",
 		s.cfg.Model, res.toolCallCount(), time.Since(started).Seconds())
 	_ = s.tickets.SystemEvent(ctx, ticketID, "rca", body)
-	log.Printf("根因分析完成 ticket=%s finding=%s 耗时=%s", ticketID, findingID, time.Since(started))
+	logx.Infof("根因分析完成 ticket=%s finding=%s 耗时=%s", ticketID, findingID, time.Since(started))
 }
 
 // Accept 把某条候选根因采纳为工单的根因结论。

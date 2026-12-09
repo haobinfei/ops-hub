@@ -11,13 +11,13 @@ package core
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
 
@@ -44,7 +44,7 @@ func durEnv(k string, def time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d < 0 {
-		log.Printf("%s=%q 不是合法时长，用默认 %s", k, v, def)
+		logx.Infof("%s=%q 不是合法时长，用默认 %s", k, v, def)
 		return def
 	}
 	return d
@@ -58,7 +58,7 @@ func (s *Server) handleListRCA(w http.ResponseWriter, r *http.Request) {
 		}
 		findings, err := s.rca.List(r.Context(), t.ID)
 		if err != nil {
-			log.Printf("查询根因分析失败 ticket=%s: %v", t.ID, err)
+			logx.Errorf("查询根因分析失败 ticket=%s: %v", t.ID, err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -83,7 +83,7 @@ func (s *Server) handleTriggerRCA(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, rca.ErrBusy):
 				writeErr(w, http.StatusConflict, "该工单已有调查在进行")
 			default:
-				log.Printf("触发根因分析失败 ticket=%s: %v", t.ID, err)
+				logx.Errorf("触发根因分析失败 ticket=%s: %v", t.ID, err)
 				writeErr(w, http.StatusInternalServerError, "触发失败")
 			}
 			return
@@ -111,7 +111,7 @@ func (s *Server) handleAcceptRCA(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, rca.ErrAccepted):
 				writeErr(w, http.StatusConflict, "该候选根因已被采纳")
 			default:
-				log.Printf("采纳根因失败 ticket=%s: %v", t.ID, err)
+				logx.Errorf("采纳根因失败 ticket=%s: %v", t.ID, err)
 				writeErr(w, http.StatusInternalServerError, "采纳失败")
 			}
 			return

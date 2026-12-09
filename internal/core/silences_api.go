@@ -2,13 +2,13 @@ package core
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // handleListSilences GET /api/v1/silences —— 全部静默（含已过期）。
@@ -20,7 +20,7 @@ func (s *Server) handleListSilences(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err := s.tickets.ListSilences(r.Context())
 		if err != nil {
-			log.Printf("查询静默失败: %v", err)
+			logx.Error("查询静默失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -72,7 +72,7 @@ func (s *Server) handleCreateSilence(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			log.Printf("建静默失败: %v", err)
+			logx.Error("建静默失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "创建失败")
 			return
 		}

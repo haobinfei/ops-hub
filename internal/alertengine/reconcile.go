@@ -16,11 +16,12 @@ package alertengine
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // ReconcileStats 一次对账修了什么。
@@ -87,7 +88,7 @@ func Reconcile(ctx context.Context, db *pgxpool.Pool, st *StateStore, sink Sink,
 		}
 		exists, err := st.Exists(ctx, rec.ruleID, fp)
 		if err != nil {
-			log.Printf("对账：读状态失败 %s/%s: %v", rec.ruleID, fp, err)
+			logx.Errorf("对账：读状态失败 %s/%s: %v", rec.ruleID, fp, err)
 			continue
 		}
 		if exists {
@@ -99,7 +100,7 @@ func Reconcile(ctx context.Context, db *pgxpool.Pool, st *StateStore, sink Sink,
 			At:          time.Now(),
 		}
 		if err := sink.Resolve(ctx, ev); err != nil {
-			log.Printf("对账：补发 resolved 失败 %s/%s: %v", rec.ruleID, fp, err)
+			logx.Errorf("对账：补发 resolved 失败 %s/%s: %v", rec.ruleID, fp, err)
 			continue
 		}
 		stats.Resolved++
@@ -128,7 +129,7 @@ func Reconcile(ctx context.Context, db *pgxpool.Pool, st *StateStore, sink Sink,
 			continue // 刚触发的，事件可能还在路上
 		}
 		if err := st.Reset(ctx, s.RuleID, s.Fingerprint); err != nil {
-			log.Printf("对账：重置状态失败 %s/%s: %v", s.RuleID, s.Fingerprint, err)
+			logx.Errorf("对账：重置状态失败 %s/%s: %v", s.RuleID, s.Fingerprint, err)
 			continue
 		}
 		stats.Reset++

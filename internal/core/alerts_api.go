@@ -1,11 +1,11 @@
 package core
 
 import (
-	"log"
 	"net/http"
 	"sort"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // AlertView 是一条「当前告警」：同一 fingerprint 的最近一次事件，
@@ -57,7 +57,7 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		allowed, err := s.visibleGroups(r, id, authz.AlertRead)
 		if err != nil {
-			log.Printf("计算可见团队失败: %v", err)
+			logx.Error("计算可见团队失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "判定失败")
 			return
 		}
@@ -68,13 +68,13 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		// 会显示「有 2 条在响」，告警页却一条都没有，而且没有任何提示。
 		active, err := s.listActiveAlerts(r, allowed, id.Can(authz.AlertRead))
 		if err != nil {
-			log.Printf("查询活跃告警失败: %v", err)
+			logx.Error("查询活跃告警失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		recent, err := s.listRecentEvents(r, allowed, id.Can(authz.AlertRead))
 		if err != nil {
-			log.Printf("查询事件流失败: %v", err)
+			logx.Error("查询事件流失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}

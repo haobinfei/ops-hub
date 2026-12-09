@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -24,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // JobRun 一次发起。
@@ -149,7 +149,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			log.Printf("查询模板失败: %v", err)
+			logx.Error("查询模板失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询模板失败")
 			return
 		}
@@ -163,7 +163,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		hosts := normalizeTargets(req.Targets)
 		offline, err := s.checkTargetsOnline(ctx, hosts)
 		if err != nil {
-			log.Printf("校验目标失败: %v", err)
+			logx.Error("校验目标失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "校验目标失败")
 			return
 		}
@@ -229,7 +229,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusConflict, "同样的请求已经提交过了")
 				return
 			}
-			log.Printf("创建 run 失败: %v", err)
+			logx.Error("创建 run 失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "创建失败")
 			return
 		}
@@ -240,7 +240,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err := s.enqueueRun(ctx, runID); err != nil {
-			log.Printf("入队失败 run=%s: %v", runID, err)
+			logx.Errorf("入队失败 run=%s: %v", runID, err)
 			writeErr(w, http.StatusInternalServerError, "入队失败")
 			return
 		}
@@ -270,7 +270,7 @@ func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 		includeDisabled := r.URL.Query().Get("all") == "1" && id.Can(authz.IAMManage)
 		list, err := s.listTemplates(r.Context(), includeDisabled)
 		if err != nil {
-			log.Printf("查询模板失败: %v", err)
+			logx.Error("查询模板失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -526,7 +526,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		runs, err := s.listRuns(r.Context(), 50)
 		if err != nil {
-			log.Printf("查询作业失败: %v", err)
+			logx.Error("查询作业失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -577,7 +577,7 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 			ORDER BY t.target_host, l.seq
 			LIMIT 5000`, r.PathValue("id"))
 		if err != nil {
-			log.Printf("查询日志失败: %v", err)
+			logx.Error("查询日志失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -632,7 +632,7 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 
 		_ = s.audit.Record(ctx, id.Email, id.ID, "job.cancel", "job", runID, nil)
 		if err := s.recomputeRun(ctx, runID); err != nil {
-			log.Printf("汇总 run 状态失败 run=%s: %v", runID, err)
+			logx.Errorf("汇总 run 状态失败 run=%s: %v", runID, err)
 		}
 		run, err := s.getRun(ctx, runID)
 		if err != nil {
@@ -1043,7 +1043,7 @@ func (s *Server) handleCreateTemplate(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusConflict, "模板标识已被占用："+req.Name)
 				return
 			}
-			log.Printf("创建模板失败: %v", err)
+			logx.Error("创建模板失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "创建失败")
 			return
 		}

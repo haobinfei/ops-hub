@@ -13,12 +13,12 @@ package core
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/http"
 	"sort"
 	"strings"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // AppEffi 是一个应用的资源与稳定性快照。
@@ -68,7 +68,7 @@ func (s *Server) handleEffiApps(w http.ResponseWriter, r *http.Request) {
 		}
 		apps, unmanaged, err := s.collectEffi(r.Context())
 		if err != nil {
-			log.Printf("查询效能指标失败: %v", err)
+			logx.Error("查询效能指标失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
@@ -207,12 +207,12 @@ func (s *Server) collectEffi(ctx context.Context) ([]AppEffi, []NsUsage, error) 
 	// 不显示出来会让人以为「整个集群只用了 0.4G」，实际 datastore 一个命名空间就十几 G。
 	// 申请与上限：需要 join pod 标签（这两个指标本身不带 app 维度）
 	if err := s.collectRequests(ctx, byID); err != nil {
-		log.Printf("查询资源申请失败（不影响用量数据）: %v", err)
+		logx.Error("查询资源申请失败（不影响用量数据）", "err", err)
 	}
 
 	unmanaged, clusterMem, clusterCPU, uerr := s.collectUnmanaged(ctx, byID, excluded)
 	if uerr != nil {
-		log.Printf("统计未纳管命名空间失败（不影响应用数据）: %v", uerr)
+		logx.Errorf("统计未纳管命名空间失败（不影响应用数据）: %v", uerr)
 	}
 
 	// 重启是「近 5 分钟的增量」——recording rule 本身已经算好了 increase

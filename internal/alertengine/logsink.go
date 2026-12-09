@@ -5,7 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // LogSink 影子模式的出口：照常评估、照常判 for，但事件只留痕不建单。
@@ -40,7 +41,7 @@ func (s *LogSink) record(ctx context.Context, ev Event, status string) error {
 		return fmt.Errorf("写事件留痕失败 %s: %w", ev.Rule.ID, err)
 	}
 	if s.DryRun {
-		log.Printf("[dry-run] %s %s @ %s（%s）", status, ev.Rule.Name, ev.Target, ev.Rule.Severity)
+		logx.Infof("[dry-run] %s %s @ %s（%s）", status, ev.Rule.Name, ev.Target, ev.Rule.Severity)
 	}
 	return nil
 }

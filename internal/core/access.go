@@ -2,11 +2,11 @@ package core
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // handleMe 给前端用：一次拿到身份、全局能力、按团队细分的能力。
@@ -227,7 +227,7 @@ func (s *Server) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusNotFound, "绑定不存在")
 				return
 			}
-			log.Printf("删除绑定失败: %v", err)
+			logx.Error("删除绑定失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "删除失败")
 			return
 		}

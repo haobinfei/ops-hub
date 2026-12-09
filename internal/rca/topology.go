@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -13,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // topoEdge 服务之间的一条调用边。
@@ -288,12 +289,12 @@ func (s *Service) queryMetrics(ctx context.Context, query string) []vmSample {
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		log.Printf("取服务拓扑失败: %v", err)
+		logx.Error("取服务拓扑失败", "err", err)
 		return nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("取服务拓扑失败: HTTP %d", resp.StatusCode)
+		logx.Infof("取服务拓扑失败: HTTP %d", resp.StatusCode)
 		return nil
 	}
 
@@ -303,7 +304,7 @@ func (s *Service) queryMetrics(ctx context.Context, query string) []vmSample {
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
-		log.Printf("解析服务拓扑失败: %v", err)
+		logx.Error("解析服务拓扑失败", "err", err)
 		return nil
 	}
 	return out.Data.Result

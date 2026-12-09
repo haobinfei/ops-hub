@@ -30,7 +30,7 @@ type Metrics struct {
 	// 两种都只能靠这个指标发现 —— 日志里那行没人看。
 	deliverFailFiring   atomic.Int64
 	deliverFailResolved atomic.Int64
-	firingSeries   atomic.Int64 // 当前处于 firing 的 series 数（每轮覆盖）
+	firingSeries        atomic.Int64 // 当前处于 firing 的 series 数（每轮覆盖）
 
 	mu         sync.RWMutex
 	ruleDur    map[string]float64 // ruleID → 最近一次耗时（秒）

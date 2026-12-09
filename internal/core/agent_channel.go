@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -32,6 +31,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 const (
@@ -251,12 +252,12 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		host, req.IP, req.OS, req.Kernel, req.Arch, req.CPUCores, req.MemBytes, req.MemUsedBytes,
 		string(labels), req.AgentVersion, agentID, secret, string(caps), maxPar)
 	if err != nil {
-		log.Printf("agent enroll 失败 host=%s: %v", host, err)
+		logx.Errorf("agent enroll 失败 host=%s: %v", host, err)
 		writeErr(w, http.StatusInternalServerError, "保存失败")
 		return
 	}
 
-	log.Printf("agent 已登记 host=%s id=%s ver=%s", host, agentID, req.AgentVersion)
+	logx.Infof("agent 已登记 host=%s id=%s ver=%s", host, agentID, req.AgentVersion)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"agent_id": agentID,
 		"secret":   secret,
@@ -345,13 +346,13 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			WHERE agent_id = $1`,
 			agentID, req.MemUsedBytes, req.AgentVersion, string(caps), maxPar, string(running))
 		if err != nil {
-			log.Printf("agent 心跳写入失败 id=%s: %v", agentID, err)
+			logx.Errorf("agent 心跳写入失败 id=%s: %v", agentID, err)
 			writeErr(w, http.StatusInternalServerError, "心跳写入失败")
 			return
 		}
 		if tag.RowsAffected() == 0 {
 			// agent_id 在库里不存在：本地凭据是旧的（换过库、被清理过）。让 agent 重新登记。
-			log.Printf("心跳命中 0 行 id=%s —— agent_id 与库不一致，要求重新登记", agentID)
+			logx.Infof("心跳命中 0 行 id=%s —— agent_id 与库不一致，要求重新登记", agentID)
 			writeErr(w, http.StatusConflict, "agent_id 与库不一致，请重新登记")
 			return
 		}
@@ -367,7 +368,7 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 		cancels, err := s.pendingCancels(r.Context(), agentID)
 		if err != nil {
-			log.Printf("查询待中止任务失败 id=%s: %v", agentID, err)
+			logx.Errorf("查询待中止任务失败 id=%s: %v", agentID, err)
 		}
 
 		// 自更新也走心跳：agent 每 30 秒都会来一次，不需要额外的轮询通道。
@@ -433,7 +434,7 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		for {
 			tasks, err := s.dispatch(r.Context(), agentID)
 			if err != nil {
-				log.Printf("派发任务失败 id=%s: %v", agentID, err)
+				logx.Errorf("派发任务失败 id=%s: %v", agentID, err)
 				writeErr(w, http.StatusInternalServerError, "派发失败")
 				return
 			}
@@ -579,7 +580,7 @@ func (s *Server) handleAgentTaskLog(w http.ResponseWriter, r *http.Request) {
 				INSERT INTO core_job_logs (task_id, seq, stream, line)
 				VALUES ($1::uuid, $2, $3, $4) ON CONFLICT DO NOTHING`,
 				taskID, l.Seq, stream, l.Line); err != nil {
-				log.Printf("写日志失败 task=%s seq=%d: %v", taskID, l.Seq, err)
+				logx.Errorf("写日志失败 task=%s seq=%d: %v", taskID, l.Seq, err)
 			}
 		}
 
@@ -639,13 +640,13 @@ func (s *Server) handleAgentTaskFinish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			log.Printf("写结果失败 task=%s: %v", taskID, err)
+			logx.Errorf("写结果失败 task=%s: %v", taskID, err)
 			writeErr(w, http.StatusInternalServerError, "保存失败")
 			return
 		}
 
 		if err := s.recomputeRun(r.Context(), runID); err != nil {
-			log.Printf("汇总 run 状态失败 run=%s: %v", runID, err)
+			logx.Errorf("汇总 run 状态失败 run=%s: %v", runID, err)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})(w, r)
@@ -696,7 +697,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 			WHERE t.run_id = r.id AND t.state IN ('queued','leased','running'))
 		LIMIT 200`)
 	if err != nil {
-		log.Printf("reaper 扫描待收敛 run 失败: %v", err)
+		logx.Error("reaper 扫描待收敛 run 失败", "err", err)
 	} else {
 		var ids []string
 		for rows0.Next() {
@@ -708,7 +709,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		rows0.Close()
 		for _, id := range ids {
 			if err := s.recomputeRun(ctx, id); err != nil {
-				log.Printf("reaper 收敛 run=%s 失败: %v", id, err)
+				logx.Errorf("reaper 收敛 run=%s 失败: %v", id, err)
 			}
 		}
 	}
@@ -733,7 +734,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		INSERT INTO core_job_task_events (task_id, kind, detail)
 		SELECT id, 'lease_renewed', '心跳仍在上报该任务，只续租不重派' FROM renewed`,
 		agentLeaseSec, agentStaleSec); err != nil {
-		log.Printf("reaper 续租失败: %v", err)
+		logx.Error("reaper 续租失败", "err", err)
 	}
 
 	// 2) 心跳还在，但 agent 说它没在跑这个任务 → 回队列。
@@ -760,7 +761,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		INSERT INTO core_job_task_events (task_id, kind, detail)
 		SELECT id, 'requeued', 'agent 在线但未上报该任务，回队列重派（已请求中止的记为取消）' FROM back`,
 		agentStaleSec); err != nil {
-		log.Printf("reaper 回队失败: %v", err)
+		logx.Error("reaper 回队失败", "err", err)
 	}
 
 	// 3) 心跳断了 → 按幂等声明分叉。这是唯一可能「重派一个其实已经跑过」的分支。
@@ -775,7 +776,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		  AND (a.agent_id IS NULL OR a.last_seen <= now() - make_interval(secs => $1::double precision))
 		LIMIT 200`, agentStaleSec)
 	if err != nil {
-		log.Printf("reaper 扫描失联任务失败: %v", err)
+		logx.Error("reaper 扫描失联任务失败", "err", err)
 		return
 	}
 	type lostTask struct {
@@ -789,7 +790,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		var l lostTask
 		if err := rows.Scan(&l.id, &l.runID, &l.attempt, &l.idempotent, &l.cancelRequested); err != nil {
 			rows.Close()
-			log.Printf("reaper 读取失败: %v", err)
+			logx.Error("reaper 读取失败", "err", err)
 			return
 		}
 		list = append(list, l)
@@ -818,7 +819,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		)
 		INSERT INTO core_job_task_events (task_id, kind, detail)
 		SELECT id, 'watchdog_timeout', '超过超时时间仍未上报结果' FROM over`); err != nil {
-		log.Printf("reaper 超时看门狗失败: %v", err)
+		logx.Error("reaper 超时看门狗失败", "err", err)
 	}
 
 	// 5) 已请求中止、但租约到期还没确认的任务 —— 平台不能永远等。
@@ -838,7 +839,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		)
 		INSERT INTO core_job_task_events (task_id, kind, detail)
 		SELECT id, 'cancel_timeout', '已请求中止但 agent 未确认' FROM stopped`); err != nil {
-		log.Printf("reaper 中止超时处理失败: %v", err)
+		logx.Error("reaper 中止超时处理失败", "err", err)
 	}
 
 	// 6) 排队中的任务，目标机器长期离线 —— 必须给个结论。
@@ -858,7 +859,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		  AND t.created_at < now() - interval '30 minutes'
 		RETURNING t.run_id::text`)
 	if err != nil {
-		log.Printf("reaper 清理僵死排队失败: %v", err)
+		logx.Error("reaper 清理僵死排队失败", "err", err)
 	} else {
 		seen := map[string]bool{}
 		for rows2.Next() {
@@ -870,7 +871,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 		rows2.Close()
 		for rid := range seen {
 			if err := s.recomputeRun(ctx, rid); err != nil {
-				log.Printf("reaper 汇总 run=%s 失败: %v", rid, err)
+				logx.Errorf("reaper 汇总 run=%s 失败: %v", rid, err)
 			}
 		}
 	}
@@ -894,7 +895,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 			    error = CASE WHEN $2 = 'queued' THEN error ELSE $3 END
 			WHERE id = $1::uuid AND state IN ('leased','running')`,
 			l.id, next, detail); err != nil {
-			log.Printf("reaper 处理 task=%s 失败: %v", l.id, err)
+			logx.Errorf("reaper 处理 task=%s 失败: %v", l.id, err)
 			continue
 		}
 		_, _ = s.db.Exec(ctx,
@@ -902,7 +903,7 @@ func (s *Server) reapOnce(ctx context.Context) {
 			l.id, "reaped_"+next, detail)
 		if next != "queued" {
 			if err := s.recomputeRun(ctx, l.runID); err != nil {
-				log.Printf("reaper 汇总 run=%s 失败: %v", l.runID, err)
+				logx.Errorf("reaper 汇总 run=%s 失败: %v", l.runID, err)
 			}
 		}
 	}

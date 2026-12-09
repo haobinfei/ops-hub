@@ -18,7 +18,7 @@ func TestShardOwns(t *testing.T) {
 	s := 0
 	ids := make([]string, 300)
 	for i := range ids {
-		ids[i] = string(rune('a' + i%26)) + string(rune('0'+i/26%10)) + string(rune('A'+i%17))
+		ids[i] = string(rune('a'+i%26)) + string(rune('0'+i/26%10)) + string(rune('A'+i%17))
 	}
 	owned := make([]int, 3)
 	for _, id := range ids {
@@ -157,10 +157,10 @@ rules:
 
 func TestLoadRulesValidation(t *testing.T) {
 	cases := map[string]map[string]string{
-		"缺 id": {"a.yaml": "team: g\nrules:\n  - expr: up<1\n    severity: S1\n"},
-		"空 expr": {"a.yaml": "team: g\nrules:\n  - id: x\n    severity: S1\n"},
+		"缺 id":        {"a.yaml": "team: g\nrules:\n  - expr: up<1\n    severity: S1\n"},
+		"空 expr":      {"a.yaml": "team: g\nrules:\n  - id: x\n    severity: S1\n"},
 		"severity 非法": {"a.yaml": "team: g\nrules:\n  - id: x\n    expr: up<1\n    severity: P0\n"},
-		"缺 team": {"a.yaml": "rules:\n  - id: x\n    expr: up<1\n    severity: S1\n"},
+		"缺 team":      {"a.yaml": "rules:\n  - id: x\n    expr: up<1\n    severity: S1\n"},
 		"id 重复": {"a.yaml": "team: g\nrules:\n  - {id: x, expr: up<1, severity: S1}\n",
 			"b.yaml": "team: g\nrules:\n  - {id: x, expr: up>1, severity: S2}\n"},
 	}

@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"path"
 	"regexp"
@@ -31,6 +30,7 @@ import (
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // RuleMetric 是按规则下钻的一行。
@@ -98,7 +98,7 @@ func (s *Server) handleAlertMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 		m, err := s.alertMetrics(r.Context(), days)
 		if err != nil {
-			log.Printf("降噪度量查询失败: %v", err)
+			logx.Error("降噪度量查询失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "度量查询失败")
 			return
 		}

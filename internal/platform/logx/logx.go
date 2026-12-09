@@ -127,6 +127,12 @@ func Warn(msg string, args ...any)  { slog.Warn(msg, args...) }
 func Error(msg string, args ...any) { slog.Error(msg, args...) }
 func Debug(msg string, args ...any) { slog.Debug(msg, args...) }
 
+// Printf 风格的便捷方法：只为迁就存量代码（格式串里带 %s/%d 的场合）。
+// 新代码请用 Info/Warn/Error + 字段，别把变量拼进 msg。
+func Infof(format string, args ...any)  { slog.Info(fmt.Sprintf(format, args...)) }
+func Warnf(format string, args ...any)  { slog.Warn(fmt.Sprintf(format, args...)) }
+func Errorf(format string, args ...any) { slog.Error(fmt.Sprintf(format, args...)) }
+
 // Err 是错误字段的统一写法：slog.Any("err", err) 在 text 下会打成 err=...，
 // 在 json 下 nest 成对象（含 message）；统一 key 名方便检索。
 func Err(err error) slog.Attr {

@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // 依赖健康快照（preflight）。
@@ -430,7 +431,7 @@ func (s *Service) checkCircuitBreaker(ctx context.Context, cluster string) []str
 	streams, err := s.queryLoki(ctx, q, start, end, 20)
 	if err != nil || len(streams) == 0 {
 		if err != nil {
-			log.Printf("查熔断日志失败（忽略）: %v", err)
+			logx.Error("查熔断日志失败（忽略）", "err", err)
 		}
 		return nil
 	}

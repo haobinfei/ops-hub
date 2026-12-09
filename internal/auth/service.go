@@ -12,7 +12,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -24,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/haobinfei/ops-hub/internal/platform/config"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 const sessionCookie = "opshub_sid"
@@ -261,10 +261,10 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 // loginLimiter 按邮箱限速，防在线爆破。进程内实现：多副本时每副本独立计数，
 // 对内部系统的规模足够；要全局一致再接 Redis。
 type loginLimiter struct {
-	mu    sync.Mutex
-	n     int
-	win   time.Duration
-	hits  map[string][]time.Time
+	mu     sync.Mutex
+	n      int
+	win    time.Duration
+	hits   map[string][]time.Time
 	lastGC time.Time
 }
 
@@ -319,6 +319,6 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("已创建初始管理员 %s（id=%s）", u.Email, u.ID)
+	logx.Infof("已创建初始管理员 %s（id=%s）", u.Email, u.ID)
 	return nil
 }

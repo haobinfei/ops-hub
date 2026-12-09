@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // Shard 分片：多副本时每个副本只评估自己那份规则。
@@ -107,7 +108,7 @@ func (e *Engine) Reload(all []Rule) {
 	e.all = all
 	e.mu.Unlock()
 	if prev != len(sharded) {
-		log.Printf("规则已重载：%d → %d 条（本副本分片 %d/%d）",
+		logx.Infof("规则已重载：%d → %d 条（本副本分片 %d/%d）",
 			prev, len(sharded), e.Shard.Index, e.Shard.Total)
 	}
 	// 下线规则要收尾：清状态 + 补 resolved。
@@ -132,7 +133,7 @@ func (e *Engine) retireGone(ctx context.Context, old, cur []Rule) {
 		}
 		series, err := e.State.SeriesOf(ctx, r.ID)
 		if err != nil {
-			log.Printf("规则下线：读状态失败 %s: %v", r.ID, err)
+			logx.Errorf("规则下线：读状态失败 %s: %v", r.ID, err)
 			continue
 		}
 		if len(series) == 0 {
@@ -142,12 +143,12 @@ func (e *Engine) retireGone(ctx context.Context, old, cur []Rule) {
 			ev := Event{Rule: r, Fingerprint: fp, At: time.Now()}
 			if err := e.Sink.Resolve(ctx, ev); err != nil {
 				// 留在 Redis 里，下一轮启动对账还能再试一次
-				log.Printf("规则下线：补发 resolved 失败 %s/%s: %v", r.ID, fp, err)
+				logx.Errorf("规则下线：补发 resolved 失败 %s/%s: %v", r.ID, fp, err)
 				continue
 			}
 			_ = e.State.Reset(ctx, r.ID, fp)
 		}
-		log.Printf("规则下线：%s（%s），清理 %d 个 series 并补发 resolved", r.Name, r.ID, len(series))
+		logx.Infof("规则下线：%s（%s），清理 %d 个 series 并补发 resolved", r.Name, r.ID, len(series))
 	}
 }
 
@@ -172,10 +173,10 @@ func (e *Engine) Run(ctx context.Context) {
 	e.mu.Lock()
 	initial := e.rules
 	e.mu.Unlock()
-	log.Printf("评估器启动：%d 条规则（分片 %d/%d），间隔 %s",
+	logx.Infof("评估器启动：%d 条规则（分片 %d/%d），间隔 %s",
 		len(initial), e.Shard.Index, e.Shard.Total, e.Interval)
 	if len(initial) == 0 {
-		log.Printf("警告：本副本没有需要评估的规则（分片配置可能有问题）")
+		logx.Warnf("警告：本副本没有需要评估的规则（分片配置可能有问题）")
 	}
 
 	t := time.NewTicker(e.Interval)
@@ -202,7 +203,7 @@ func (e *Engine) tick(ctx context.Context) {
 		firingTotal += int64(n)
 		if err != nil {
 			// 单条规则失败不能影响其它规则：一个写错的 PromQL 不该让全站告警停摆
-			log.Printf("规则评估失败 %s(%s): %v", rule.Name, rule.ID, err)
+			logx.Errorf("规则评估失败 %s(%s): %v", rule.Name, rule.ID, err)
 		}
 	}
 	e.Metrics.SetFiringSeries(firingTotal)
@@ -243,12 +244,12 @@ func (e *Engine) evalRule(ctx context.Context, rule Rule) (int, error) {
 		if st == StatusFired {
 			ev := Event{Rule: rule, Fingerprint: fp, Labels: s.Metric, Target: targetOf(s.Metric), Value: s.Value, At: now}
 			if err := e.Sink.Fire(ctx, ev); err != nil {
-				log.Printf("投递 firing 失败 %s/%s: %v", rule.ID, fp, err)
+				logx.Errorf("投递 firing 失败 %s/%s: %v", rule.ID, fp, err)
 				e.Metrics.ObserveDeliveryFailed("firing")
 				// 状态已是 firing，下一轮只会返回 firing、不再发事件 —— 这条告警
 				// 就成了「在响但页面看不到」（漏报）。退回去重新走 for 计时。
 				if rerr := e.State.Reset(ctx, rule.ID, fp); rerr != nil {
-					log.Printf("回退 firing 状态失败 %s/%s: %v", rule.ID, fp, rerr)
+					logx.Errorf("回退 firing 状态失败 %s/%s: %v", rule.ID, fp, rerr)
 				}
 			}
 			e.Metrics.ObserveEvent("firing")
@@ -272,13 +273,13 @@ func (e *Engine) evalRule(ctx context.Context, rule Rule) (int, error) {
 		if st == StatusResolved {
 			ev := Event{Rule: rule, Fingerprint: fp, At: now}
 			if err := e.Sink.Resolve(ctx, ev); err != nil {
-				log.Printf("投递 resolved 失败 %s/%s: %v", rule.ID, fp, err)
+				logx.Errorf("投递 resolved 失败 %s/%s: %v", rule.ID, fp, err)
 				e.Metrics.ObserveDeliveryFailed("resolved")
 				// Lua 在返回 resolved 之前已经把状态删了。事件没发出去的话下一轮
 				// 只会返回 inactive，resolved 永久丢失，库里那条 firing 变成幽灵。
 				// 种回 firing，下一轮重新走 recovering → resolved。
 				if serr := e.State.SeedFiring(ctx, rule.ID, fp, rule.Recover); serr != nil {
-					log.Printf("重建 firing 状态失败 %s/%s: %v", rule.ID, fp, serr)
+					logx.Errorf("重建 firing 状态失败 %s/%s: %v", rule.ID, fp, serr)
 				}
 			}
 			e.Metrics.ObserveEvent("resolved")

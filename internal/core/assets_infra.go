@@ -11,13 +11,13 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // 中间件实例的识别以 exporter 指标（pg_up / redis_up）为权威来源，
@@ -83,7 +83,7 @@ func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 		}
 		items, err := s.collectMiddleware(r.Context())
 		if err != nil {
-			log.Printf("查询中间件失败: %v", err)
+			logx.Error("查询中间件失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
@@ -145,10 +145,10 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 		return nil
 	}
 	if err := collect("pg_up", "postgresql"); err != nil {
-		log.Printf("查询 pg_up 失败: %v", err)
+		logx.Error("查询 pg_up 失败", "err", err)
 	}
 	if err := collect("redis_up", "redis"); err != nil {
-		log.Printf("查询 redis_up 失败: %v", err)
+		logx.Error("查询 redis_up 失败", "err", err)
 	}
 
 	if len(byKey) == 0 {
@@ -236,7 +236,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes, err := s.collectNodes(r.Context())
 		if err != nil {
-			log.Printf("查询节点失败: %v", err)
+			logx.Error("查询节点失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
@@ -264,7 +264,7 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 
 	// 1) agent 上报：机器自报的事实
 	if agents, err := s.listAgents(ctx); err != nil {
-		log.Printf("查询 agent 上报失败: %v", err)
+		logx.Error("查询 agent 上报失败", "err", err)
 	} else {
 		for i := range agents {
 			a := &agents[i]
@@ -288,7 +288,7 @@ func (s *Server) collectNodes(ctx context.Context) ([]Node, error) {
 
 	// 2) 人工台账：归属信息。没装 agent 的机器也会出现在这里（Registered 标记）。
 	if regs, err := s.listServerRegistry(ctx); err != nil {
-		log.Printf("查询服务器台账失败: %v", err)
+		logx.Error("查询服务器台账失败", "err", err)
 	} else {
 		for _, reg := range regs {
 			nd := ensure(reg.Name)
@@ -359,7 +359,7 @@ func (s *Server) handleListOwners(w http.ResponseWriter, r *http.Request) {
 			SELECT id::text, name, email FROM users
 			WHERE status = 'active' ORDER BY name, email`)
 		if err != nil {
-			log.Printf("查询用户列表失败: %v", err)
+			logx.Error("查询用户列表失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -408,7 +408,7 @@ func (s *Server) handleUpsertServer(w http.ResponseWriter, r *http.Request) {
 			SET ip=$2, role=$3, team=$4, owner=$5, idc=$6, note=$7, updated_at=now()`,
 			host, body.IP, body.Role, body.Team, body.Owner, body.IDC, body.Note, id.Email)
 		if err != nil {
-			log.Printf("登记服务器失败: %v", err)
+			logx.Error("登记服务器失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "保存失败")
 			return
 		}

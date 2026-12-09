@@ -12,11 +12,12 @@ package rca
 import (
 	"context"
 	"errors"
-	"log"
 	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 type playbook struct {
@@ -66,7 +67,7 @@ func (s *Service) matchPlaybooks(ctx context.Context, ruleNames []string, limit 
 		LIMIT $2`, ruleNames, limit)
 	if err != nil {
 		// 手册加载失败不该让整次调查失败：少一份参考而已
-		log.Printf("加载排查手册失败: %v", err)
+		logx.Error("加载排查手册失败", "err", err)
 		return nil
 	}
 	defer rows.Close()
@@ -74,7 +75,7 @@ func (s *Service) matchPlaybooks(ctx context.Context, ruleNames []string, limit 
 	for rows.Next() {
 		var p playbook
 		if err := rows.Scan(&p.Name, &p.Body, &p.DependsOn); err != nil {
-			log.Printf("读取排查手册失败: %v", err)
+			logx.Error("读取排查手册失败", "err", err)
 			return out
 		}
 		out = append(out, p)
@@ -125,7 +126,7 @@ func (s *Service) dependencyPlaybooks(ctx context.Context, cluster string, match
 		if err != nil {
 			// ErrNoRows 是常态（没维护那本手册），不值得打日志
 			if !errors.Is(err, pgx.ErrNoRows) {
-				log.Printf("加载依赖手册失败 comp=%s: %v", comp, err)
+				logx.Errorf("加载依赖手册失败 comp=%s: %v", comp, err)
 			}
 			continue
 		}

@@ -3,10 +3,10 @@ package alertengine
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // CoreSink 把引擎事件写进 core 的工单表。
@@ -102,7 +102,7 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 		return err
 	}
 	if created {
-		log.Printf("建单 %s（rule=%s group=%s）", id, ev.Rule.ID, ev.Rule.TeamName)
+		logx.Infof("建单 %s（rule=%s group=%s）", id, ev.Rule.ID, ev.Rule.TeamName)
 	}
 	return nil
 }

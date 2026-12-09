@@ -15,11 +15,11 @@ package core
 
 import (
 	"context"
-	"log"
 	"net/http"
 	"sort"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // Asset 一个应用的资产视图。
@@ -47,7 +47,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		// 所以先算可见范围，一个团队都没有才拒。（告警页也是这个写法）
 		scope, err := s.assetScopeOf(r, id)
 		if err != nil {
-			log.Printf("解析可见团队失败: %v", err)
+			logx.Error("解析可见团队失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -58,7 +58,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 
 		assets, err := s.collectAssets(r.Context())
 		if err != nil {
-			log.Printf("查询资产失败: %v", err)
+			logx.Error("查询资产失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "指标后端不可用: "+err.Error())
 			return
 		}
@@ -134,13 +134,13 @@ func (s *Server) collectAssets(ctx context.Context) ([]Asset, error) {
 
 	// 2) 副本：期望 vs 可用
 	if err := s.fillPods(ctx, byID); err != nil {
-		log.Printf("查询副本状态失败（降级为空）: %v", err)
+		logx.Error("查询副本状态失败（降级为空）", "err", err)
 	}
 
 	// 3) 团队归属：namespace → team
 	nsTeam, err := s.namespaceTeams(ctx)
 	if err != nil {
-		log.Printf("查询 namespace 归属失败（降级为空）: %v", err)
+		logx.Error("查询 namespace 归属失败（降级为空）", "err", err)
 	} else {
 		for _, a := range byID {
 			for _, ns := range a.Namespaces {
@@ -153,7 +153,7 @@ func (s *Server) collectAssets(ctx context.Context) ([]Asset, error) {
 
 	// 4) 在响告警 / 未关闭工单数
 	if err := s.fillCounts(ctx, byID); err != nil {
-		log.Printf("查询告警/工单数失败（降级为 0）: %v", err)
+		logx.Error("查询告警/工单数失败（降级为 0）", "err", err)
 	}
 
 	out := make([]Asset, 0, len(byID))

@@ -12,10 +12,10 @@ package core
 import (
 	"context"
 	"errors"
-	"log"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // evalDelay 求值前的静默期：等同一团队的级联告警到齐。
@@ -52,7 +52,7 @@ func (s *Server) evalFaultClasses(ctx context.Context) {
 		)
 		RETURNING id::text`, int(evalDelay.Seconds()))
 	if err != nil {
-		log.Printf("领取待求值工单失败: %v", err)
+		logx.Error("领取待求值工单失败", "err", err)
 		return
 	}
 	var ids []string
@@ -75,7 +75,7 @@ func (s *Server) evalFaultClasses(ctx context.Context) {
 func (s *Server) evalFaultClass(ctx context.Context, ticketID string) {
 	alerts, err := s.tickets.Alerts(ctx, ticketID)
 	if err != nil {
-		log.Printf("求值：读取告警失败 ticket=%s: %v", ticketID, err)
+		logx.Errorf("求值：读取告警失败 ticket=%s: %v", ticketID, err)
 		return
 	}
 	in := make([]faulttree.EvalAlert, 0, len(alerts))
@@ -90,7 +90,7 @@ func (s *Server) evalFaultClass(ctx context.Context, ticketID string) {
 		SET fault_class = $2, fault_runbook = $3, updated_at = now()
 		WHERE id = $1`, ticketID, res.Class, res.Runbook)
 	if err != nil {
-		log.Printf("求值：写回类别失败 ticket=%s: %v", ticketID, err)
+		logx.Errorf("求值：写回类别失败 ticket=%s: %v", ticketID, err)
 		return
 	}
 	if res.Class == "" {
@@ -101,10 +101,10 @@ func (s *Server) evalFaultClass(ctx context.Context, ticketID string) {
 				UPDATE core_tickets SET needs_eval = true, needs_eval_at = now() + interval '5 minutes'
 				WHERE id = $1`, ticketID)
 		}
-		log.Printf("求值：未判定 ticket=%s skipped=%v excluded=%v", ticketID, res.Skipped, res.Excluded)
+		logx.Infof("求值：未判定 ticket=%s skipped=%v excluded=%v", ticketID, res.Skipped, res.Excluded)
 		return
 	}
-	log.Printf("求值：ticket=%s class=%s excluded=%v", ticketID, res.Class, res.Excluded)
+	logx.Infof("求值：ticket=%s class=%s excluded=%v", ticketID, res.Class, res.Excluded)
 }
 
 // vmScalar 把 vmClient 包成 faulttree.MetricQuery。

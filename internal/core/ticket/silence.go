@@ -10,13 +10,14 @@ package ticket
 
 import (
 	"context"
-	"log"
 	"path"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // Silence 一条静默规则。
@@ -134,7 +135,7 @@ func (r *SilenceResolver) Invalidate() {
 // noteSilenced 记录「这条告警被静默跳过」。事件已经在 Ingest 开头记过了，
 // 这里只留一行日志，方便排查「为什么没建单」。
 func (s *Store) noteSilenced(ctx context.Context, ev AlertEvent, reason string) error {
-	log.Printf("静默跳过建单：rule=%s team=%s fingerprint=%s reason=%s",
+	logx.Warnf("静默跳过建单：rule=%s team=%s fingerprint=%s reason=%s",
 		ev.RuleName, ev.TeamName, ev.Fingerprint, reason)
 	return nil
 }

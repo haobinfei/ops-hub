@@ -13,10 +13,11 @@ package alertengine
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 const nodeMapTTL = 30 * time.Second
@@ -128,7 +129,7 @@ func (e *NodeEnricher) refresh(ctx context.Context) {
 	if err != nil {
 		// 拿不到就沿用旧映射：缺维度只是抑制不生效，不该阻断投递
 		if msg := err.Error(); msg != e.last {
-			log.Printf("node 维度富化：拉取 kube_pod_info 失败，沿用旧映射: %v", err)
+			logx.Error("node 维度富化：拉取 kube_pod_info 失败，沿用旧映射", "err", err)
 			e.last = msg
 		}
 		return
@@ -143,14 +144,14 @@ func (e *NodeEnricher) refresh(ctx context.Context) {
 	}
 	// 指标源返回空不能覆盖旧映射：VM 抖动一下不该让所有告警瞬间失去 node
 	if len(next) == 0 {
-		log.Printf("node 维度富化：kube_pod_info 返回 0 条，保留上一份映射（%d 条）", len(e.m))
+		logx.Infof("node 维度富化：kube_pod_info 返回 0 条，保留上一份映射（%d 条）", len(e.m))
 		return
 	}
 	e.mu.Lock()
 	e.m = next
 	e.last = ""
 	e.mu.Unlock()
-	log.Printf("node 维度富化：已加载 %d 个 pod 的节点映射", len(next))
+	logx.Infof("node 维度富化：已加载 %d 个 pod 的节点映射", len(next))
 }
 
 // Size 当前映射条数，诊断用。

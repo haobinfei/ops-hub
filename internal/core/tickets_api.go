@@ -2,12 +2,12 @@ package core
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"strconv"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // visibleGroups 是这个人能看的团队列表（按指定能力过滤）。
@@ -42,7 +42,7 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		allowed, err := s.visibleGroups(r, id, authz.TicketRead)
 		if err != nil {
-			log.Printf("计算可见团队失败: %v", err)
+			logx.Error("计算可见团队失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "判定失败")
 			return
 		}
@@ -60,13 +60,13 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 
 		list, err := s.tickets.List(r.Context(), allowed, status, limit, offset)
 		if err != nil {
-			log.Printf("查询工单失败: %v", err)
+			logx.Error("查询工单失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		total, err := s.tickets.CountVisible(r.Context(), allowed, status)
 		if err != nil {
-			log.Printf("统计工单失败: %v", err)
+			logx.Error("统计工单失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}

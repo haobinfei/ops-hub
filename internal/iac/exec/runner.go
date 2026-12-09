@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 type Config struct {
@@ -95,7 +95,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 
 		id, err := r.cfg.Store.Claim(ctx)
 		if err != nil {
-			log.Printf("取任务失败: %v", err)
+			logx.Error("取任务失败", "err", err)
 			if !sleep(ctx, r.cfg.ClaimInterval) {
 				return ctx.Err()
 			}
@@ -106,7 +106,7 @@ func (r *Runner) Loop(ctx context.Context) error {
 			// 永远转圈，而用户以为是 terraform 慢。
 			if time.Since(lastSweep) > time.Minute {
 				if n, err := r.cfg.Store.MarkQueueTimeout(ctx, r.cfg.QueueTimeout); err == nil && n > 0 {
-					log.Printf("清理排队超时 run %d 条", n)
+					logx.Infof("清理排队超时 run %d 条", n)
 				}
 				lastSweep = time.Now()
 			}
@@ -133,7 +133,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 func (r *Runner) executeOne(parent context.Context, runID string) {
 	run, err := r.cfg.Store.Run(parent, runID)
 	if err != nil {
-		log.Printf("读取 run %s 失败: %v", runID, err)
+		logx.Errorf("读取 run %s 失败: %v", runID, err)
 		return
 	}
 	ws, err := r.cfg.Store.Workspace(parent, run.WorkspaceID)
@@ -141,9 +141,9 @@ func (r *Runner) executeOne(parent context.Context, runID string) {
 		r.fail(parent, runID, "读取工作区失败: "+err.Error())
 		return
 	}
-	log.Printf("开始 run %s（%s / %s）", runID, ws.Name, run.Kind)
+	logx.Infof("开始 run %s（%s / %s）", runID, ws.Name, run.Kind)
 	if err := r.execute(parent, run, ws); err != nil {
-		log.Printf("run %s 未成功: %v", runID, err)
+		logx.Infof("run %s 未成功: %v", runID, err)
 	}
 }
 
@@ -348,7 +348,7 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 
 	sum, _ := r.planFacts(ctx, tf, sink, planFile)
 	if err := r.cfg.Store.FinishApply(parent, run.ID, ws.ID, sha, sum, logKey, iac.StateSucceeded, 0); err != nil {
-		log.Printf("写入 apply 结果失败: %v", err)
+		logx.Error("写入 apply 结果失败", "err", err)
 	}
 	r.snapshotResources(ctx, tf, sink, run, ws, acct)
 	if run.Kind == iac.KindRepair {
@@ -358,7 +358,7 @@ func (r *Runner) execute(parent context.Context, run iac.Run, ws iac.Workspace) 
 			WorkspaceID: ws.ID, Kind: iac.KindDrift, Trigger: "repair",
 			RequestedBy: "repair", Reason: "修复后复核",
 		}); err != nil {
-			log.Printf("修复后入队漂移检测失败: %v", err)
+			logx.Error("修复后入队漂移检测失败", "err", err)
 		}
 	}
 	return nil
@@ -439,10 +439,10 @@ func (r *Runner) finishPlan(ctx context.Context, tf *tfRunner, sink io.Writer,
 	// 而日志需要留得久一点（排查历史运行）。
 	planKey := "_plans/" + ws.Name + "/" + run.ID + ".tfplan"
 	if err := r.savePlan(ctx, planFile, planKey); err != nil {
-		log.Printf("保存 plan 失败: %v", err)
+		logx.Error("保存 plan 失败", "err", err)
 	}
 	if err := r.cfg.Store.FinishPlan(ctx, run.ID, sha, serial, sum, planKey, logKey, iac.StatePlanned, 0); err != nil {
-		log.Printf("写入 plan 结果失败: %v", err)
+		logx.Error("写入 plan 结果失败", "err", err)
 	}
 	if run.Kind == iac.KindDrift {
 		st := iac.DriftClean
@@ -450,7 +450,7 @@ func (r *Runner) finishPlan(ctx context.Context, tf *tfRunner, sink io.Writer,
 			st = iac.DriftDrifted
 		}
 		if err := r.cfg.Store.SetDriftResult(ctx, ws.ID, st, sum.Changes); err != nil {
-			log.Printf("写入漂移结果失败: %v", err)
+			logx.Error("写入漂移结果失败", "err", err)
 		}
 	}
 	return nil
@@ -531,7 +531,7 @@ func (r *Runner) snapshotResources(ctx context.Context, tf *tfRunner, sink io.Wr
 		rs[i].Provider = acct.Provider
 	}
 	if err := r.cfg.Store.ReplaceResources(context.Background(), ws.ID, run.ID, acct.Provider, rs); err != nil {
-		log.Printf("写入资源快照失败: %v", err)
+		logx.Error("写入资源快照失败", "err", err)
 	}
 }
 
@@ -688,7 +688,7 @@ func (r *Runner) failWithLog(ctx context.Context, run iac.Run, sink io.Writer, m
 	if err := r.cfg.Store.Fail(dctx, run.ID, state, msg, nil); err != nil {
 		// 吞掉这个错误就会留下「进程退出了但状态还在运行中」的记录，
 		// 而这条日志是唯一的线索。
-		log.Printf("写入失败状态失败（run=%s，目标状态=%s）: %v", run.ID, state, err)
+		logx.Errorf("写入失败状态失败（run=%s，目标状态=%s）: %v", run.ID, state, err)
 	}
 	return fmt.Errorf("%s", msg)
 }

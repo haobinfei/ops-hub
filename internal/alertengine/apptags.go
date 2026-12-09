@@ -19,10 +19,11 @@ package alertengine
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // catalog 标签很少变，60 秒足够；比 node 映射的 30 秒更宽松，因为它跟着发版走。
@@ -195,7 +196,7 @@ func (e *AppEnricher) fetch(ctx context.Context, metric, keyLabel string) map[st
 	samples, err := e.vm.Query(ctx, expr)
 	if err != nil {
 		if msg := err.Error(); msg != e.last {
-			log.Printf("catalog 维度富化：拉取 %s 失败，沿用旧映射: %v", metric, err)
+			logx.Errorf("catalog 维度富化：拉取 %s 失败，沿用旧映射: %v", metric, err)
 			e.last = msg
 		}
 		return nil

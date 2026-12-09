@@ -111,7 +111,9 @@ func (s *Store) TeamByName(ctx context.Context, name string) (*Team, error) {
 // AddMember 加成员（或改角色）。role 是 owner / member。
 //
 // 定位用户支持三种写法（按优先级）：
-//   精确 uuid → 精确 email → 精确 name（同名会报错，强制用 email 消歧）
+//
+//	精确 uuid → 精确 email → 精确 name（同名会报错，强制用 email 消歧）
+//
 // 人记不住 uuid，所以把 email/name 放进来，uuid 只是兜底。
 func (s *Store) AddMember(ctx context.Context, teamID, userRef, role string) error {
 	if role != "owner" && role != "member" {

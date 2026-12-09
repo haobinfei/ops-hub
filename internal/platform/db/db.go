@@ -9,13 +9,14 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
-	"log"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 //go:embed migrations/*.sql
@@ -167,7 +168,7 @@ func migrateLocked(ctx context.Context, pool *pgxpool.Pool) error {
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		log.Printf("已应用迁移 %s", m.name)
+		logx.Infof("已应用迁移 %s", m.name)
 	}
 	return nil
 }

@@ -10,11 +10,11 @@ package core
 // 前端据此决定展示「无权限」还是数值。
 
 import (
-	"log"
 	"net/http"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
@@ -25,9 +25,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if id.Can(authz.AlertRead) {
 			allowed, err := s.visibleGroups(r, id, authz.AlertRead)
 			if err != nil {
-				log.Printf("概览：计算可见团队失败: %v", err)
+				logx.Error("概览：计算可见团队失败", "err", err)
 			} else if active, err := s.listActiveAlerts(r, allowed, id.Can(authz.AlertRead)); err != nil {
-				log.Printf("概览：查询活跃告警失败: %v", err)
+				logx.Error("概览：查询活跃告警失败", "err", err)
 			} else {
 				apps := map[string]struct{}{}
 				for _, a := range active {
@@ -55,13 +55,13 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if id.Can(authz.TicketRead) {
 			allowed, err := s.visibleGroups(r, id, authz.TicketRead)
 			if err != nil {
-				log.Printf("概览：计算可见团队失败: %v", err)
+				logx.Error("概览：计算可见团队失败", "err", err)
 			} else {
 				open, e1 := s.tickets.CountVisible(r.Context(), allowed, "open")
 				prog, e2 := s.tickets.CountVisible(r.Context(), allowed, "in_progress")
 				mine, e3 := s.tickets.CountAssignedOpen(r.Context(), allowed, id.Email)
 				if e1 != nil || e2 != nil || e3 != nil {
-					log.Printf("概览：统计工单失败 open=%v prog=%v mine=%v", e1, e2, e3)
+					logx.Infof("概览：统计工单失败 open=%v prog=%v mine=%v", e1, e2, e3)
 				} else {
 					out["tickets"] = map[string]any{
 						"open": open, "in_progress": prog, "assigned_to_me": mine,
@@ -84,7 +84,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 				WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'`).
 				Scan(&total, &ok, &failed, &running)
 			if err != nil {
-				log.Printf("概览：统计作业失败: %v", err)
+				logx.Error("概览：统计作业失败", "err", err)
 			} else {
 				out["jobs"] = map[string]any{
 					"today": total, "succeeded": ok, "failed": failed, "active": running,

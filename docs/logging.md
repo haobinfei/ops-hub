@@ -44,23 +44,30 @@ logx.Fatal("数据库不可用", "err", err)
 3. 级别口径：`Info` = 正常状态变化；`Warn` = 能继续但要有人知道；`Error` = 这次操作失败；`Fatal` = 进程起不来
 4. 不要在循环里逐条打 Info（会把日志打爆），聚合后打一条带 `count`
 
-## 存量代码怎么办
+## 存量代码：已全部迁移（2026-12-09）
 
-标准库 `log` 已经被桥接到同一个 handler（`logx.Bridge`）：**尚未迁移的 `log.Printf` 也会输出 JSON**，
-带 `service` 与 `level=INFO`。所以迁移可以分批做，不会出现两种格式混采。
+`internal/` 下 169 处 `log.Printf` 已清零：错误路径统一 `logx.Error(..., "err", err)`，
+可继续的异常 `logx.Warnf`，状态变化 `logx.Infof`。`logx.Bridge` 仍然保留 ——
+第三方库若用标准库 `log`，输出依旧走同一个 handler，不会出现两种格式混采。
 
-```bash
-# 还剩多少处（2026-12-09：internal 191 处）
-grep -rn "log\.Print" --include=*.go internal | wc -l
+新代码**不允许**再出现 `log.Print*`（`grep -rn "log\.Print" --include=*.go internal` 应为 0）。
+
+## 请求级日志（cored）
+
+`cored` 的入口统一包了一层中间件（`internal/core/middleware.go`）：
+
+- 每个请求生成 `request_id`（优先沿用上游 `X-Request-ID`），写进 ctx 并回填响应头
+- 请求结束打一条 access log：`status` / `ms` / `bytes`
+- 级别：5xx→Error、4xx→Warn、2xx/3xx→**Debug**（`/healthz` 完全不打，否则 k8s 探针会把日志打爆）
+
+下游要带上 request_id，就用 `logx.Ctx(r.Context())`：
+
+```go
+logx.Ctx(r.Context()).Error("查询告警失败", "err", err)
 ```
 
-迁移顺序建议按"出事要看"的程度：`core/agent_channel.go`（21）→ `iac/exec/runner.go`（12）→
-`core/iac.go`（12）→ `rca/rca.go`（11）→ `alertengine/engine.go`（11）→ 其余按文件顺手改。
-
-迁移时的判定：这行是**错误处理** → `logx.Error(..., "err", err)`；是**异常但可继续** → `logx.Warn`；
-是**状态变化** → `logx.Info`。不要机械替换成同一个级别，否则等于没加级别。
-
-全部迁完后，把 `Bridge` 留着也无害（第三方库可能仍用标准库 log），但新代码**不允许**再出现 `log.Print*`。
+> 注意：已迁移的存量代码用的是 `logx.Errorf(...)` 这类**包级**方法（没有 ctx），
+> 因此不会带 request_id。handler 里改成 `logx.Ctx(r.Context())` 是下一批活儿。
 
 ## 还没做
 

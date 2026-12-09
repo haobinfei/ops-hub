@@ -8,12 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"sort"
 	"strings"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // IDC 一个机房。
@@ -55,7 +55,7 @@ func (s *Server) handleListIDCs(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err := s.listIDCs(r.Context())
 		if err != nil {
-			log.Printf("查询机房失败: %v", err)
+			logx.Error("查询机房失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
@@ -90,7 +90,7 @@ func (s *Server) handleUpsertIDC(w http.ResponseWriter, r *http.Request) {
 				location=$2, note=$3, updated_at=now()`,
 			name, strings.TrimSpace(body.Location), strings.TrimSpace(body.Note))
 		if err != nil {
-			log.Printf("保存机房失败: %v", err)
+			logx.Error("保存机房失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "保存失败")
 			return
 		}

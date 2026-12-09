@@ -10,8 +10,9 @@ package core
 
 import (
 	"context"
-	"log"
 	"time"
+
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 func (s *Server) startOrphanAbsorb(ctx context.Context) {
@@ -41,7 +42,7 @@ func (s *Server) absorbOrphans(ctx context.Context) {
 		ORDER BY created_at
 		LIMIT 20`)
 	if err != nil {
-		log.Printf("吸收证据单：查询失败: %v", err)
+		logx.Error("吸收证据单：查询失败", "err", err)
 		return
 	}
 	var ids []string
@@ -59,11 +60,11 @@ func (s *Server) absorbOrphans(ctx context.Context) {
 		host, err := s.tickets.AbsorbEvidence(cctx, id)
 		cancel()
 		if err != nil {
-			log.Printf("吸收证据单失败 orphan=%s: %v", id, err)
+			logx.Errorf("吸收证据单失败 orphan=%s: %v", id, err)
 			continue
 		}
 		if host != "" {
-			log.Printf("证据单已并入宿主 orphan=%s host=%s", id, host)
+			logx.Infof("证据单已并入宿主 orphan=%s host=%s", id, host)
 		}
 	}
 }

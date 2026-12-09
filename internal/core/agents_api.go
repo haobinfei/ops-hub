@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"sort"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // updateEnabled 自更新总开关。默认关 —— 这是能把全部机器一次搞坏的开关，
@@ -100,7 +100,7 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 			mem_used_bytes=$8, labels=$9, agent_version=$10, last_seen=now()`,
 		host, req.IP, req.OS, req.Kernel, req.Arch, req.CPUCores, req.MemBytes, req.MemUsed, labels, req.AgentVersion)
 	if err != nil {
-		log.Printf("agent 注册失败 host=%s: %v", host, err)
+		logx.Errorf("agent 注册失败 host=%s: %v", host, err)
 		writeErr(w, http.StatusInternalServerError, "保存失败")
 		return
 	}
@@ -180,7 +180,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err := s.listAgents(r.Context())
 		if err != nil {
-			log.Printf("查询 agent 失败: %v", err)
+			logx.Error("查询 agent 失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}

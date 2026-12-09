@@ -2,18 +2,18 @@ package core
 
 import (
 	"errors"
-	"log"
 	"net/http"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // canWrite 判定「能不能在这个团队上写工单」。
 func (s *Server) canWrite(r *http.Request, id *Identity, groupID string) bool {
 	ok, err := s.authz.CanGroup(r.Context(), id.subject(), authz.TicketWrite, groupID)
 	if err != nil {
-		log.Printf("判定 ticket:write 失败: %v", err)
+		logx.Error("判定 ticket:write 失败", "err", err)
 		return false
 	}
 	return ok
@@ -68,7 +68,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 			Severity: req.Severity, CreatorMail: id.Email, CreatorName: id.Name,
 		})
 		if err != nil {
-			log.Printf("建单失败: %v", err)
+			logx.Error("建单失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "建单失败")
 			return
 		}

@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -30,6 +29,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
 
@@ -105,7 +105,9 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	return s, nil
 }
 
-func (s *Server) Handler() http.Handler { return s.mux }
+// Handler 返回带请求级日志的入口。所有 HTTP 请求都从这里进，
+// 保证下游日志能带上 request_id（见 middleware.go）。
+func (s *Server) Handler() http.Handler { return withRequestLog(s.mux) }
 
 // Start 启动后台任务（租约回收、按单求值）。ctx 取消即停止。
 func (s *Server) Start(ctx context.Context) {
@@ -241,7 +243,7 @@ func openArtifacts() artifact.Store {
 		Region:    os.Getenv("ARTIFACT_S3_REGION"),
 	})
 	if err != nil {
-		log.Printf("日志存储不可用（日志页将显示为空）: %v", err)
+		logx.Error("日志存储不可用（日志页将显示为空）", "err", err)
 		return nil
 	}
 	return st
@@ -384,7 +386,7 @@ func (s *Server) requireIdentity(next func(http.ResponseWriter, *http.Request, *
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := s.identity(r)
 		if err != nil {
-			log.Printf("解析身份失败: %v", err)
+			logx.Error("解析身份失败", "err", err)
 			writeErr(w, http.StatusBadGateway, "认证服务不可用")
 			return
 		}
