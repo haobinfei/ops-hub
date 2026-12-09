@@ -36,6 +36,7 @@ type Incident struct {
 	Scope       string            `json:"scope"`
 	Status      string            `json:"status"`
 	OpenedAt    time.Time         `json:"opened_at"`
+	UpdatedAt   time.Time         `json:"updated_at"` // 最近一次并告警/锚点升级的时间，用来卡时间窗
 }
 
 // Tree 是引擎需要的故障树能力：谁能导致谁、谁更靠根因。
@@ -44,6 +45,14 @@ type Tree interface {
 	Causes(class string) []string
 	// Depth 越小越靠根因（没有上游的类别 depth=0）。
 	Depth(class string) int
+}
+
+// cand 是内部候选，排序与平局判断都用它。
+type cand struct {
+	inc     Incident
+	overlap int
+	edge    string
+	level   string
 }
 
 // Decision 是一次归并判断的结果，也是要落库的审计内容（US-105）。
@@ -71,12 +80,20 @@ const (
 // levels 是回退链的顺序：越靠前越强。
 var levels = []string{"cluster", "node", "service", "namespace"}
 
-// Engine 是有状态的（只在 tree 上），并发安全：Tree 只读。
+// DefaultWindow 是「多久没动静的实例就不再吸收新告警」。
+//
+// 时间窗是防「巧合同时故障被并成一次」的第一道闸：两天前那张同类单不该
+// 把今天的告警吞进去。PRD 02 把具体时长列为待确认项，先给一个保守值，
+// 通过 Engine.Window 可调。
+const DefaultWindow = 2 * time.Hour
+
+// Engine 是有状态的（tree + 时间窗），并发安全：字段只读。
 type Engine struct {
-	tree Tree
+	tree   Tree
+	Window time.Duration
 }
 
-func NewEngine(tree Tree) *Engine { return &Engine{tree: tree} }
+func NewEngine(tree Tree) *Engine { return &Engine{tree: tree, Window: DefaultWindow} }
 
 // MergeKey 计算一个 incident / 告警的合并键。
 //
@@ -98,16 +115,18 @@ func (e *Engine) MergeKey(a Alert) string {
 func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
 	d := Decision{MergeKey: e.MergeKey(in), Scope: in.Scope}
 
-	type cand struct {
-		inc     Incident
-		overlap int
-		edge    string
-		level   string
-	}
 	var cands []cand
 
 	for _, inc := range openIncidents {
 		if inc.Status != "" && inc.Status != "open" {
+			continue
+		}
+		// 时间窗：太久没活动的实例不再吸收 —— 否则「同类」会把不同时间的事串起来
+		last := inc.UpdatedAt
+		if last.IsZero() {
+			last = inc.OpenedAt
+		}
+		if !last.IsZero() && in.At.Sub(last) > e.window() {
 			continue
 		}
 		overlap, level := dimOverlap(in, inc)
@@ -138,6 +157,15 @@ func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
 		d.Reason = mergeReason(cands[0].inc, cands[0].level)
 		d.LowConfidence = cands[0].level == "namespace"
 		d.AnchorUp = e.moreRoot(in.Class, cands[0].inc.Class)
+		return d
+	}
+
+	// 只有一个候选时也必须小心：共享资源告警（dep 键、没有集群维度）能和
+	// 任何集群的实例"因果相关"但与它们零维度交集。这种情况按"症状起点更早"
+	// 去挑一个，等于用时间先后猜，正是误并的来源 —— 交给人工。
+	if allZeroOverlap(cands) {
+		d.Action = ActionAmbiguous
+		d.Reason = "共享资源告警与多个实例无维度交集，无法判断受哪个影响，留人工"
 		return d
 	}
 
@@ -250,6 +278,27 @@ func compatible(a Alert, inc Incident) bool {
 	for _, lv := range []string{"cluster", "node", "service"} {
 		av, iv := a.Dims[lv], inc.Dims[lv]
 		if av != "" && iv != "" && av != iv {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) window() time.Duration {
+	if e.Window <= 0 {
+		return DefaultWindow
+	}
+	return e.Window
+}
+
+// allZeroOverlap：所有候选与告警都没有共享维度 —— 说明唯一的关联只有"因果边"，
+// 没有位置证据。一个候选还好（只能是它），多个就是猜。
+func allZeroOverlap(cands []cand) bool {
+	if len(cands) < 2 {
+		return false
+	}
+	for _, c := range cands {
+		if c.overlap > 0 {
 			return false
 		}
 	}

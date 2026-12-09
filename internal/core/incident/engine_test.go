@@ -47,12 +47,13 @@ func replay(t *testing.T, alerts []Alert) []Incident {
 		switch d.Action {
 		case ActionCreate:
 			live = append(live, Incident{
-				ID:       fmt.Sprintf("i%d", i),
-				Class:    a.Class,
-				Dims:     a.Dims,
-				Scope:    a.Scope,
-				Status:   "open",
-				OpenedAt: a.At,
+				ID:        fmt.Sprintf("i%d", i),
+				Class:     a.Class,
+				Dims:      a.Dims,
+				Scope:     a.Scope,
+				Status:    "open",
+				OpenedAt:  a.At,
+				UpdatedAt: a.At,
 			})
 		case ActionMerge:
 			for k := range live {
@@ -65,7 +66,7 @@ func replay(t *testing.T, alerts []Alert) []Incident {
 					live[k].Dims = a.Dims
 					live[k].Scope = a.Scope
 				}
-				live[k].OpenedAt = live[k].OpenedAt
+				live[k].UpdatedAt = a.At
 			}
 		case ActionAmbiguous:
 			t.Fatalf("第 %d 条告警判成平局（%s），验收要求能自动收敛", i+1, d.Reason)
@@ -108,19 +109,38 @@ func TestCrossClusterNeverMerges(t *testing.T) {
 	}
 }
 
-func TestGlobalDepMergesAcrossClusters(t *testing.T) {
-	// 同一个共享 DB 打满：c1 与 c2 的 5xx 属于同一次故障，应该收敛到同一实例
+func TestGlobalDepWithMultipleClustersGoesToHuman(t *testing.T) {
+	// 同一个共享 DB 打满，同时挂着 c1、c2 两个实例：引擎没有维度证据判断
+	// 它影响谁，不能按"症状起点更早"去猜 —— 判 ambiguous 留给人工。
 	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	c1 := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
-	c2 := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c2", "service": "api"}, At: t0.Add(time.Minute)}
+	open := []Incident{
+		{ID: "i1", Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0, UpdatedAt: t0},
+		{ID: "i2", Class: "gateway", Dims: map[string]string{"cluster": "c2", "service": "api"}, Status: "open", OpenedAt: t0, UpdatedAt: t0},
+	}
 	db := Alert{Class: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(2 * time.Minute)}
+	d := NewEngine(newTree()).Decide(db, open)
+	if d.Action != ActionAmbiguous {
+		t.Fatalf("共享资源多候选应留人工，得到 %s（%s）", d.Action, d.Reason)
+	}
+}
 
-	live := replay(t, []Alert{c1, c2, db})
-	// c1 / c2 各自成实例（cluster 不同），DB 只并入其中一个 —— 这是当前的取舍：
-	// 共享资源作为锚点应该把两个症状挂到同一个父实例上（M2 的跨实例合并），
-	// 这里先钉住"不会把两个集群误并成一个"。
-	if len(live) != 2 {
-		t.Fatalf("跨集群共享资源：期望 2 个实例（未做跨实例合并），得到 %d", len(live))
+func TestTimeWindowRejectsStale(t *testing.T) {
+	// 两天前那张同类单不该把今天的告警吞进去（否则"巧合"会被时间串起来）
+	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	open := []Incident{{ID: "old", Class: "gateway",
+		Dims:      map[string]string{"cluster": "c1", "service": "api"},
+		Status:    "open",
+		OpenedAt:  t0.Add(-48 * time.Hour),
+		UpdatedAt: t0.Add(-48 * time.Hour)}}
+	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
+	if d := NewEngine(newTree()).Decide(in, open); d.Action != ActionCreate {
+		t.Fatalf("超出时间窗应新建，得到 %s", d.Action)
+	}
+
+	// 窗内则并入
+	open[0].UpdatedAt = t0.Add(-30 * time.Minute)
+	if d := NewEngine(newTree()).Decide(in, open); d.Action != ActionMerge {
+		t.Fatalf("窗口内应并入，得到 %s", d.Action)
 	}
 }
 
