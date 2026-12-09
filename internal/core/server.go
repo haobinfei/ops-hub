@@ -141,6 +141,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/silences/{id}", s.handleDeleteSilence)
 	s.mux.HandleFunc("GET /api/v1/alerts/rules", s.handleAlertRules)
 	s.mux.HandleFunc("GET /api/v1/alerts/metrics", s.handleAlertMetrics)
+	// 分诊与升级策略：页面可配（升级时长/渠道），重启分档与冷却期只读
+	s.mux.HandleFunc("GET /api/v1/alert-policies", s.handleGetAlertPolicies)
+	s.mux.HandleFunc("PUT /api/v1/alert-policies", s.handlePutAlertPolicies)
 	s.mux.HandleFunc("GET /api/v1/assets", s.handleListAssets)
 	s.mux.HandleFunc("GET /api/v1/assets/middleware", s.handleListMiddleware)
 	s.mux.HandleFunc("GET /api/v1/assets/nodes", s.handleListNodes)

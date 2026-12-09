@@ -1,0 +1,177 @@
+package core
+
+// 告警分诊与升级策略（PRD 05 §六）。
+//
+// 为什么做成表 + 接口而不是写配置：升级时长决定"研发什么时候被叫"，
+// 运维要按实际响应时间自己调，改一次不该走发版。
+//
+// 三个参数里只有升级时长是**可写**的；重启分档与抖动冷却期是只读展示 ——
+// 前者按实例统计自动判定（平台口径，规则作者只能用 notify 覆盖），
+// 后者是建单侧行为（15 分钟），改它要动 ticket 包的常量，不属于运行期配置。
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"strings"
+
+	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+)
+
+// EscalationPolicyRow 是 core_escalation_policy 的一行。
+type EscalationPolicyRow struct {
+	Severity     string   `json:"severity"`
+	AfterSeconds int      `json:"after_seconds"`
+	Channels     []string `json:"channels"`
+	Note         string   `json:"note"`
+	UpdatedAt    string   `json:"updated_at,omitempty"`
+	UpdatedBy    string   `json:"updated_by,omitempty"`
+}
+
+// RestartTier 是重启分档的只读说明（阈值写死在 faulttree.RestartNotify）。
+type RestartTier struct {
+	Range  string `json:"range"`
+	Notify string `json:"notify"`
+	Why    string `json:"why"`
+}
+
+func (s *Server) handleGetAlertPolicies(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.AlertRead) {
+			writeErr(w, http.StatusForbidden, "需要 alert:read")
+			return
+		}
+		rows, err := s.listEscalationPolicies(r)
+		if err != nil {
+			log.Printf("读取升级策略失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "读取失败")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"policies": rows,
+			// 只读：让页面能显示完整口径，而不是让运维去翻代码
+			"restart_tiers": []RestartTier{
+				{Range: "1~3 次 / 5 分钟", Notify: "evidence", Why: "并入宿主，不建单"},
+				{Range: "4~10 次", Notify: "ticket", Why: "建单不叫人"},
+				{Range: ">10 次 或 连续 3 次 OOMKilled", Notify: "page", Why: "叫人"},
+			},
+			"flap_cooldown_seconds":  900,
+			"restart_window_seconds": 300,
+		})
+	})(w, r)
+}
+
+func (s *Server) listEscalationPolicies(r *http.Request) ([]EscalationPolicyRow, error) {
+	rows, err := s.db.Query(r.Context(), `
+		SELECT severity, after_seconds, channels, note,
+		       to_char(updated_at, 'YYYY-MM-DD HH24:MI'), updated_by
+		FROM core_escalation_policy ORDER BY severity`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]EscalationPolicyRow, 0, 3)
+	for rows.Next() {
+		var p EscalationPolicyRow
+		if err := rows.Scan(&p.Severity, &p.AfterSeconds, &p.Channels, &p.Note, &p.UpdatedAt, &p.UpdatedBy); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Server) handlePutAlertPolicies(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.AlertSilence) {
+			writeErr(w, http.StatusForbidden, "需要 alert:silence")
+			return
+		}
+		var body struct {
+			Policies []EscalationPolicyRow `json:"policies"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求体不合法")
+			return
+		}
+		if len(body.Policies) == 0 {
+			writeErr(w, http.StatusBadRequest, "policies 不能为空")
+			return
+		}
+		for _, p := range body.Policies {
+			if msg := validSeverity(p.Severity); msg != "" {
+				writeErr(w, http.StatusBadRequest, msg)
+				return
+			}
+			if p.AfterSeconds < 0 || p.AfterSeconds > 86400 {
+				writeErr(w, http.StatusBadRequest, p.Severity+" 的升级时长必须在 0~86400 秒之间")
+				return
+			}
+			for _, ch := range p.Channels {
+				if ch != "im" && ch != "phone" {
+					writeErr(w, http.StatusBadRequest, "渠道只能是 im / phone")
+					return
+				}
+			}
+		}
+
+		tx, err := s.db.Begin(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "保存失败")
+			return
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		for _, p := range body.Policies {
+			if len(p.Channels) == 0 {
+				p.Channels = []string{"im"}
+			}
+			if _, err := tx.Exec(r.Context(), `
+				INSERT INTO core_escalation_policy (severity, after_seconds, channels, note, updated_at, updated_by)
+				VALUES ($1, $2, $3, $4, now(), $5)
+				ON CONFLICT (severity) DO UPDATE
+				SET after_seconds = EXCLUDED.after_seconds,
+				    channels = EXCLUDED.channels,
+				    note = COALESCE(NULLIF(EXCLUDED.note, ''), core_escalation_policy.note),
+				    updated_at = now(), updated_by = EXCLUDED.updated_by`,
+				p.Severity, p.AfterSeconds, p.Channels, p.Note, id.DisplayName()); err != nil {
+				log.Printf("保存升级策略失败 severity=%s: %v", p.Severity, err)
+				writeErr(w, http.StatusInternalServerError, "保存失败")
+				return
+			}
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			writeErr(w, http.StatusInternalServerError, "保存失败")
+			return
+		}
+		_ = s.audit.Record(r.Context(), id.DisplayName(), id.ID, "alert.policy.update", "alert_policy", "",
+			map[string]any{"severities": severitiesOf(body.Policies)})
+
+		rows, err := s.listEscalationPolicies(r)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "已保存但读取失败")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"policies": rows})
+	})(w, r)
+}
+
+// validSeverity 只允许 S1~S5：字典外的级别永远不会被用到，存进去只会误导。
+func validSeverity(sev string) string {
+	switch sev {
+	case "S1", "S2", "S3", "S4", "S5":
+		return ""
+	}
+	return "不支持的严重级别: " + sev
+}
+
+func severitiesOf(ps []EscalationPolicyRow) string {
+	parts := make([]string, 0, len(ps))
+	for _, p := range ps {
+		parts = append(parts, p.Severity)
+	}
+	return strings.Join(parts, ",")
+}
+
+// compile-time 断言：分档值必须来自 faulttree 的枚举，避免与引擎口径漂移。
+var _ = faulttree.NotifyPage

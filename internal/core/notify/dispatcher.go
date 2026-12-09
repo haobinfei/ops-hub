@@ -200,25 +200,56 @@ func dedupKey(ev Event, recipientID string, ch Channel) string {
 	return strings.Join([]string{ev.RootID, recipientID, string(ch), string(ev.Kind)}, "|")
 }
 
-// EscalationPolicy 是一线多久没"确认"就上升研发。
-type EscalationPolicy struct {
-	After time.Duration
+// Policy 是一个严重级别的升级策略（来自 core_escalation_policy，页面可配）。
+type Policy struct {
+	Severity string
+	// After 是"多久没确认就升级"。0 表示不升级（只进运维群）。
+	After    time.Duration
+	Channels []Channel
 }
 
-// DefaultEscalationAfter 默认 15 分钟。用「未确认」（acknowledged_at 为空）而不是
-// 「未解决」作为判据：解决一次故障通常要几十分钟，用未解决会变成"人人都在升级"。
+// DefaultEscalationAfter 是查不到配置时的兜底：15 分钟。
 const DefaultEscalationAfter = 15 * time.Minute
 
-// Due 判断一张单该不该升级。ackAt 非零表示运维已经确认在看（不升级）。
-func (p EscalationPolicy) Due(openedAt, ackAt, now time.Time) bool {
-	after := p.After
-	if after <= 0 {
-		after = DefaultEscalationAfter
-	}
-	if !ackAt.IsZero() || openedAt.IsZero() {
+// Due 判断该不该升级。ackAt 非零表示一线已确认在看（不升级）；
+// After=0 表示这个级别不升级。
+func (p Policy) Due(openedAt, ackAt, now time.Time) bool {
+	if p.After <= 0 || openedAt.IsZero() {
 		return false
 	}
-	return now.Sub(openedAt) >= after
+	if !ackAt.IsZero() {
+		return false
+	}
+	return !now.Before(openedAt.Add(p.After))
+}
+
+// ChannelsOrDefault 返回升级时要用的渠道：配置空则只发 IM。
+func (p Policy) ChannelsOrDefault() []Channel {
+	if len(p.Channels) == 0 {
+		return []Channel{ChannelIM}
+	}
+	return p.Channels
+}
+
+// PolicySet 是「严重级别 → 策略」的集合。
+type PolicySet map[string]Policy
+
+// DefaultPolicies 与 PRD 05 §六.1 的建议值一致：S1 5 分钟（IM+电话）、
+// S2 15 分钟（IM）、S3 不升级。种子数据在 0037 迁移里，这里只是进程内兜底。
+func DefaultPolicies() PolicySet {
+	return PolicySet{
+		"S1": {Severity: "S1", After: 5 * time.Minute, Channels: []Channel{ChannelIM, ChannelPhone}},
+		"S2": {Severity: "S2", After: DefaultEscalationAfter, Channels: []Channel{ChannelIM}},
+		"S3": {Severity: "S3", After: 0, Channels: []Channel{ChannelIM}},
+	}
+}
+
+// For 取某个级别的策略；未知级别按 S2 的兜底（15 分钟、只发 IM）。
+func (s PolicySet) For(severity string) Policy {
+	if p, ok := s[severity]; ok {
+		return p
+	}
+	return Policy{Severity: severity, After: DefaultEscalationAfter, Channels: []Channel{ChannelIM}}
 }
 
 // scopeHash 用来判断"影响面是否变化"。调用方生成 KindUpdate 前用它比对。

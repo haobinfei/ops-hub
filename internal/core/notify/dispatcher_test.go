@@ -116,24 +116,35 @@ func TestResolvedNotifiesAgain(t *testing.T) {
 	}
 }
 
-// 升级判据：未确认且超过窗口才升级；确认过就不升级
-func TestEscalationDue(t *testing.T) {
+// 升级判据：按严重级别分档；未确认才升级；After=0 表示不升级
+func TestPolicyDue(t *testing.T) {
 	opened := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	p := PolicySet.For // 便捷别名
+	_ = p
+	set := DefaultPolicies()
+
 	cases := []struct {
 		name string
+		sev  string
 		ack  time.Time
 		now  time.Time
 		want bool
 	}{
-		{"10 分钟内未确认", time.Time{}, opened.Add(10 * time.Minute), false},
-		{"20 分钟未确认", time.Time{}, opened.Add(20 * time.Minute), true},
-		{"已确认", opened.Add(2 * time.Minute), opened.Add(30 * time.Minute), false},
-		{"窗口外没人管", time.Time{}, opened.Add(24 * time.Hour), true},
+		{"S1 3 分钟未确认（窗内）", "S1", time.Time{}, opened.Add(3 * time.Minute), false},
+		{"S1 6 分钟未确认（应升级）", "S1", time.Time{}, opened.Add(6 * time.Minute), true},
+		{"S2 10 分钟未确认（窗内）", "S2", time.Time{}, opened.Add(10 * time.Minute), false},
+		{"S2 20 分钟未确认（应升级）", "S2", time.Time{}, opened.Add(20 * time.Minute), true},
+		{"S3 永不升级", "S3", time.Time{}, opened.Add(24 * time.Hour), false},
+		{"已确认不升级", "S2", opened.Add(2 * time.Minute), opened.Add(30 * time.Minute), false},
 	}
 	for _, c := range cases {
-		if got := (EscalationPolicy{}).Due(opened, c.ack, c.now); got != c.want {
+		if got := set.For(c.sev).Due(opened, c.ack, c.now); got != c.want {
 			t.Errorf("%s: 期望 %v，得到 %v", c.name, c.want, got)
 		}
+	}
+	// 未知级别按 S2 兜底（15 分钟）
+	if !set.For("S9").Due(opened, time.Time{}, opened.Add(16*time.Minute)) {
+		t.Error("未知级别应按 15 分钟兜底升级")
 	}
 }
 

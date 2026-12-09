@@ -89,6 +89,10 @@ export const api = {
   alertRules: () => request('/api/v1/alerts/rules'),
   // 降噪度量（M0）：窗口内的事件 / 建单 / 被抑制 / 被合并
   alertMetrics: (days = 7) => request(`/api/v1/alerts/metrics?days=${days}`),
+  // 分诊与升级策略：升级时长/渠道可配，重启分档与冷却期只读
+  alertPolicies: () => request('/api/v1/alert-policies'),
+  saveAlertPolicies: (policies) =>
+    request('/api/v1/alert-policies', { method: 'PUT', body: JSON.stringify({ policies }) }),
   listAssets: () => request('/api/v1/assets'),
   listMiddleware: () => request('/api/v1/assets/middleware'),
   listNodes: () => request('/api/v1/assets/nodes'),

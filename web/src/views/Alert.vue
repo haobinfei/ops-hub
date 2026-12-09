@@ -197,6 +197,62 @@ function silencedOf(r) {
   ).length;
 }
 
+// ---------- 分诊与升级策略（页面可配）----------
+// 只有「升级时长 / 渠道」可写；重启分档与抖动冷却期是只读口径，
+// 它们写死在 faulttree.RestartNotify 与 ticket.FlapCooldown 里，运行期改不安全。
+const policies = ref([]);
+const pLoading = ref(true);
+const pErr = ref('');
+const pSaving = ref(false);
+const restartTiers = ref([]);
+const flapSec = ref(900);
+const restartWinSec = ref(300);
+
+async function loadPolicies() {
+  pLoading.value = true;
+  pErr.value = '';
+  try {
+    const d = await api.alertPolicies();
+    policies.value = (d.policies || []).map((p) => ({
+      ...p,
+      minutes: Math.round(p.after_seconds / 60),
+      im: (p.channels || []).includes('im'),
+      phone: (p.channels || []).includes('phone'),
+    }));
+    restartTiers.value = d.restart_tiers || [];
+    flapSec.value = d.flap_cooldown_seconds || 900;
+    restartWinSec.value = d.restart_window_seconds || 300;
+  } catch (e) {
+    pErr.value = e.message || '策略加载失败';
+  } finally {
+    pLoading.value = false;
+  }
+}
+
+async function savePolicies() {
+  pSaving.value = true;
+  try {
+    const body = policies.value.map((p) => {
+      const channels = [];
+      if (p.im) channels.push('im');
+      if (p.phone) channels.push('phone');
+      return { severity: p.severity, after_seconds: Math.round((p.minutes || 0) * 60), channels, note: p.note };
+    });
+    const d = await api.saveAlertPolicies(body);
+    policies.value = (d.policies || []).map((p) => ({
+      ...p,
+      minutes: Math.round(p.after_seconds / 60),
+      im: (p.channels || []).includes('im'),
+      phone: (p.channels || []).includes('phone'),
+    }));
+    toast('策略已保存');
+  } catch (e) {
+    toast(e.message || '保存失败', 'bad');
+  } finally {
+    pSaving.value = false;
+  }
+}
+
 // ---------- 静默 ----------
 const silences = ref([]);
 const silencesLoading = ref(true);
@@ -295,7 +351,7 @@ function silenceHits(sn) {
   return active.value.filter((x) => silenceMatch(sn, x)).length;
 }
 
-onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); });
+onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies(); });
 </script>
 
 <template>
@@ -587,6 +643,91 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
       </template>
     </template>
 
+    <!-- ============ 分诊与升级 ============ -->
+    <template v-else-if="tab === 'policy'">
+      <PageHead title="分诊与升级" sub="一线多久没确认就把研发叫起来；重启分档与冷却期是只读口径">
+        <button class="btn ghost sm" @click="loadPolicies">刷新</button>
+        <button class="btn sm" :disabled="pSaving || pLoading" @click="savePolicies">保存</button>
+      </PageHead>
+
+      <div v-if="pErr" class="card">
+        <StateBlock kind="error" title="策略加载失败" :desc="pErr">
+          <button class="btn ghost sm" @click="loadPolicies">重试</button>
+        </StateBlock>
+      </div>
+      <div v-else-if="pLoading" class="card"><StateBlock kind="loading" :rows="3" /></div>
+      <template v-else>
+        <div class="card mb-3">
+          <div class="sec">
+            <h2>升级策略</h2>
+            <span class="tiny">判据是「未确认」（工单 acknowledged_at 为空），不是「未解决」</span>
+          </div>
+          <div class="tablewrap">
+          <table class="policytbl">
+            <thead>
+              <tr>
+                <th style="width:90px">级别</th>
+                <th style="width:150px">升级时长（分钟，0 = 不升级）</th>
+                <th style="width:180px">渠道</th>
+                <th>说明</th>
+                <th style="width:140px">最后修改</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="p in policies" :key="p.severity">
+                <td><span class="pill" :class="p.severity === 'S1' ? 'bad' : p.severity === 'S2' ? 'warn' : 'idle'">{{ p.severity }}</span></td>
+                <td>
+                  <input v-model.number="p.minutes" type="number" min="0" max="1440" class="input minw90" />
+                </td>
+                <td>
+                  <label class="check inlinecheck"><input type="checkbox" v-model="p.im" /> IM</label>
+                  <label class="check inlinecheck"><input type="checkbox" v-model="p.phone" /> 电话</label>
+                </td>
+                <td class="dim">{{ p.note || '—' }}</td>
+                <td class="mono tiny dim">{{ p.updated_at || '默认值' }}<template v-if="p.updated_by"> · {{ p.updated_by }}</template></td>
+              </tr>
+              <tr v-if="!policies.length">
+                <td colspan="5"><StateBlock kind="empty" title="还没有策略" desc="core_escalation_policy 表为空；迁移 0037 会写入 S1/S2/S3 默认值。" /></td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+          <p class="tiny policy-note">
+            升级时长只影响「研发什么时候被叫」，不影响建单。改完立刻生效——core 每轮扫描读库，不缓存。
+          </p>
+        </div>
+
+        <div class="card mb-3">
+          <div class="sec">
+            <h2>重启类告警分档</h2>
+            <span class="tiny">只读 · 阈值按「同一实例 {{ restartWinSec / 60 }} 分钟内的重启次数」，规则里显式配了 notify 则以规则为准</span>
+          </div>
+          <table>
+            <thead><tr><th style="width:240px">重启次数</th><th style="width:120px">分诊</th><th>含义</th></tr></thead>
+            <tbody>
+              <tr v-for="(t, i) in restartTiers" :key="i">
+                <td class="mono">{{ t.range }}</td>
+                <td><span class="pill" :class="t.notify === 'page' ? 'bad' : t.notify === 'ticket' ? 'warn' : 'idle'">{{ t.notify }}</span></td>
+                <td class="dim">{{ t.why }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="sec"><h2>抖动冷却</h2><span class="tiny">只读 · 建单侧行为</span></div>
+          <dl class="dl">
+            <dt class="dim">冷却期</dt>
+            <dd>{{ flapSec / 60 }} 分钟</dd>
+            <dt class="dim">适用范围</dt>
+            <dd>同一 fingerprint resolved 后再次 firing；同一个故障实例下的新增告警不受限制</dd>
+            <dt class="dim">抖动标记</dt>
+            <dd>同一告警 1 小时内复发 ≥3 次 → 标 flapping，提示调阈值或加 for</dd>
+          </dl>
+        </div>
+      </template>
+    </template>
+
     <!-- ============ 静默 ============ -->
     <template v-else-if="tab === 'silence'">
       <PageHead title="告警静默" sub="命中静默的告警只记事件、不建单；到期自动失效">
@@ -714,6 +855,11 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
 .maphint { margin: -6px 0 12px; line-height: 1.6; }
 .mapwarn { margin: -6px 0 12px; color: var(--warn); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .silnote { padding: 10px 18px 14px; line-height: 1.6; }
+.policy-note { padding: 10px 18px 14px; line-height: 1.6; }
+.inlinecheck { display: inline-flex; margin: 0 12px 0 0; }
+.minw90 { width: 90px; }
+/* 窄屏不压列，改为卡片内横向滚动 */
+.policytbl { min-width: 720px; }
 @media (max-width: 1279px) {
   .farrow { display: none; }
 }
