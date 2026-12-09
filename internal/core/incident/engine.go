@@ -1,0 +1,293 @@
+package incident
+
+// 归并决策引擎（方案 B · M1 · US-101/102/103/104）。
+//
+// 这里只做「判断」，不碰数据库：给定一条新告警和一批未关闭的 incident，
+// 回答并到哪一个、还是新建、还是平局留给人工。好处是可以用回放测试把
+// 「两种到达顺序都收敛成 1 个实例」这条验收标准钉住，不依赖 PG。
+//
+// 三条硬规则（来自 PRD 02 §2.3 / §2.4）：
+//   ① 维度不相容就不并（cluster 是硬边界；scope=global 的共享资源例外）
+//   ② 多候选：维度重合多 → 层级更靠根因 → 症状起点更早；仍平局则不并
+//   ③ 锚点只上移不回落：更靠根因的类别到了就升级，反过来不降级
+
+import (
+	"sort"
+	"time"
+)
+
+// Alert 是引擎需要的告警信息，与 core 的 AlertEvent 解耦。
+type Alert struct {
+	Class string            `json:"class"`         // 故障类别（故障树上的 class）
+	Dims  map[string]string `json:"dims"`          // 已知维度：cluster / node / service / namespace
+	Scope string            `json:"scope"`         // cluster:<name> 或 global（来自资源台账）
+	Dep   string            `json:"dep,omitempty"` // scope=global 时：<kind>:<id>，如 rds:pg-prod-01
+	At    time.Time         `json:"at"`
+	Rule  string            `json:"rule,omitempty"`
+}
+
+// Incident 是已存在的故障实例（引擎只读它需要的字段）。
+type Incident struct {
+	ID          string            `json:"id"`
+	Class       string            `json:"fault_class"`
+	AnchorLevel string            `json:"anchor_level"`
+	Dims        map[string]string `json:"dims"`
+	MergeKey    string            `json:"merge_key"`
+	Scope       string            `json:"scope"`
+	Status      string            `json:"status"`
+	OpenedAt    time.Time         `json:"opened_at"`
+}
+
+// Tree 是引擎需要的故障树能力：谁能导致谁、谁更靠根因。
+type Tree interface {
+	// Causes 返回 class 的直接上游类别（causes 边 from → to 中的 from）。
+	Causes(class string) []string
+	// Depth 越小越靠根因（没有上游的类别 depth=0）。
+	Depth(class string) int
+}
+
+// Decision 是一次归并判断的结果，也是要落库的审计内容（US-105）。
+type Decision struct {
+	Action     string `json:"action"` // merge | create | ambiguous
+	IncidentID string `json:"incident_id,omitempty"`
+	Reason     string `json:"reason"`
+	Edge       string `json:"edge,omitempty"` // 依据的因果边，如 "db_conn → timeout"
+	Candidates int    `json:"candidates"`
+	AnchorUp   bool   `json:"anchor_up,omitempty"` // 是否把锚点上移了
+	MergeKey   string `json:"merge_key"`
+	Scope      string `json:"scope"`
+	// LowConfidence 表示靠 namespace 这类弱维度兜底合并的，界面上要标出来
+	LowConfidence bool `json:"low_confidence,omitempty"`
+}
+
+const (
+	ActionMerge     = "merge"
+	ActionCreate    = "create"
+	ActionAmbiguous = "ambiguous"
+	levelOrderDims  = "cluster,node,service,namespace"
+	scopeGlobal     = "global"
+)
+
+// levels 是回退链的顺序：越靠前越强。
+var levels = []string{"cluster", "node", "service", "namespace"}
+
+// Engine 是有状态的（只在 tree 上），并发安全：Tree 只读。
+type Engine struct {
+	tree Tree
+}
+
+func NewEngine(tree Tree) *Engine { return &Engine{tree: tree} }
+
+// MergeKey 计算一个 incident / 告警的合并键。
+//
+// 集群外共享资源优先：scope=global 时用 dep:<kind>:<id>，故意不带 class ——
+// 同一个 DB 的连接打满和它引发的超时属于同一次故障，键必须能撞上。
+func (e *Engine) MergeKey(a Alert) string {
+	if a.Scope == scopeGlobal && a.Dep != "" {
+		return "dep:" + a.Dep
+	}
+	for _, lv := range levels {
+		if v := a.Dims[lv]; v != "" {
+			return lv + ":" + v + "|" + a.Class
+		}
+	}
+	return ""
+}
+
+// Decide 对一条告警做归并判断。openIncidents 调用方应只传未关闭的实例。
+func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
+	d := Decision{MergeKey: e.MergeKey(in), Scope: in.Scope}
+
+	type cand struct {
+		inc     Incident
+		overlap int
+		edge    string
+		level   string
+	}
+	var cands []cand
+
+	for _, inc := range openIncidents {
+		if inc.Status != "" && inc.Status != "open" {
+			continue
+		}
+		overlap, level := dimOverlap(in, inc)
+		edge, related, crossScope := e.related(in, inc)
+		if !related {
+			continue
+		}
+		if !compatible(in, inc) {
+			continue
+		}
+		// 维度完全不重合、又不是跨 scope 的共享资源 → 不并（宁可多开一个实例）
+		if overlap == 0 && !crossScope {
+			continue
+		}
+		cands = append(cands, cand{inc: inc, overlap: overlap, edge: edge, level: level})
+	}
+
+	d.Candidates = len(cands)
+	switch len(cands) {
+	case 0:
+		d.Action = ActionCreate
+		d.Reason = "没有维度相容且存在因果关系的活实例，新建"
+		return d
+	case 1:
+		d.Action = ActionMerge
+		d.IncidentID = cands[0].inc.ID
+		d.Edge = cands[0].edge
+		d.Reason = mergeReason(cands[0].inc, cands[0].level)
+		d.LowConfidence = cands[0].level == "namespace"
+		d.AnchorUp = e.moreRoot(in.Class, cands[0].inc.Class)
+		return d
+	}
+
+	// 多候选排序：重合维度多 → 层级更靠根因 → 症状起点更早（US-102）
+	rank := func(c cand) rankKey {
+		return rankKey{overlap: -c.overlap, depth: e.depth(c.inc.Class), opened: c.inc.OpenedAt}
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return less(rank(cands[i]), rank(cands[j])) })
+	best := cands[0]
+	if tie(rank(cands[0]), rank(cands[1])) {
+		// 平局不猜：留人工。并错单比不并难发现得多（PRD 03 §2.2）。
+		d.Action = ActionAmbiguous
+		d.Reason = "多个实例并列最优，不自动合并，留人工消歧"
+		return d
+	}
+	d.Action = ActionMerge
+	d.IncidentID = best.inc.ID
+	d.Edge = best.edge
+	d.Reason = mergeReason(best.inc, best.level)
+	d.LowConfidence = best.level == "namespace"
+	d.AnchorUp = e.moreRoot(in.Class, best.inc.Class)
+	return d
+}
+
+// related 判断这条告警与实例之间有没有因果通路，返回依据边。
+//
+// 三个方向都算"同一次故障"：
+//   - 同类续报
+//   - 告警是实例锚点的下游（症状后到）
+//   - 告警是实例锚点的上游（根因迟到）—— 这时还要升级锚点
+func (e *Engine) related(in Alert, inc Incident) (edge string, ok, crossScope bool) {
+	crossScope = in.Scope == scopeGlobal || inc.Scope == scopeGlobal
+	if in.Class == inc.Class {
+		return "", true, crossScope
+	}
+	// 症状后到：in 的上游链里有 inc.Class
+	if up := e.upstreamChain(in.Class); contains(up, inc.Class) {
+		return inc.Class + " → " + in.Class, true, crossScope
+	}
+	// 根因迟到：inc 的上游链里有 in.Class
+	if up := e.upstreamChain(inc.Class); contains(up, in.Class) {
+		return in.Class + " → " + inc.Class, true, crossScope
+	}
+	return "", false, crossScope
+}
+
+// moreRoot 判断 a 是否比 b 更靠根因（depth 更小），用于锚点升级。
+func (e *Engine) moreRoot(a, b string) bool {
+	if a == "" || b == "" || a == b {
+		return false
+	}
+	return e.depth(a) < e.depth(b)
+}
+
+func (e *Engine) depth(class string) int {
+	if e.tree == nil || class == "" {
+		return 1 << 20
+	}
+	return e.tree.Depth(class)
+}
+
+// upstreamChain 返回 class 的所有上游（含间接），用于因果通路判断。
+func (e *Engine) upstreamChain(class string) []string {
+	if e.tree == nil || class == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	var walk func(string)
+	walk = func(c string) {
+		for _, up := range e.tree.Causes(c) {
+			if up == "" || seen[up] {
+				continue
+			}
+			seen[up] = true
+			out = append(out, up)
+			walk(up)
+		}
+	}
+	walk(class)
+	return out
+}
+
+// dimOverlap 返回两边都非空且相等的维度个数，以及命中的最强维度级别。
+func dimOverlap(a Alert, inc Incident) (int, string) {
+	n := 0
+	level := ""
+	for _, lv := range levels {
+		av, iv := a.Dims[lv], inc.Dims[lv]
+		if av == "" || iv == "" {
+			continue
+		}
+		if av != iv {
+			// 同一个维度值不同 → 由 compatible 拦掉
+			continue
+		}
+		n++
+		if level == "" {
+			level = lv
+		}
+	}
+	return n, level
+}
+
+// compatible 检查硬边界：cluster / node / service 两边都有值时不允许冲突。
+//
+// scope=global 的共享资源天然没有 cluster —— 这不是"缺维度"，是跨集群，
+// 由 related+crossScope 放行（见 PRD 02 §2.2）。
+func compatible(a Alert, inc Incident) bool {
+	for _, lv := range []string{"cluster", "node", "service"} {
+		av, iv := a.Dims[lv], inc.Dims[lv]
+		if av != "" && iv != "" && av != iv {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeReason(inc Incident, level string) string {
+	if level == "" {
+		return "同类续报，并入实例"
+	}
+	return "按 " + level + " 维度命中实例（锚点 " + inc.Class + "）"
+}
+
+func contains(xs []string, v string) bool {
+	for _, x := range xs {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+type rankKey struct {
+	overlap int
+	depth   int
+	opened  time.Time
+}
+
+func less(a, b rankKey) bool {
+	if a.overlap != b.overlap {
+		return a.overlap < b.overlap
+	}
+	if a.depth != b.depth {
+		return a.depth < b.depth
+	}
+	return a.opened.Before(b.opened)
+}
+
+func tie(a, b rankKey) bool {
+	return a.overlap == b.overlap && a.depth == b.depth && a.opened.Equal(b.opened)
+}
