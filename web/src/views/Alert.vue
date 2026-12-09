@@ -191,9 +191,10 @@ function ruleMapOf(r) {
   }
   return best || { class: '', notify: '' };
 }
+// 只有两档了：建单 / 做证据。"叫不叫人"由实例严重度 + 升级策略决定，
+// 不再是一条规则的属性（见 FaultTree.vue 的说明与迁移 0039）。
 const NOTIFY_META = {
-  page: { cls: 'bad', label: 'page', tip: '建单 + 叫人' },
-  ticket: { cls: 'warn', label: 'ticket', tip: '建单不叫人' },
+  ticket: { cls: 'warn', label: 'ticket', tip: '建单；叫不叫人由严重度 + 升级策略决定' },
   evidence: { cls: 'idle', label: 'evidence', tip: '不建单，只做证据' },
 };
 // 某条规则现在有几条在响（按 rule_id / rule_name 对齐 active 告警）
@@ -571,8 +572,7 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
         <span class="lbl">响应级别</span>
         <select v-model="notifyFilter" aria-label="按响应级别过滤规则">
           <option value="">全部</option>
-          <option value="page">page（建单 + 叫人）</option>
-          <option value="ticket">ticket（建单不叫人）</option>
+          <option value="ticket">ticket（建单）</option>
           <option value="evidence">evidence（只做证据）</option>
         </select>
         <span class="cnt">共 {{ rules.length }} 条</span>
@@ -719,11 +719,11 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
             <span class="tiny">只读 · 阈值按「同一实例 {{ restartWinSec / 60 }} 分钟内的重启次数」，规则里显式配了 notify 则以规则为准</span>
           </div>
           <table>
-            <thead><tr><th style="width:240px">重启次数</th><th style="width:120px">分诊</th><th>含义</th></tr></thead>
+            <thead><tr><th style="width:230px">重启次数</th><th style="width:150px">分诊</th><th>含义</th></tr></thead>
             <tbody>
               <tr v-for="(t, i) in restartTiers" :key="i">
                 <td class="mono">{{ t.range }}</td>
-                <td><span class="pill" :class="t.notify === 'page' ? 'bad' : t.notify === 'ticket' ? 'warn' : 'idle'">{{ t.notify }}</span></td>
+                <td><span class="pill" :class="t.notify === 'ticket' ? 'warn' : 'idle'">{{ t.notify }}<template v-if="t.severity"> · {{ t.severity }}</template></span></td>
                 <td class="dim">{{ t.why }}</td>
               </tr>
             </tbody>

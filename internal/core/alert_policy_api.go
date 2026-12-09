@@ -30,10 +30,14 @@ type EscalationPolicyRow struct {
 }
 
 // RestartTier 是重启分档的只读说明（阈值写死在 faulttree.RestartNotify）。
+//
+// Severity 非空表示平台建议覆盖规则的严重度 —— 这是"立刻叫人"的表达方式，
+// 因为 page 已从字典里删掉（叫人由升级策略决定）。
 type RestartTier struct {
-	Range  string `json:"range"`
-	Notify string `json:"notify"`
-	Why    string `json:"why"`
+	Range    string `json:"range"`
+	Notify   string `json:"notify"`
+	Severity string `json:"severity,omitempty"`
+	Why      string `json:"why"`
 }
 
 func (s *Server) handleGetAlertPolicies(w http.ResponseWriter, r *http.Request) {
@@ -53,8 +57,9 @@ func (s *Server) handleGetAlertPolicies(w http.ResponseWriter, r *http.Request) 
 			// 只读：让页面能显示完整口径，而不是让运维去翻代码
 			"restart_tiers": []RestartTier{
 				{Range: "1~3 次 / 5 分钟", Notify: "evidence", Why: "并入宿主，不建单"},
-				{Range: "4~10 次", Notify: "ticket", Why: "建单不叫人"},
-				{Range: ">10 次 或 连续 3 次 OOMKilled", Notify: "page", Why: "叫人"},
+				{Range: "4~10 次", Notify: "ticket", Why: "建单，按规则严重度"},
+				{Range: ">10 次 或 连续 3 次 OOMKilled", Notify: "ticket", Severity: "S1",
+					Why: "建 S1 单：升级时长 5 分钟，等价于立刻叫人"},
 			},
 			"flap_cooldown_seconds":  900,
 			"restart_window_seconds": 300,
@@ -174,4 +179,5 @@ func severitiesOf(ps []EscalationPolicyRow) string {
 }
 
 // compile-time 断言：分档值必须来自 faulttree 的枚举，避免与引擎口径漂移。
-var _ = faulttree.NotifyPage
+var _ = faulttree.NotifyTicket
+var _ = faulttree.NotifyEvidence

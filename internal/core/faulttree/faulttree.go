@@ -22,24 +22,31 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Notify 响应级别：决定建不建单、叫不叫人。
+// Notify 响应级别：只决定**建不建单**，不再决定"叫不叫人"。
 //
-// 与 portal 一致——判据是「半夜只有这一条告警，你会起床吗」：
-// 会 → page；不会但明天要处理 → ticket；看一眼继续睡 → evidence。
+// 为什么没有 page（2026-09 拍板删除）：
+// "谁能被叫"由 incident 严重度 + 升级策略决定（core_escalation_policy），
+// 而不是由单条规则决定。保留一个"page"字段等于有两套叫人逻辑，
+// 而它在建单层从来没实现过（只判断了 IsEvidence）。
+//
+//	ticket    建单；叫不叫人由实例严重度 + 升级策略决定
+//	evidence  不建单，做证据（挂宿主单或落孤儿单）
+//
+// 严重度的事交给规则作者：需要"立刻叫人"的规则，把严重度配成 S1
+// （S1 的升级时长默认 5 分钟），用一套机制表达。
 type Notify string
 
 const (
-	NotifyPage     Notify = "page"
 	NotifyTicket   Notify = "ticket"
 	NotifyEvidence Notify = "evidence"
 )
 
 func (n Notify) Valid() bool {
-	return n == NotifyPage || n == NotifyTicket || n == NotifyEvidence
+	return n == NotifyTicket || n == NotifyEvidence
 }
 
-// IsEvidence 只有字面 evidence 为真。空值按 page 处理，存量数据不会因为
-// 加了这一层被误判成证据。
+// IsEvidence 只有字面 evidence 为真。
+// 空值与非法值都按 ticket 处理 —— 默认"建单"，漏配不会丢告警。
 func (n Notify) IsEvidence() bool { return n == NotifyEvidence }
 
 // FaultClass 一个故障类别（树节点）。
@@ -148,7 +155,9 @@ func (r *Resolver) reload(ctx context.Context) error {
 			return err
 		}
 		if !m.Notify.Valid() {
-			m.Notify = NotifyPage
+			// 存量 'page' / 空值 / 笔误都落到 ticket：
+			// 与改造前行为一致（page 本来也不叫人），且不会丢告警
+			m.Notify = NotifyTicket
 		}
 		rules = append(rules, m)
 	}
@@ -203,7 +212,7 @@ func (r *Resolver) Classify(ctx context.Context, ruleName string) string {
 // 以后回看历史才能分清「当时配的是 page」和「当时根本还没这一层」。
 func (r *Resolver) Route(ctx context.Context, ruleName string) (string, Notify, bool) {
 	if err := r.ensure(ctx); err != nil {
-		return "", NotifyPage, false
+		return "", NotifyTicket, false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -212,7 +221,7 @@ func (r *Resolver) Route(ctx context.Context, ruleName string) (string, Notify, 
 			return m.Class, m.Notify, true
 		}
 	}
-	return "", NotifyPage, false
+	return "", NotifyTicket, false
 }
 
 // Class 取类别详情。
@@ -387,7 +396,7 @@ func (r *Resolver) DeleteEdge(ctx context.Context, from, to string) error {
 
 func (r *Resolver) UpsertRule(ctx context.Context, pattern, class string, notify Notify) error {
 	if !notify.Valid() {
-		notify = NotifyPage
+		notify = NotifyTicket
 	}
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO fault_rule_map (pattern, fault_class, notify) VALUES ($1,$2,$3)

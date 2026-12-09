@@ -196,11 +196,11 @@ type routeDecision struct {
 // 漏配不会丢告警。
 func (s *Store) route(ctx context.Context, ev AlertEvent) routeDecision {
 	if s.faultTree == nil {
-		return routeDecision{notify: faulttree.NotifyPage}
+		return routeDecision{notify: faulttree.NotifyTicket}
 	}
 	class, notify, declared := s.faultTree.Route(ctx, ev.RuleName)
 	if !notify.Valid() {
-		notify = faulttree.NotifyPage
+		notify = faulttree.NotifyTicket
 	}
 	return routeDecision{class: class, notify: notify, declared: declared}
 }

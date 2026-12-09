@@ -18,7 +18,7 @@ const rules = ref([]);     // fault_rule_map
 const selectedId = ref(null);
 // 关系编辑：kind=causes 是「导致」，suppresses 是「抑制」（下游不建单）
 const newEdge = ref({ from: '', to: '', kind: 'causes', equal: '' });
-const newRule = ref({ pattern: '', class: '', notify: 'page' });
+const newRule = ref({ pattern: '', class: '', notify: 'ticket' });
 
 async function saveEdge(e) {
   try {
@@ -131,7 +131,7 @@ async function onConnect(params) {
 }
 
 // ---------- 加节点 ----------
-const newClass = ref({ id: '', name: '', layer: 'app', action: '', notify: 'page', description: '' });
+const newClass = ref({ id: '', name: '', layer: 'app', action: '', notify: 'ticket', description: '' });
 const adding = ref(false);
 
 async function addClass() {
@@ -140,7 +140,7 @@ async function addClass() {
   try {
     await api.upsertFaultClass(c.id, { ...c });
     toast('已添加类别');
-    newClass.value = { id: '', name: '', layer: 'app', action: '', notify: 'page', description: '' };
+    newClass.value = { id: '', name: '', layer: 'app', action: '', notify: 'ticket', description: '' };
     adding.value = false;
     await load();
   } catch (e) {
@@ -156,7 +156,7 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
 
 <template>
   <div class="page">
-    <PageHead title="故障树" sub="规则分诊（page/ticket/evidence）+ 因果/抑制边 + 按单求值；左边根因、右边症状">
+    <PageHead title="故障树" sub="规则分诊（ticket/evidence）+ 因果/抑制边 + 按单求值；左边根因、右边症状">
       <button class="btn sm ghost" @click="adding = true">＋ 类别</button>
       <button class="btn sm" @click="load">刷新</button>
     </PageHead>
@@ -222,7 +222,14 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
 
     <!-- 规则映射（点开管理） -->
     <div class="card ft-sec">
-      <div class="sec"><h2>规则 → 类别映射</h2><span class="tiny">glob 模式（* 通配），长模式优先；evidence 的告警不建单，挂宿主单或建孤儿单</span></div>
+      <div class="sec">
+        <h2>规则 → 类别映射</h2>
+        <span class="tiny">glob 模式（* 通配），长模式优先；evidence 的告警不建单，挂宿主单或建孤儿单</span>
+      </div>
+      <p class="tiny notifyhint">
+        这里只决定<b>建不建单</b>。<b>叫不叫人</b>由故障实例的严重度 + 「告警 · 分诊与升级」里的升级策略决定 ——
+        需要立刻叫人的规则，把严重度配成 S1（S1 升级时长默认 5 分钟）。
+      </p>
       <table>
         <thead><tr><th>模式</th><th>类别</th><th style="width:170px">响应级别</th><th></th></tr></thead>
         <tbody>
@@ -230,10 +237,9 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
             <td class="mono">{{ r.pattern }}</td>
             <td>{{ classes.find((c) => c.id === r.class)?.name || r.class }}</td>
             <td>
-              <select :value="r.notify || 'page'" class="sel"
+              <select :value="r.notify === 'evidence' ? 'evidence' : 'ticket'" class="sel"
                       @change="api.upsertFaultRule({ pattern: r.pattern, class: r.class, notify: $event.target.value }).then(load)">
-                <option value="page">page（建单+叫人）</option>
-                <option value="ticket">ticket（建单不叫人）</option>
+                <option value="ticket">ticket（建单）</option>
                 <option value="evidence">evidence（不建单，只做证据）</option>
               </select>
             </td>
@@ -251,14 +257,13 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
             </td>
             <td>
               <select v-model="newRule.notify" class="sel">
-                <option value="page">page</option>
-                <option value="ticket">ticket</option>
-                <option value="evidence">evidence</option>
+                <option value="ticket">ticket（建单）</option>
+                <option value="evidence">evidence（不建单）</option>
               </select>
             </td>
             <td class="ta-r">
               <button class="btn sm" :disabled="!newRule.pattern || !newRule.class"
-                      @click="api.upsertFaultRule({ ...newRule }).then(() => { newRule = { pattern: '', class: '', notify: 'page' }; load(); })">添加</button>
+                      @click="api.upsertFaultRule({ ...newRule }).then(() => { newRule = { pattern: '', class: '', notify: 'ticket' }; load(); })">添加</button>
             </td>
           </tr>
         </tbody>
@@ -337,6 +342,7 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
 </template>
 
 <style scoped>
+.notifyhint { margin: -6px 0 12px; line-height: 1.6; }
 .ft-layout { display: flex; gap: 14px; align-items: stretch; }
 .ft-canvas { flex: 1; height: 480px; border: 1px solid var(--border-2); border-radius: var(--r-md); overflow: hidden; background: var(--surface-2); }
 .ft-side { width: 280px; border: 1px solid var(--border-2); border-radius: var(--r-md); padding: 14px; }
