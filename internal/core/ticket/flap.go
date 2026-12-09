@@ -32,3 +32,23 @@ const FlappingThreshold = 3
 func ShouldMarkFlapping(recurrencesLastHour int) bool {
 	return recurrencesLastHour >= FlappingThreshold
 }
+
+// FlapAction 是「已解决的单又被同一告警触发」时的处置动作。
+type FlapAction int
+
+const (
+	// FlapReopen 过了冷却期，按真复发处理：重开单子。
+	FlapReopen FlapAction = iota
+	// FlapSuppress 冷却期内，判为抖动：不重开，只累加 flap_count。
+	FlapSuppress
+)
+
+// FlapActionFor 决定该重开还是该压制。抽成纯函数是为了让"接不接线"这件事
+// 有测试钉住 —— 2026-12-09 之前纯函数都写好了却没被 Ingest 调用，
+// 15 分钟冷却形同虚设（重开分支无条件重开）。测试在 flap_test.go。
+func FlapActionFor(resolvedAt *time.Time, at time.Time) FlapAction {
+	if resolvedAt == nil || !WithinFlapCooldown(*resolvedAt, at) {
+		return FlapReopen
+	}
+	return FlapSuppress
+}

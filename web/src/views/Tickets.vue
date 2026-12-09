@@ -564,6 +564,14 @@ watch(
           <span v-else-if="detail.acknowledged_at" class="pill ok">已接手</span>
         </div>
         <div v-if="detail.reopen_count" class="tiny">重开过 {{ detail.reopen_count }} 次</div>
+        <!-- 抖动治理可见化（US-203）：只压制不标记等于把噪音藏起来。
+             值班要能看到"这条一直在抖"，才有依据去调阈值或给规则加 for。 -->
+        <div v-if="detail.flapping" class="tiny c-warn">
+          抖动中 · 冷却期内已压下 {{ detail.flap_count }} 次，建议调整规则阈值或补 for 抑制
+        </div>
+        <div v-else-if="detail.flap_count" class="tiny">
+          冷却期内已压下 {{ detail.flap_count }} 次（未重开）
+        </div>
       </div>
 
       <div v-if="detail.fault_class" class="dsec">

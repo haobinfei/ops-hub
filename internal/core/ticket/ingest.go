@@ -213,16 +213,35 @@ func (s *Store) route(ctx context.Context, ev AlertEvent) routeDecision {
 	return routeDecision{class: class, notify: notify, declared: declared}
 }
 
+// firingCountLastHour 数同一告警近一小时内"从未响到响"的次数，用于判定 flapping。
+//
+// 为什么能直接数事件表：告警引擎是**边沿触发**的（`state.go` 的 forLua 只在
+// 状态转换时返回 Fired/Recovered），所以 core_alert_events 里每一条 firing
+// 就对应一次真实的"起来了"，而不是每轮评估都记一条。这一点如果变了
+// （改成每轮都写），这个计数会虚高，flapping 会误判 —— 所以写在这里备查。
+func firingCountLastHour(ctx context.Context, tx pgx.Tx, fingerprint string) (int, error) {
+	var n int
+	err := tx.QueryRow(ctx, `
+		SELECT count(*)::int FROM core_alert_events
+		WHERE fingerprint = $1 AND status = 'firing'
+		  AND at > now() - interval '1 hour'`, fingerprint).Scan(&n)
+	return n, err
+}
+
 // openTicketOf 取该 fingerprint 下唯一一张未关闭的工单（加行锁）。
-func openTicketOf(ctx context.Context, tx pgx.Tx, fingerprint string) (id, status string, err error) {
+//
+// resolvedAt 一并取出：抖动冷却要靠它判断"这张单刚被解决多久"（见 onFiring）。
+// 表上它是可空列，所以走 *time.Time —— 但这里不会为 NULL（status<>'closed'
+// 且历史单此刻必有 resolved_at 的行才需要它）。
+func openTicketOf(ctx context.Context, tx pgx.Tx, fingerprint string) (id, status string, resolvedAt *time.Time, err error) {
 	err = tx.QueryRow(ctx, `
-		SELECT id::text, status FROM core_tickets
-		WHERE alert_fingerprint = $1 AND status <> 'closed'
-		FOR UPDATE`, fingerprint).Scan(&id, &status)
+		SELECT id::text, status, resolved_at FROM core_tickets
+			WHERE alert_fingerprint = $1 AND status <> 'closed'
+			FOR UPDATE`, fingerprint).Scan(&id, &status, &resolvedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", nil
+		return "", "", nil, nil
 	}
-	return id, status, err
+	return id, status, resolvedAt, err
 }
 
 func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
@@ -287,7 +306,7 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		}
 	}
 
-	id, status, err := openTicketOf(ctx, tx, ev.Fingerprint)
+	id, status, resolvedAt, err := openTicketOf(ctx, tx, ev.Fingerprint)
 	if err != nil {
 		return "", false, err
 	}
@@ -321,18 +340,54 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 	}
 
 	if status == "resolved" {
-		// 人工已解决的单又被触发 → 重开，但记一笔，让人知道是「复发」
-		if _, err := tx.Exec(ctx, `
-			UPDATE core_tickets
-			SET status = 'open', resolved_at = NULL, updated_at = now(),
-			    alert_value = $2, alert_labels = $3,
-			    incident_id = COALESCE(incident_id, $4::uuid)
-			WHERE id = $1`, id, ev.Value, labels, nullableUUID(incidentID)); err != nil {
-			return "", false, err
-		}
-		if err := addEvent(ctx, tx, id, "reopen", "", "告警系统",
-			"同一告警再次触发，自动重开（原处理过程保留在下方）", "resolved", "open"); err != nil {
-			return "", false, err
+		// 抖动冷却（US-203）：单刚被解决，同一告警又在响，多半是探针抖动而非新故障。
+		// 冷却期内**不重开**，只累加复发计数 —— 否则值班每隔几分钟就看到一条"新"故障，
+		// 真问题反而被淹没。冷却只对同一 fingerprint 生效（本分支天然如此）；
+		// 同一 incident 下的**新告警**不受影响，那是新增证据，照常进时间线。
+		//
+		// 判据用单的 resolved_at 而不是"上次 resolved 事件"：前者是状态的一部分，
+		// 事务内加行锁读出来不会有竞态。
+		if FlapActionFor(resolvedAt, ev.At) == FlapSuppress {
+			n, err := firingCountLastHour(ctx, tx, ev.Fingerprint)
+			if err != nil {
+				return "", false, err
+			}
+			flapping := ShouldMarkFlapping(n)
+			// 只压制不标记等于把噪音藏起来：flap_count 与 flapping 让值班看到
+			// "这条一直在抖"，才有依据去调阈值或给规则加 for。
+			if _, err := tx.Exec(ctx, `
+				UPDATE core_tickets
+				SET flap_count = flap_count + 1, flapping = $2, updated_at = now(),
+				    alert_value = $3, alert_labels = $4,
+				    incident_id = COALESCE(incident_id, $5::uuid)
+				WHERE id = $1`, id, flapping, ev.Value, labels, nullableUUID(incidentID)); err != nil {
+				return "", false, err
+			}
+			body := fmt.Sprintf("冷却期内再次触发（%d 分钟内），未重开；已压下 %d 次。",
+				int(FlapCooldown.Minutes()), n)
+			if flapping {
+				body += " 该告警一小时内已反复抖动 3 次以上，建议调整规则阈值或补 for 抑制。"
+			}
+			if err := addEvent(ctx, tx, id, "comment", "", "告警系统", body, "resolved", "resolved"); err != nil {
+				return "", false, err
+			}
+		} else {
+			// 人工已解决的单又被触发（且已过冷却）→ 重开，但记一笔，让人知道是「复发」。
+			// 同时清掉 flapping：这已是一次真复发、进入正常处理，不该还挂着"抖动中"
+			// 的标签（flap_count 保留，抖动历史仍可查）。
+			if _, err := tx.Exec(ctx, `
+				UPDATE core_tickets
+				SET status = 'open', resolved_at = NULL, updated_at = now(),
+				    flapping = false,
+				    alert_value = $2, alert_labels = $3,
+				    incident_id = COALESCE(incident_id, $4::uuid)
+				WHERE id = $1`, id, ev.Value, labels, nullableUUID(incidentID)); err != nil {
+				return "", false, err
+			}
+			if err := addEvent(ctx, tx, id, "reopen", "", "告警系统",
+				"同一告警再次触发，自动重开（原处理过程保留在下方）", "resolved", "open"); err != nil {
+				return "", false, err
+			}
 		}
 	} else {
 		// 还在处理中：只更新证据，不刷事件
@@ -471,7 +526,7 @@ func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEve
 	dec routeDecision, appID, appService, appTier string) (string, bool, error) {
 	// 同一 fingerprint 已经有未关闭的孤儿单 → 复用它，别再插一张。
 	// 直接 INSERT 会撞 uk_core_tickets_open_fp，整条告警就丢了。
-	if id, _, err := openTicketOf(ctx, tx, ev.Fingerprint); err != nil {
+	if id, _, _, err := openTicketOf(ctx, tx, ev.Fingerprint); err != nil {
 		return "", false, err
 	} else if id != "" {
 		if _, err := s.linkAlert(ctx, tx, id, ev, appID, appService, dec.class, "evidence"); err != nil {
@@ -601,7 +656,7 @@ func (s *Store) onResolved(ctx context.Context, ev AlertEvent) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	id, status, err := openTicketOf(ctx, tx, ev.Fingerprint)
+	id, status, _, err := openTicketOf(ctx, tx, ev.Fingerprint)
 	if err != nil {
 		return err
 	}

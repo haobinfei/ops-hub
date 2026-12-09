@@ -215,10 +215,12 @@ func (s *Store) Reopen(ctx context.Context, id, email, name, reason string) (*Ti
 	if len([]rune(strings.TrimSpace(reason))) < 4 {
 		return nil, errors.New("重开原因至少写 4 个字")
 	}
+	// 清 flapping：人工重开意味着这已按真故障处理，"抖动中"的标签必须摘掉，
+	// 否则页面会自相矛盾（flap_count 保留，抖动历史仍可查）。
 	return s.transition(ctx, id, "reopen", email, name, reason,
 		[]string{"resolved", "closed"}, "open",
 		`, reopen_count = reopen_count + 1, resolved_at = NULL, closed_at = NULL,
-		   acknowledged_at = NULL, root_cause = '', resolution = ''`)
+		   acknowledged_at = NULL, root_cause = '', resolution = '', flapping = false`)
 }
 
 // displayName 优先用显示名，没有就用邮箱。

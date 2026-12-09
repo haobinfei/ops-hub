@@ -41,6 +41,10 @@ type Ticket struct {
 	IncidentID  string     `json:"incident_id,omitempty"`
 	AssignedAt  *time.Time `json:"assigned_at,omitempty"`
 	ReopenCount int        `json:"reopen_count"`
+	// FlapCount / Flapping 是抖动治理的可见化（US-203）：冷却期内被压下的
+	// 复发次数，以及"一小时内抖动 ≥3 次"的标记。只压制不标记等于把噪音藏起来。
+	FlapCount int  `json:"flap_count"`
+	Flapping  bool `json:"flapping"`
 	// 关联告警统计，列表页显示「1/3 在响」。不落库，列表时批量算。
 	AlertTotal  int        `json:"alert_total"`
 	AlertFiring int        `json:"alert_firing"`
@@ -179,18 +183,20 @@ func (s *Store) WithSilences(r *SilenceResolver) *Store {
 const columnList = `id::text, code, title, description, status, severity, source, team_name, app_id, app_service, app_tier,
               creator_email, creator_name, assignee_email, assignee_name,
               root_cause, resolution, review, assigned_at, reopen_count,
+              flap_count, flapping,
               created_at, updated_at,
               acknowledged_at, resolved_at, closed_at,
               fault_class, fault_runbook, COALESCE(incident_id::text, '')`
 
 // scanArity 是 scan() 扫描的字段个数，供一致性测试比对。
-const scanArity = 29
+const scanArity = 31
 
 func scan(row pgx.Row) (*Ticket, error) {
 	var t Ticket
 	err := row.Scan(&t.ID, &t.Code, &t.Title, &t.Description, &t.Status, &t.Severity, &t.Source,
 		&t.TeamName, &t.AppID, &t.AppService, &t.AppTier, &t.CreatorEmail, &t.CreatorName, &t.AssigneeEmail, &t.AssigneeName,
 		&t.RootCause, &t.Resolution, &t.Review, &t.AssignedAt, &t.ReopenCount,
+		&t.FlapCount, &t.Flapping,
 		&t.CreatedAt, &t.UpdatedAt,
 		&t.AckedAt, &t.ResolvedAt, &t.ClosedAt,
 		&t.FaultClass, &t.FaultRunbook, &t.IncidentID)
