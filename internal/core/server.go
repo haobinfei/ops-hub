@@ -26,6 +26,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/audit"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/incident"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
@@ -62,6 +63,7 @@ type Server struct {
 	authz       *authz.Engine
 	groups      *authz.Store
 	faultTree   *faulttree.Resolver
+	incidents   *incident.Store
 	rca         *rca.Service
 	iac         *iac.Store
 	exchange    *cloudauth.Exchange
@@ -82,7 +84,14 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		return nil, err
 	}
 	ft := faulttree.NewResolver(pool)
-	ts := ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool))
+	// 归属判定（方案 B）：默认开启；INCIDENTS_ENABLED=false 时回到旧的
+	// findHost 路径 —— 灰度期间发现合并有问题，改环境变量重启即可回退。
+	incStore := incident.NewStore(pool, ft)
+	tsBuilder := ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool))
+	if envOr("INCIDENTS_ENABLED", "true") != "false" {
+		tsBuilder = tsBuilder.WithIncidents(incidentAdapter{incStore})
+	}
+	ts := tsBuilder
 	s := &Server{
 		cfg:         cfg,
 		tickets:     ts,
@@ -93,6 +102,7 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		authz:       engine,
 		groups:      as,
 		faultTree:   ft,
+		incidents:   incStore,
 		rca:         rca.New(pool, ts, rcaConfig()),
 		iac:         iac.NewStore(pool),
 		artifacts:   openArtifacts(),
@@ -109,10 +119,11 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 // 保证下游日志能带上 request_id（见 middleware.go）。
 func (s *Server) Handler() http.Handler { return withRequestLog(s.mux) }
 
-// Start 启动后台任务（租约回收、按单求值）。ctx 取消即停止。
+// Start 启动后台任务（租约回收、按单求值、过期待办回收）。ctx 取消即停止。
 func (s *Server) Start(ctx context.Context) {
 	s.startReaper(ctx)
 	s.startFaultEval(ctx)
+	s.startIncidentExpire(ctx)
 	s.startOrphanAbsorb(ctx)
 }
 

@@ -8,11 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 )
 
 type Ticket struct {
@@ -60,6 +61,31 @@ type Store struct {
 	// crossTeamEvidence 找证据宿主时按 cluster 关联而不是团队。
 	// 默认关闭：infra 单不该把业务告警吞走。
 	crossTeamEvidence bool
+	// incidents 是归属判定（方案 B）。为 nil 时行为与改造前完全一致 ——
+	// 这是刻意的：合并逻辑出问题时，把注入去掉就能回到旧路径，不必回滚代码。
+	incidents IncidentResolver
+}
+
+// IncidentResolver 是 ticket 需要的归属于口，由 incident 包实现。
+//
+// 用接口而不是直接依赖，是为了让老路径（findHost / 孤儿单）保留可用：
+// 灰度期间把 WithIncidents 去掉即可回退，不用改这里的一行。
+type IncidentResolver interface {
+	// Resolve 返回这条告警应该挂到哪个 incident；没有合适的会新建。
+	// 第二个返回值是"是否新建"（前端要区分「新故障」与「又一条告警」）。
+	Resolve(ctx context.Context, in IncidentAlert) (id string, created bool, err error)
+}
+
+// IncidentAlert 是提交给归属判定的告警信息（与 incident 包解耦的基本字段）。
+type IncidentAlert struct {
+	Class  string
+	Dims   map[string]string
+	Scope  string
+	Dep    string
+	Rule   string
+	At     time.Time
+	Team   string
+	Labels map[string]string
 }
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
@@ -69,6 +95,12 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // 打开后 findHost / absorbHosts 按 cluster 关联（不看团队）。适合
 // 「infra 和业务分两个团队、但希望只保留一张上游单」的组织；
 // 默认关闭，保证工单归属不跨团队。
+// WithIncidents 注入归属判定（方案 B）。不注入时走旧的 findHost 路径。
+func (s *Store) WithIncidents(r IncidentResolver) *Store {
+	s.incidents = r
+	return s
+}
+
 func (s *Store) WithCrossTeamEvidence(on bool) *Store {
 	s.crossTeamEvidence = on
 	return s

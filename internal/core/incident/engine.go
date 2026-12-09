@@ -12,6 +12,7 @@ package incident
 //   ③ 锚点只上移不回落：更靠根因的类别到了就升级，反过来不降级
 
 import (
+	"context"
 	"sort"
 	"time"
 )
@@ -40,11 +41,13 @@ type Incident struct {
 }
 
 // Tree 是引擎需要的故障树能力：谁能导致谁、谁更靠根因。
+//
+// 带 ctx 是因为实现方（faulttree.Resolver）会查库并缓存，不能假设是纯内存。
 type Tree interface {
 	// Causes 返回 class 的直接上游类别（causes 边 from → to 中的 from）。
-	Causes(class string) []string
+	Causes(ctx context.Context, class string) []string
 	// Depth 越小越靠根因（没有上游的类别 depth=0）。
-	Depth(class string) int
+	Depth(ctx context.Context, class string) int
 }
 
 // cand 是内部候选，排序与平局判断都用它。
@@ -112,7 +115,7 @@ func (e *Engine) MergeKey(a Alert) string {
 }
 
 // Decide 对一条告警做归并判断。openIncidents 调用方应只传未关闭的实例。
-func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
+func (e *Engine) Decide(ctx context.Context, in Alert, openIncidents []Incident) Decision {
 	d := Decision{MergeKey: e.MergeKey(in), Scope: in.Scope}
 
 	var cands []cand
@@ -130,7 +133,7 @@ func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
 			continue
 		}
 		overlap, level := dimOverlap(in, inc)
-		edge, related, crossScope := e.related(in, inc)
+		edge, related, crossScope := e.related(ctx, in, inc)
 		if !related {
 			continue
 		}
@@ -156,7 +159,7 @@ func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
 		d.Edge = cands[0].edge
 		d.Reason = mergeReason(cands[0].inc, cands[0].level)
 		d.LowConfidence = cands[0].level == "namespace"
-		d.AnchorUp = e.moreRoot(in.Class, cands[0].inc.Class)
+		d.AnchorUp = e.moreRoot(ctx, in.Class, cands[0].inc.Class)
 		return d
 	}
 
@@ -171,7 +174,7 @@ func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
 
 	// 多候选排序：重合维度多 → 层级更靠根因 → 症状起点更早（US-102）
 	rank := func(c cand) rankKey {
-		return rankKey{overlap: -c.overlap, depth: e.depth(c.inc.Class), opened: c.inc.OpenedAt}
+		return rankKey{overlap: -c.overlap, depth: e.depth(ctx, c.inc.Class), opened: c.inc.OpenedAt}
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return less(rank(cands[i]), rank(cands[j])) })
 	best := cands[0]
@@ -186,7 +189,7 @@ func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
 	d.Edge = best.edge
 	d.Reason = mergeReason(best.inc, best.level)
 	d.LowConfidence = best.level == "namespace"
-	d.AnchorUp = e.moreRoot(in.Class, best.inc.Class)
+	d.AnchorUp = e.moreRoot(ctx, in.Class, best.inc.Class)
 	return d
 }
 
@@ -196,39 +199,39 @@ func (e *Engine) Decide(in Alert, openIncidents []Incident) Decision {
 //   - 同类续报
 //   - 告警是实例锚点的下游（症状后到）
 //   - 告警是实例锚点的上游（根因迟到）—— 这时还要升级锚点
-func (e *Engine) related(in Alert, inc Incident) (edge string, ok, crossScope bool) {
+func (e *Engine) related(ctx context.Context, in Alert, inc Incident) (edge string, ok, crossScope bool) {
 	crossScope = in.Scope == scopeGlobal || inc.Scope == scopeGlobal
 	if in.Class == inc.Class {
 		return "", true, crossScope
 	}
 	// 症状后到：in 的上游链里有 inc.Class
-	if up := e.upstreamChain(in.Class); contains(up, inc.Class) {
+	if up := e.upstreamChain(ctx, in.Class); contains(up, inc.Class) {
 		return inc.Class + " → " + in.Class, true, crossScope
 	}
 	// 根因迟到：inc 的上游链里有 in.Class
-	if up := e.upstreamChain(inc.Class); contains(up, in.Class) {
+	if up := e.upstreamChain(ctx, inc.Class); contains(up, in.Class) {
 		return in.Class + " → " + inc.Class, true, crossScope
 	}
 	return "", false, crossScope
 }
 
 // moreRoot 判断 a 是否比 b 更靠根因（depth 更小），用于锚点升级。
-func (e *Engine) moreRoot(a, b string) bool {
+func (e *Engine) moreRoot(ctx context.Context, a, b string) bool {
 	if a == "" || b == "" || a == b {
 		return false
 	}
-	return e.depth(a) < e.depth(b)
+	return e.depth(ctx, a) < e.depth(ctx, b)
 }
 
-func (e *Engine) depth(class string) int {
+func (e *Engine) depth(ctx context.Context, class string) int {
 	if e.tree == nil || class == "" {
 		return 1 << 20
 	}
-	return e.tree.Depth(class)
+	return e.tree.Depth(ctx, class)
 }
 
 // upstreamChain 返回 class 的所有上游（含间接），用于因果通路判断。
-func (e *Engine) upstreamChain(class string) []string {
+func (e *Engine) upstreamChain(ctx context.Context, class string) []string {
 	if e.tree == nil || class == "" {
 		return nil
 	}
@@ -236,7 +239,7 @@ func (e *Engine) upstreamChain(class string) []string {
 	var out []string
 	var walk func(string)
 	walk = func(c string) {
-		for _, up := range e.tree.Causes(c) {
+		for _, up := range e.tree.Causes(ctx, c) {
 			if up == "" || seen[up] {
 				continue
 			}

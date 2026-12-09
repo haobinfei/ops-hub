@@ -232,6 +232,53 @@ func (r *Resolver) IsRoot(ctx context.Context, classID string) bool {
 	return ok && c.Layer == "infra"
 }
 
+// Causes 是 CauseOf 的别名，用来满足 incident.Tree 接口。
+// 两个名字都存在是历史原因：CauseOf 的读法是"谁导致 to"，从 incident 侧看
+// 更自然是 Causes(class) 返回上游。语义完全一样。
+func (r *Resolver) Causes(ctx context.Context, class string) []string {
+	return r.CauseOf(ctx, class)
+}
+
+// Depth 返回类别到最远上游的层数（没有上游 = 0，越小越靠根因）。
+//
+// 给 incident 引擎用：多候选时"更靠根因的当主"、根因迟到时决定要不要升级锚点，
+// 都要比较两个类别谁更接近根因。环状配置（A→B→A）按已访问集合截断，
+// 不会死循环 —— 配置写错时宁可层级算错，也不能让建单卡住。
+func (r *Resolver) Depth(ctx context.Context, class string) int {
+	if class == "" {
+		return 1 << 20
+	}
+	if err := r.ensure(ctx); err != nil {
+		return 1 << 20
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	seen := map[string]bool{}
+	var depth func(string) int
+	depth = func(c string) int {
+		if seen[c] {
+			return 0
+		}
+		seen[c] = true
+		best := 0
+		for _, e := range r.edges {
+			if e.To != c || e.Kind != "causes" {
+				continue
+			}
+			if d := 1 + depth(e.From); d > best {
+				best = d
+			}
+		}
+		return best
+	}
+	// 未知类别按最靠症状处理（层级最深），避免把不认识的类别当根因
+	if _, ok := r.classes[class]; !ok {
+		return 1 << 20
+	}
+	return depth(class)
+}
+
 // CauseOf 返回「哪些根因会导致 to 这个类别」（kind=causes 的边）。
 func (r *Resolver) CauseOf(ctx context.Context, to string) []string {
 	if err := r.ensure(ctx); err != nil {

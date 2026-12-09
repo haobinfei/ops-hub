@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 // AlertEvent 是 alertengine 投过来的一次评估结果。
@@ -98,7 +99,89 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		}
 	}
 
-	return s.onFiring(ctx, ev, labels, appID, appService, appTier, s.route(ctx, ev))
+	dec := s.route(ctx, ev)
+	var incID string
+	var incCreated bool
+	if s.incidents != nil && !dec.notify.IsEvidence() {
+		// 方案 B：先定"属于哪次故障"，再建单 —— 顺序反过来的话，
+		// 建单已提交、归属失败，就会留下没有 incident 的单。
+		id, created, err := s.incidents.Resolve(ctx, IncidentAlert{
+			Class:  dec.class,
+			Dims:   dimsOf(ev),
+			Scope:  scopeOf(ev),
+			Dep:    depOf(ev),
+			Rule:   ev.RuleName,
+			At:     ev.At,
+			Team:   ev.TeamName,
+			Labels: ev.Labels,
+		})
+		if err != nil {
+			// 归属失败不能阻断建单：宁可这张单暂时没 incident，
+			// 也不能因为合并层出问题让故障单丢失。人工可在页面上补挂。
+			logx.Error("incident 归属失败，按无归属建单", "err", err,
+				"rule", ev.RuleName, "fingerprint", ev.Fingerprint)
+		} else {
+			incID, incCreated = id, created
+		}
+	}
+	return s.onFiring(ctx, ev, labels, appID, appService, appTier, dec, incID, incCreated)
+}
+
+// dimsOf 从告警标签里取合并维度。只取引擎认识的那几个键：
+// cluster / node / service / namespace（pod、instance 是易变维度，不参与合并）。
+func dimsOf(ev AlertEvent) map[string]string {
+	out := map[string]string{}
+	for _, k := range []string{"cluster", "node", "service", "namespace"} {
+		if v := strings.TrimSpace(ev.Labels[k]); v != "" {
+			out[k] = v
+		}
+	}
+	// service 兜底：有些规则只带 app_service，没有 service 标签
+	if out["service"] == "" {
+		if v, _, _, _ := appOf(ev.Labels); v != "" {
+			out["service"] = v
+		}
+	}
+	return out
+}
+
+// depOf 判断这条告警指向的是不是"集群外共享资源"。
+//
+// 现在没有资源台账可查，只能按类别名与标签粗判：中间件类（postgresql/redis/mq）
+// 且没有 cluster 标签 → 当作共享资源，合并键 dep:<kind>:<id>。
+// 台账（core_iac_resources）接上后这里换成查表。
+func depOf(ev AlertEvent) (dep string) {
+	kind := strings.TrimSpace(ev.Labels["middleware_kind"])
+	if kind == "" {
+		switch {
+		case strings.Contains(ev.RuleName, "PostgreSQL"), strings.Contains(ev.RuleName, "PG"),
+			strings.Contains(ev.RuleName, "数据库连接"), strings.Contains(ev.RuleName, "连接打满"):
+			kind = "postgresql"
+		case strings.Contains(ev.RuleName, "Redis"):
+			kind = "redis"
+		}
+	}
+	if kind == "" {
+		return ""
+	}
+	id := firstNonEmpty(ev.Labels["middleware"], ev.Labels["instance"], ev.Target)
+	if id == "" {
+		return ""
+	}
+	return kind + ":" + id
+}
+
+// scopeOf 返回资源作用域。scope=global 表示集群外共享资源（允许跨集群合并），
+// 其余按 cluster:<name>（cluster 缺失即空串，引擎会拒绝合并 —— 这是有意的，
+// 集群内资源缺 cluster 属数据质量问题，不该猜）。
+func scopeOf(ev AlertEvent) string {
+	if depOf(ev) != "" && strings.TrimSpace(ev.Labels["cluster"]) == "" {
+		return "global"
+	}
+	if c := strings.TrimSpace(ev.Labels["cluster"]); c != "" {
+		return "cluster:" + c
+	}
+	return ""
 }
 
 // routeDecision 建单前对这条规则的分诊结论。
@@ -134,7 +217,8 @@ func openTicketOf(ctx context.Context, tx pgx.Tx, fingerprint string) (id, statu
 }
 
 func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
-	appID, appService, appTier string, dec routeDecision) (string, bool, error) {
+	appID, appService, appTier string, dec routeDecision,
+	incidentID string, incidentCreated bool) (string, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", false, err
@@ -204,14 +288,14 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		err = tx.QueryRow(ctx, `
 			INSERT INTO core_tickets (id, code, title, description, status, severity, source,
 				team_name, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
-				app_id, app_service, app_tier, fault_class, needs_eval, needs_eval_at)
+				app_id, app_service, app_tier, fault_class, needs_eval, needs_eval_at, incident_id)
 			VALUES (gen_random_uuid(),
 			        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, now())
+			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, now(), $15)
 			RETURNING id::text`,
 			ev.Title, ev.Description, ev.Severity, ev.TeamName, "告警系统",
 			ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier,
-			dec.class).Scan(&newID)
+			dec.class, nullableUUID(incidentID)).Scan(&newID)
 		if err != nil {
 			return "", false, fmt.Errorf("建单失败: %w", err)
 		}
@@ -232,8 +316,9 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		if _, err := tx.Exec(ctx, `
 			UPDATE core_tickets
 			SET status = 'open', resolved_at = NULL, updated_at = now(),
-			    alert_value = $2, alert_labels = $3
-			WHERE id = $1`, id, ev.Value, labels); err != nil {
+			    alert_value = $2, alert_labels = $3,
+			    incident_id = COALESCE(incident_id, $4::uuid)
+			WHERE id = $1`, id, ev.Value, labels, nullableUUID(incidentID)); err != nil {
 			return "", false, err
 		}
 		if err := addEvent(ctx, tx, id, "reopen", "", "告警系统",
@@ -243,8 +328,9 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 	} else {
 		// 还在处理中：只更新证据，不刷事件
 		if _, err := tx.Exec(ctx, `
-			UPDATE core_tickets SET updated_at = now(), alert_value = $2, alert_labels = $3
-			WHERE id = $1`, id, ev.Value, labels); err != nil {
+			UPDATE core_tickets SET updated_at = now(), alert_value = $2, alert_labels = $3,
+			    incident_id = COALESCE(incident_id, $4::uuid)
+			WHERE id = $1`, id, ev.Value, labels, nullableUUID(incidentID)); err != nil {
 			return "", false, err
 		}
 	}
@@ -394,6 +480,14 @@ func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEve
 		return "", false, err
 	}
 	return id, true, nil
+}
+
+// nullableUUID：空串要写成 NULL，否则 $n::uuid 会报 invalid input syntax。
+func nullableUUID(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
 }
 
 func firstNonEmpty(vals ...string) string {

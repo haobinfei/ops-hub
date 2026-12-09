@@ -1,6 +1,7 @@
 package incident
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -9,9 +10,9 @@ import (
 // fakeTree：db_conn → timeout → gateway（越靠左越靠根因）
 type fakeTree struct{ edges map[string][]string }
 
-func (t fakeTree) Causes(class string) []string { return t.edges[class] }
+func (t fakeTree) Causes(_ context.Context, class string) []string { return t.edges[class] }
 
-func (t fakeTree) Depth(class string) int {
+func (t fakeTree) Depth(_ context.Context, class string) int {
 	var depth func(string, map[string]bool) int
 	depth = func(c string, seen map[string]bool) int {
 		if seen[c] {
@@ -43,7 +44,7 @@ func replay(t *testing.T, alerts []Alert) []Incident {
 	e := NewEngine(newTree())
 	var live []Incident
 	for i, a := range alerts {
-		d := e.Decide(a, live)
+		d := e.Decide(context.Background(), a, live)
 		switch d.Action {
 		case ActionCreate:
 			live = append(live, Incident{
@@ -118,7 +119,7 @@ func TestGlobalDepWithMultipleClustersGoesToHuman(t *testing.T) {
 		{ID: "i2", Class: "gateway", Dims: map[string]string{"cluster": "c2", "service": "api"}, Status: "open", OpenedAt: t0, UpdatedAt: t0},
 	}
 	db := Alert{Class: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(2 * time.Minute)}
-	d := NewEngine(newTree()).Decide(db, open)
+	d := NewEngine(newTree()).Decide(context.Background(), db, open)
 	if d.Action != ActionAmbiguous {
 		t.Fatalf("共享资源多候选应留人工，得到 %s（%s）", d.Action, d.Reason)
 	}
@@ -133,13 +134,13 @@ func TestTimeWindowRejectsStale(t *testing.T) {
 		OpenedAt:  t0.Add(-48 * time.Hour),
 		UpdatedAt: t0.Add(-48 * time.Hour)}}
 	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
-	if d := NewEngine(newTree()).Decide(in, open); d.Action != ActionCreate {
+	if d := NewEngine(newTree()).Decide(context.Background(), in, open); d.Action != ActionCreate {
 		t.Fatalf("超出时间窗应新建，得到 %s", d.Action)
 	}
 
 	// 窗内则并入
 	open[0].UpdatedAt = t0.Add(-30 * time.Minute)
-	if d := NewEngine(newTree()).Decide(in, open); d.Action != ActionMerge {
+	if d := NewEngine(newTree()).Decide(context.Background(), in, open); d.Action != ActionMerge {
 		t.Fatalf("窗口内应并入，得到 %s", d.Action)
 	}
 }
@@ -151,7 +152,7 @@ func TestTieGoesToHuman(t *testing.T) {
 		{ID: "b", Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0},
 	}
 	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
-	d := NewEngine(newTree()).Decide(in, open)
+	d := NewEngine(newTree()).Decide(context.Background(), in, open)
 	if d.Action != ActionAmbiguous {
 		t.Fatalf("平局应该留给人工，得到 %s（%s）", d.Action, d.Reason)
 	}
@@ -181,7 +182,7 @@ func TestAnchorNeverDowngrades(t *testing.T) {
 	open := []Incident{{ID: "a", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
 		Status: "open", OpenedAt: t0}}
 	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
-	d := NewEngine(newTree()).Decide(in, open)
+	d := NewEngine(newTree()).Decide(context.Background(), in, open)
 	if d.Action != ActionMerge || d.AnchorUp {
 		t.Fatalf("症状后到应该并入且不升级锚点，得到 action=%s anchorUp=%v", d.Action, d.AnchorUp)
 	}
