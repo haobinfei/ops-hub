@@ -379,6 +379,137 @@ async function removeSilence(sn) {
 
 useEsc(() => !!silenceFor.value, () => { silenceFor.value = null; });
 
+// ---------- 值班表 ----------
+// 通知的接收者由后端算：群兜底（ops-oncall / dev-group）+ 此刻在班的人。
+// 这一页只做两件事：让人一眼看到「现在是谁」，以及排下一班。
+const shifts = ref([]);
+const shiftsLoading = ref(true);
+const shiftsErr = ref('');
+const serverNow = ref(''); // 服务端当前时刻：前端时钟可能不准，交接倒计时以它为准
+const shiftForm = ref(emptyShiftForm());
+const showShiftForm = ref(false);
+
+function emptyShiftForm() {
+  return { role: 'oncall', person: '', email: '', im_webhook: '', phone: '', starts_at: '', ends_at: '', note: '' };
+}
+
+async function loadShifts() {
+  shiftsLoading.value = true;
+  shiftsErr.value = '';
+  try {
+    const d = await api.oncallShifts();
+    shifts.value = d.shifts || [];
+    serverNow.value = d.now || '';
+  } catch (e) {
+    shiftsErr.value = e.message || '加载值班表失败';
+  } finally {
+    shiftsLoading.value = false;
+  }
+}
+
+// 在班的人：后端已按 now() 标好 active_now，前端不再自己比时间
+const onDuty = computed(() => shifts.value.filter((s) => s.active_now));
+
+// 下一次交接 = 在班班次里最早的那个 ends_at。
+// 双人值班时取最早的一个：那是「即将少一个人」的时刻，才是需要交接提醒的点。
+const nextHandover = computed(() => {
+  const ends = onDuty.value.map((s) => s.ends_at).filter(Boolean).sort();
+  return ends[0] || '';
+});
+
+// 距离交接还有多久（用服务端时间算，避免本机时钟偏差把倒计时算成负数）
+const handoverLeft = computed(() => {
+  if (!nextHandover.value) return '';
+  const base = serverNow.value ? new Date(serverNow.value) : new Date();
+  const mins = Math.round((new Date(nextHandover.value) - base) / 60000);
+  if (mins <= 0) return '已到交接点';
+  if (mins < 60) return `${mins} 分钟后`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h} 小时 ${m} 分钟后` : `${h} 小时后`;
+});
+
+// 人话渠道：这一班会通过哪些方式叫到人。空的一个不显示。
+function shiftChannels(s) {
+  const out = [];
+  if (s.im_webhook) out.push('IM');
+  if (s.email) out.push('邮箱');
+  if (s.phone) out.push('电话');
+  return out;
+}
+
+// datetime-local 的值（本地时间，无时区）→ 后端要的 RFC3339。
+// new Date('2026-12-09T09:00') 在浏览器里按本地时区解析，toISOString 再转成 UTC，
+// 后端存 timestamptz，显示时再按本地渲染 —— 往返一致，不会差 8 小时。
+function toRFC3339(v) {
+  if (!v) return '';
+  const d = new Date(v);
+  return isNaN(d) ? '' : d.toISOString();
+}
+
+function openShiftForm() {
+  shiftForm.value = emptyShiftForm();
+  // 默认排「现在到 8 小时后」——最常见的排班粒度，省得每次手填两个时间
+  const st = new Date();
+  const en = new Date(st.getTime() + 8 * 3600 * 1000);
+  shiftForm.value.starts_at = localInput(st);
+  shiftForm.value.ends_at = localInput(en);
+  showShiftForm.value = true;
+}
+
+// Date → datetime-local 需要的 'YYYY-MM-DDTHH:mm'（本地时区，不能直接用 toISOString）
+function localInput(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function submitShift() {
+  const f = shiftForm.value;
+  // 前端先拦一道：至少要有一个能送达的渠道，和 validateShift 同口径。
+  // 不拦的话用户会拿到一个后端 400，还得自己回想哪里没填。
+  if (!f.person.trim()) { toast('值班人不能为空', 'bad'); return; }
+  if (!f.email.trim() && !f.im_webhook.trim() && !f.phone.trim()) {
+    toast('至少要填一个联系方式（邮箱 / IM / 电话），否则这一班叫不到人', 'bad');
+    return;
+  }
+  const starts = toRFC3339(f.starts_at);
+  const ends = toRFC3339(f.ends_at);
+  if (!starts || !ends) { toast('请填写开始与结束时间', 'bad'); return; }
+  if (!(new Date(ends) > new Date(starts))) { toast('结束时间必须晚于开始时间', 'bad'); return; }
+  try {
+    const d = await api.createOncallShift({
+      role: f.role,
+      person: f.person.trim(),
+      email: f.email.trim(),
+      im_webhook: f.im_webhook.trim(),
+      phone: f.phone.trim(),
+      starts_at: starts,
+      ends_at: ends,
+      note: f.note.trim(),
+    });
+    showShiftForm.value = false;
+    await loadShifts();
+    // 重叠是允许的（双人值班），但后端会回 warning —— 提示出来，因为多数是手滑
+    if (d && d.warning) toast(d.warning, 'warn');
+    else toast('已排班');
+  } catch (e) {
+    toast(e.message || '排班失败', 'bad');
+  }
+}
+
+async function removeShift(s) {
+  if (!confirm(`删除这一班？\n${s.person} · ${fmtTime(s.starts_at)} → ${fmtTime(s.ends_at)}`)) return;
+  try {
+    await api.deleteOncallShift(s.id);
+    await loadShifts();
+    toast('已删除');
+  } catch (e) {
+    toast(e.message || '删除失败', 'bad');
+  }
+}
+
+useEsc(() => showShiftForm.value, () => { showShiftForm.value = false; });
+
 const fmtTime = (t) => (t ? new Date(t).toLocaleString() : '—');
 
 // glob 匹配（和 Go path.Match 同语义：* ? 和 \ 转义），用来判断告警是否落在某条静默里
@@ -417,7 +548,7 @@ function silenceHits(sn) {
 
 onMounted(() => {
   load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies();
-  loadTemplate();
+  loadTemplate(); loadShifts();
 });
 // 切事件/严重度立刻重取，不用手动刷新
 watch([tplKind, tplSeverity], loadTemplate);
@@ -922,18 +1053,87 @@ watch([tplKind, tplSeverity], loadTemplate);
       </div>
     </template>
 
-    <!-- ============ 通知与值班（待建） ============ -->
-    <template v-else>
-      <PageHead title="通知与值班" sub="这一页还没做，下面是已经定下来的内容范围" />
-      <div class="card">
-        <div class="tpanel">
-          <h2>计划内容</h2>
-          <ul class="tlist">
-            <li v-for="(d, i) in page.d" :key="i">{{ d }}</li>
-          </ul>
-          <div class="thint">等告警侧的通知渠道与值班数据接口就绪后再实现；在此之前不展示假数据。</div>
-        </div>
+    <!-- ============ 通知与值班 ============ -->
+    <template v-else-if="tab === 'notify'">
+      <PageHead title="通知与值班" sub="告警通知先发给当班的人，再兜底发到群；出了问题要能叫到具体的人">
+        <button class="btn ghost sm" @click="loadShifts">刷新</button>
+        <button class="btn sm" @click="openShiftForm">排班</button>
+      </PageHead>
+
+      <div v-if="shiftsErr" class="card">
+        <StateBlock kind="error" title="值班表加载失败" :desc="shiftsErr">
+          <button class="btn ghost sm" @click="loadShifts">重试</button>
+        </StateBlock>
       </div>
+      <div v-else-if="shiftsLoading" class="card"><StateBlock kind="loading" :rows="3" /></div>
+      <template v-else>
+        <!-- 现在谁在班：这一页最需要一眼看到的东西，放最上面 -->
+        <div class="card mb-3">
+          <div class="onduty">
+            <div class="odk">此刻在班</div>
+            <template v-if="onDuty.length">
+              <div class="odlist">
+                <div v-for="s in onDuty" :key="s.id" class="odperson">
+                  <span class="odname">{{ s.person }}</span>
+                  <span class="pill" :class="s.role === 'oncall' ? 'run' : 'idle'">{{ s.role === 'oncall' ? '值班' : '研发' }}</span>
+                  <span class="odch tiny">{{ shiftChannels(s).join(' · ') || '渠道未填' }}</span>
+                </div>
+              </div>
+              <div class="odhand">
+                下一次交接 <b>{{ fmtTime(nextHandover) }}</b>
+                <template v-if="handoverLeft"> · {{ handoverLeft }}</template>
+              </div>
+            </template>
+            <div v-else class="odnone">
+              当前没有排班 —— 通知会退回到群兜底（ops-oncall / dev-group），不会漏，但叫不到具体的人。
+            </div>
+          </div>
+        </div>
+
+        <!-- 全部班次（含历史）：交接记录要能回查，所以不隐藏过去 -->
+        <div v-if="!shifts.length" class="card">
+          <StateBlock kind="empty" title="还没有排班" desc="点右上角「排班」建第一班；排上之后，告警升级会优先通知当班的人。" />
+        </div>
+        <div v-else class="card">
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:80px">状态</th><th style="width:72px">角色</th><th>值班人</th>
+                  <th style="width:150px">渠道</th><th style="width:170px">开始</th><th style="width:170px">结束</th>
+                  <th>备注</th><th style="width:110px">创建人</th><th style="width:72px"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="s in shifts" :key="s.id" :class="{ umuted: !s.active_now }">
+                  <td>
+                    <span v-if="s.active_now" class="pill run">在班</span>
+                    <span v-else class="pill idle">未生效</span>
+                  </td>
+                  <td>{{ s.role === 'oncall' ? '值班' : '研发' }}</td>
+                  <td>
+                    <b>{{ s.person }}</b>
+                    <div v-if="s.email" class="cell-sub mono">{{ s.email }}</div>
+                  </td>
+                  <td class="tiny">{{ shiftChannels(s).join(' · ') || '—' }}</td>
+                  <td class="mono dim">{{ fmtTime(s.starts_at) }}</td>
+                  <td class="mono dim">{{ fmtTime(s.ends_at) }}</td>
+                  <td class="dim">{{ s.note || '—' }}</td>
+                  <td class="dim">{{ s.created_by || '—' }}</td>
+                  <td class="num">
+                    <button class="btn ghost sm" @click="removeShift(s)">删除</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="tiny notifynote">
+            通知的接收者 = 群兜底（ops-oncall / dev-group）+ 此刻在班的人。同一个故障对多个人只发一次
+            （按「故障 + 收件人 + 渠道 + 事件类型」去重），所以多排一个人不会让通知翻倍；
+            但交接后换了人，新当班人会重新收到一次 —— 这是故意的，交接就是为了让接手的人知道。
+          </p>
+        </div>
+      </template>
     </template>
 
     <!-- ============ 建静默弹窗 ============ -->
@@ -972,6 +1172,60 @@ watch([tplKind, tplSeverity], loadTemplate);
         </div>
       </div>
     </Transition>
+
+    <!-- ============ 排班弹窗 ============ -->
+    <Transition name="md">
+      <div v-if="showShiftForm" class="modal-bg" @click.self="showShiftForm = false">
+        <div class="modal" role="dialog" aria-modal="true">
+          <h3>排一班</h3>
+          <div class="mb">
+            <div class="fld">
+              <label for="shift-role">角色</label>
+              <select id="shift-role" v-model="shiftForm.role">
+                <option value="oncall">值班（一线，可收电话）</option>
+                <option value="dev">研发（二线，升级才找）</option>
+              </select>
+            </div>
+            <div class="fld">
+              <label for="shift-person">值班人</label>
+              <input id="shift-person" v-model="shiftForm.person" placeholder="如：费皓斌" />
+            </div>
+            <div class="fld">
+              <label for="shift-email">邮箱</label>
+              <input id="shift-email" v-model="shiftForm.email" placeholder="fei.haobin@example.com" />
+            </div>
+            <div class="fld">
+              <label for="shift-im">IM webhook</label>
+              <input id="shift-im" v-model="shiftForm.im_webhook" placeholder="留空则用群 webhook 兜底" />
+            </div>
+            <div class="fld">
+              <label for="shift-phone">电话</label>
+              <input id="shift-phone" v-model="shiftForm.phone" placeholder="只用于值班角色的电话升级" />
+            </div>
+            <div class="fld">
+              <label for="shift-start">开始</label>
+              <input id="shift-start" type="datetime-local" v-model="shiftForm.starts_at" />
+            </div>
+            <div class="fld">
+              <label for="shift-end">结束（不含）</label>
+              <input id="shift-end" type="datetime-local" v-model="shiftForm.ends_at" />
+            </div>
+            <div class="fld">
+              <label for="shift-note">备注</label>
+              <input id="shift-note" v-model="shiftForm.note" placeholder="如：本周值班 / 替李维的班" />
+            </div>
+            <p class="tiny">
+              结束时间不含（半开区间）：后一班在结束那一刻接手，不会出现两人都算在班或都不在班。
+              至少要填一个联系方式，否则这一班叫不到人。与已有同角色班次重叠时允许保存（双人值班），但会提示。
+            </p>
+          </div>
+          <div class="mf">
+            <button class="btn ghost sm" @click="showShiftForm = false">取消</button>
+            <button class="btn sm" @click="submitShift">保存</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -994,6 +1248,16 @@ watch([tplKind, tplSeverity], loadTemplate);
 .maphint { margin: -6px 0 12px; line-height: 1.6; }
 .mapwarn { margin: -6px 0 12px; color: var(--warn); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .silnote { padding: 10px 18px 14px; line-height: 1.6; }
+.notifynote { padding: 10px 18px 14px; line-height: 1.6; }
+/* 此刻在班：一行人 + 交接时间。值班人加粗，一眼扫到名字 */
+.onduty { padding: 14px 18px; }
+.odk { font-size: var(--fs-micro); color: var(--text-3); margin-bottom: 8px; }
+.odlist { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.odperson { display: flex; align-items: baseline; gap: 8px; }
+.odname { font-size: 15px; font-weight: 600; }
+.odch { color: var(--text-3); }
+.odhand { margin-top: 10px; font-size: var(--fs-cap); color: var(--text-2); }
+.odnone { font-size: var(--fs-cap); color: var(--warn); line-height: 1.7; }
 .policy-note { padding: 10px 18px 14px; line-height: 1.6; }
 .tplwrap { overflow: hidden; }
 .mailpreview { padding: 0 18px 18px; }

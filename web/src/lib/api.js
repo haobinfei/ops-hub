@@ -102,6 +102,11 @@ export const api = {
   alertPolicies: () => request('/api/v1/alert-policies'),
   saveAlertPolicies: (policies) =>
     request('/api/v1/alert-policies', { method: 'PUT', body: JSON.stringify({ policies }) }),
+  // 值班表：谁在 now、什么时候交接。时间一律 RFC3339，服务端负责算 active_now。
+  oncallShifts: () => request('/api/v1/oncall-shifts'),
+  createOncallShift: (payload) =>
+    request('/api/v1/oncall-shifts', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteOncallShift: (id) => request(`/api/v1/oncall-shifts/${id}`, { method: 'DELETE' }),
   listAssets: () => request('/api/v1/assets'),
   listMiddleware: () => request('/api/v1/assets/middleware'),
   listNodes: () => request('/api/v1/assets/nodes'),

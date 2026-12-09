@@ -159,3 +159,51 @@ func TestScopeChanged(t *testing.T) {
 		t.Error("新增应用应判为影响面变化")
 	}
 }
+
+// 值班表接入后：接收者从"2 个群"变成"群 + 当班人"。这条测试锁住
+// 「当班人只有一个时，次数不会随受影响 app 数膨胀」——
+// 这是 #7 最容易踩坏的地方：把按 incident 聚合的通知变成按人/按 app 发散。
+func TestOnDutyPersonDoesNotExplodeCount(t *testing.T) {
+	ev := Event{RootID: "root", RootName: "pg-prod-01 连接打满", Kind: KindFiring,
+		Affected: tenApps(), At: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
+	// 一线：群 + 一个当班人（IM）；研发群不含（未升级）
+	recs := []Recipient{
+		{ID: "ops-oncall", Role: RoleOncall, Channels: []Channel{ChannelIM}},
+		{ID: "oncall:张三", Role: RoleOncall, Address: "https://hook/person",
+			Channels: []Channel{ChannelIM}},
+		{ID: "dev-group", Role: RoleDev, Channels: []Channel{ChannelIM}},
+	}
+	res, err := newDispatcher(&recSender{}).Dispatch(context.Background(), ev, recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 群 1 + 当班人 1 = 2 条，10 个 app 不变
+	if res.Sent != 2 {
+		t.Fatalf("期望 2 条（群 + 当班人各 1），得到 %d：%v", res.Sent, res.ByChannel)
+	}
+	if res.ByRecip["oncall:张三"] != 1 {
+		t.Errorf("当班人应收到 1 条，实际 %d", res.ByRecip["oncall:张三"])
+	}
+	if res.ByRecip["dev-group"] != 0 {
+		t.Errorf("未升级时研发不该收到，实际 %d", res.ByRecip["dev-group"])
+	}
+}
+
+// 换班后新当班人应重新收到 —— 验证"人名进去重键"这个设计：
+// 用旧的群 id 做键的话，换班后新当班人会被前一位的行挡住。
+func TestOnDutyChangeNewPersonStillNotified(t *testing.T) {
+	d := newDispatcher(&recSender{})
+	ctx := context.Background()
+	ev := Event{RootID: "root", RootName: "x", Kind: KindFiring, At: time.Now()}
+	// 张三当班（先发一次）
+	_, _ = d.Dispatch(ctx, ev, []Recipient{
+		{ID: "oncall:张三", Role: RoleOncall, Channels: []Channel{ChannelIM}},
+	})
+	// 换李四当班：不同接收者 id → 应能再发一次
+	res, _ := d.Dispatch(ctx, ev, []Recipient{
+		{ID: "oncall:李四", Role: RoleOncall, Channels: []Channel{ChannelIM}},
+	})
+	if res.ByRecip["oncall:李四"] != 1 {
+		t.Errorf("换班后新当班人应收到 1 条，得到 %d", res.ByRecip["oncall:李四"])
+	}
+}

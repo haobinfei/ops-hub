@@ -79,18 +79,21 @@ func (s *Server) notifyResolved(ctx context.Context, rootID, rootName, class str
 	s.dispatchNotify(ctx, ev)
 }
 
-// dispatchNotify 是唯一出口。接收者只有两个面：一线值班与研发。
+// dispatchNotify 是唯一出口。接收者 = 当班人（值班表）+ 群兜底。
+//
+// 为什么两套一起用：值班表告诉你"现在是谁在班"（问责对象、升级点名），
+// 群 webhook 是**兜底** —— 值班表没排、排错了、或者某个人只有邮箱没有 IM 时，
+// 群仍然收得到，不会出现"没人被叫"的静默失效。
+//
+// 去重键是 (incident, 接收者, 渠道, 事件类型)，接收者从"群 id"变成"人"之后
+// 粒度更细：同一故障里当班人 A 收到邮件、群收到 IM，是两条，都该发。
+// 但**同一时刻只有一个人当班**，所以次数不会随人数膨胀 —— 这正是值班表
+// 不破坏"10 个 app 只叫一次"的原因（见 dispatcher_test 的次数断言）。
 func (s *Server) dispatchNotify(ctx context.Context, ev notify.Event) {
 	if s.notifier == nil {
 		return
 	}
-	// 两个面各有自己的群：升级消息必须发进研发群，发进运维群等于没发生。
-	recips := []notify.Recipient{
-		{ID: "ops-oncall", Role: notify.RoleOncall, Address: s.oncallWebhook,
-			Channels: []notify.Channel{notify.ChannelIM, notify.ChannelEmail}},
-		{ID: "dev-group", Role: notify.RoleDev, Address: s.devWebhook,
-			Channels: []notify.Channel{notify.ChannelIM}},
-	}
+	recips := s.notifyRecipients(ctx)
 	res, err := s.notifier.Dispatch(ctx, ev, recips)
 	if err != nil {
 		// 通知失败只记日志，不影响主流程 —— 建单/合并已经提交了
@@ -98,7 +101,48 @@ func (s *Server) dispatchNotify(ctx context.Context, ev notify.Event) {
 		return
 	}
 	logx.Ctx(ctx).Info("通知已处理", "incident", ev.RootID, "kind", ev.Kind,
-		"sent", res.Sent, "skipped", res.Skipped)
+		"sent", res.Sent, "skipped", res.Skipped, "recipients", len(recips))
+}
+
+// notifyRecipients 组装接收者：一线 = 当班人 + 运维群；研发升级 = 当班研发 + 研发群。
+//
+// 群始终在列表里（兜底）；当班人有独立地址时按人发一条。person 自己的渠道
+// 优先用它配的 im_webhook，没配则退到群 webhook（Address 留空 = 用渠道默认）。
+func (s *Server) notifyRecipients(ctx context.Context) []notify.Recipient {
+	recips := []notify.Recipient{
+		// 群兜底：无论有没有排班，群都收得到（避免"值班表还没排"时无人被叫）
+		{ID: "ops-oncall", Role: notify.RoleOncall, Address: s.oncallWebhook,
+			Channels: []notify.Channel{notify.ChannelIM, notify.ChannelEmail}},
+		{ID: "dev-group", Role: notify.RoleDev, Address: s.devWebhook,
+			Channels: []notify.Channel{notify.ChannelIM}},
+	}
+	// 当班人：从值班表取此刻在班的人。解析不到（没排班/库不可用）时为空，
+	// 上面两个群兜底仍然生效。
+	for _, role := range []notify.Role{notify.RoleOncall, notify.RoleDev} {
+		for _, sh := range s.onDutyShifts(ctx, string(role)) {
+			chans := make([]notify.Channel, 0, 3)
+			if sh.IMWebhook != "" {
+				chans = append(chans, notify.ChannelIM)
+			}
+			if sh.Email != "" {
+				chans = append(chans, notify.ChannelEmail)
+			}
+			if sh.Phone != "" && role == notify.RoleOncall {
+				// 电话只打一线值班（研发只收 IM，与 PRD E3 口径一致）
+				chans = append(chans, notify.ChannelPhone)
+			}
+			if len(chans) == 0 {
+				continue
+			}
+			// 人名进 ID：这是"叫到具体的人"的标识，也进去重键 —— 换班后
+			// 新当班人会重新收到，而不是被上一位的去重记录挡掉。
+			recips = append(recips, notify.Recipient{
+				ID: "oncall:" + sh.Person, Role: role, Address: sh.IMWebhook,
+				Channels: chans,
+			})
+		}
+	}
+	return recips
 }
 
 // incidentURL 拼故障实例详情页链接。没配 base URL 就返回空 ——

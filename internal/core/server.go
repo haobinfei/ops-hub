@@ -219,6 +219,10 @@ func (s *Server) routes() {
 	// 分诊与升级策略：页面可配（升级时长/渠道），重启分档与冷却期只读
 	s.mux.HandleFunc("GET /api/v1/alert-policies", s.handleGetAlertPolicies)
 	s.mux.HandleFunc("PUT /api/v1/alert-policies", s.handlePutAlertPolicies)
+	// 值班表（PRD 02 · E3 / #7）：谁在 now 值班、按班次维护
+	s.mux.HandleFunc("GET /api/v1/oncall-shifts", s.handleListOncallShifts)
+	s.mux.HandleFunc("POST /api/v1/oncall-shifts", s.handleCreateOncallShift)
+	s.mux.HandleFunc("DELETE /api/v1/oncall-shifts/{id}", s.handleDeleteOncallShift)
 	// 故障实例（方案 B）：只读，供工单页显示"这次故障还有哪些单"
 	s.mux.HandleFunc("GET /api/v1/incidents", s.handleListIncidents)
 	s.mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
