@@ -30,6 +30,12 @@ func NewStore(pool *pgxpool.Pool, tree Tree) *Store {
 	return &Store{pool: pool, engine: NewEngine(tree)}
 }
 
+// WithGate 注入依赖证据门（core 侧实现 DepLookup）。
+func (s *Store) WithGate(l DepLookup) *Store {
+	s.engine = s.engine.WithGate(NewGate(l))
+	return s
+}
+
 func (s *Store) Engine() *Engine { return s.engine }
 
 // Resolve 实现 ticket.IncidentResolver：给定告警算出 incident 并落库。

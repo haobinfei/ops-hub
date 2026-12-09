@@ -99,6 +99,8 @@ export const api = {
   upsertServer: (hostname, payload) =>
     request(`/api/v1/assets/servers/${encodeURIComponent(hostname)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   listOwners: () => request('/api/v1/assets/owners'),
+  // 应用依赖（合并证据门的可见化）：谁在连哪个中间件
+  listDependencies: () => request('/api/v1/assets/dependencies'),
   listIdcs: () => request('/api/v1/assets/idcs'),
   upsertIdc: (name, payload) =>
     request(`/api/v1/assets/idcs/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(payload) }),

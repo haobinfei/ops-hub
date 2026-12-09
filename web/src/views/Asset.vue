@@ -20,6 +20,8 @@ const err = ref('');
 
 const middleware = ref([]);
 const nodes = ref([]);
+const deps = ref([]);
+const depsNote = ref('');
 const owners = ref([]);      // 可选负责人（平台用户）
 const idcs = ref([]);        // 机房字典
 // 安装时指定的机房：下拉选已有，或选「其它」手填。
@@ -53,6 +55,10 @@ async function load() {
     if (page.value.k === 'middleware') {
       const d = await api.listMiddleware();
       middleware.value = d.middleware || [];
+    } else if (page.value.k === 'deps') {
+      const d = await api.listDependencies();
+      deps.value = d.dependencies || [];
+      depsNote.value = d.note || '';
     } else if (page.value.k === 'nodes') {
       const d = await api.listNodes();
       nodes.value = d.nodes || [];
@@ -252,6 +258,59 @@ useEsc(() => !!installCmd.value, () => { installCmd.value = null; });
     <div v-else-if="loading" class="card"><StateBlock kind="loading" variant="table" :rows="5" /></div>
 
     <!-- 中间件 -->
+    <!-- 应用依赖：合并证据门的可见化 -->
+    <template v-else-if="page.k === 'deps'">
+      <div v-if="err" class="card">
+        <StateBlock kind="error" title="依赖关系加载失败" :desc="err">
+          <button class="btn ghost sm" @click="load">重试</button>
+        </StateBlock>
+      </div>
+      <div v-else-if="loading" class="card"><StateBlock kind="loading" variant="table" :rows="5" /></div>
+      <div v-else-if="!deps.length" class="card">
+        <StateBlock
+          kind="empty"
+          title="还没有依赖数据"
+          desc="依赖来自中间件 exporter 的连接指标（pg_stat_activity 等），每 5 分钟采集一次。没配 VictoriaMetrics 时这里会一直是空的。"
+        />
+      </div>
+      <div v-else class="card">
+        <div class="sec">
+          <h2>应用 → 中间件依赖</h2>
+          <span class="tiny">{{ deps.filter(d => d.fresh).length }} 条有效 / 共 {{ deps.length }} 条</span>
+        </div>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>应用</th><th style="width:110px">中间件类型</th><th>实例</th>
+                <th style="width:80px" class="num">连接数</th>
+                <th style="width:110px">来源</th><th style="width:130px">最近确认</th>
+                <th style="width:80px">状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="d in deps" :key="d.app_id + '/' + d.dep_kind + '/' + d.dep_id" :class="{ umuted: !d.fresh }">
+                <td class="mono">{{ d.app_id }}</td>
+                <td class="dim">{{ d.dep_kind }}</td>
+                <td class="mono">{{ d.dep_id }}</td>
+                <td class="mono num">{{ d.conns.toFixed(0) }}</td>
+                <td>
+                  <span class="pill" :class="d.source === 'pg_stat_activity' ? 'ok' : d.source === 'exporter_label' ? 'warn' : 'idle'">
+                    {{ d.source === 'pg_stat_activity' ? '实测连接' : d.source === 'exporter_label' ? '静态标签' : '人工登记' }}
+                  </span>
+                </td>
+                <td class="mono dim tiny">{{ d.last_seen }}</td>
+                <td>
+                  <span class="pill" :class="d.fresh ? 'run' : 'idle'">{{ d.fresh ? '有效' : '已过期' }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="tiny depsnote">{{ depsNote }}</p>
+      </div>
+    </template>
+
     <template v-else-if="page.k === 'middleware'">
       <div v-if="!middleware.length" class="card">
         <StateBlock kind="empty" title="没有发现中间件实例" desc="识别依据是命名空间（postgres / redis）。" />
@@ -555,3 +614,7 @@ useEsc(() => !!installCmd.value, () => { installCmd.value = null; });
     </UiDrawer>
   </div>
 </template>
+
+<style scoped>
+.depsnote { padding: 10px 18px 14px; line-height: 1.6; }
+</style>

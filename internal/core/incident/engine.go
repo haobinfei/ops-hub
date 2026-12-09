@@ -14,6 +14,7 @@ package incident
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -90,13 +91,22 @@ var levels = []string{"cluster", "node", "service", "namespace"}
 // 通过 Engine.Window 可调。
 const DefaultWindow = 2 * time.Hour
 
-// Engine 是有状态的（tree + 时间窗），并发安全：字段只读。
+// Engine 是有状态的（tree + 时间窗 + 证据门），并发安全：字段只读。
 type Engine struct {
 	tree   Tree
 	Window time.Duration
+	// gate 判断"共享资源是否真的服务了某个 app"。nil 时不做证据校验
+	// （等价于改造前行为）—— 这是有意的：没有依赖表不该让合并完全停摆。
+	gate *Gate
 }
 
 func NewEngine(tree Tree) *Engine { return &Engine{tree: tree, Window: DefaultWindow} }
+
+// WithGate 注入依赖证据门。
+func (e *Engine) WithGate(g *Gate) *Engine {
+	e.gate = g
+	return e
+}
 
 // MergeKey 计算一个 incident / 告警的合并键。
 //
@@ -138,6 +148,11 @@ func (e *Engine) Decide(ctx context.Context, in Alert, openIncidents []Incident)
 			continue
 		}
 		if !compatible(in, inc) {
+			continue
+		}
+		// 证据门：共享资源告警必须"确实服务了"对方，才允许关联。
+		// 这一条挡的是"两个不相干业务同时报警被并成一张"。
+		if !e.depAllowed(ctx, in, inc) {
 			continue
 		}
 		// 维度完全不重合、又不是跨 scope 的共享资源 → 不并（宁可多开一个实例）
@@ -191,6 +206,51 @@ func (e *Engine) Decide(ctx context.Context, in Alert, openIncidents []Incident)
 	d.LowConfidence = best.level == "namespace"
 	d.AnchorUp = e.moreRoot(ctx, in.Class, best.inc.Class)
 	return d
+}
+
+// depAllowed 用证据门校验"共享资源告警与该实例是否真的相关"。
+//
+// 只在涉及共享资源（dep 键）时校验：
+//   - 告警本身是 dep 类（DB 打满）→ 校验 dep 是否服务了实例对应的 service
+//   - 实例是 dep 类（根因先到）→ 校验 dep 是否服务了告警的 service
+//
+// 拿不到证据（gate 为 nil 或查不到表）时放行 —— 降级而不是停摆。
+func (e *Engine) depAllowed(ctx context.Context, in Alert, inc Incident) bool {
+	if e.gate == nil {
+		return true
+	}
+	if dep, _, ok := depOfAlert(in); ok {
+		return e.gate.Allow(ctx, dep, inc.Dims["service"])
+	}
+	if dep, _, ok := depOfMergeKey(inc.MergeKey); ok {
+		return e.gate.Allow(ctx, dep, in.Dims["service"])
+	}
+	return true
+}
+
+// depOfAlert 从告警里取依赖标识（scope=global 时才有）。
+func depOfAlert(a Alert) (dep, label string, ok bool) {
+	if a.Scope != scopeGlobal || a.Dep == "" {
+		return "", "", false
+	}
+	kind, id := SplitDep(a.Dep)
+	if kind == "" {
+		return "", "", false
+	}
+	return a.Dep, kind + ":" + id, true
+}
+
+// depOfMergeKey 从合并键里取依赖标识（dep:<kind>:<id>）。
+func depOfMergeKey(key string) (dep, label string, ok bool) {
+	if !strings.HasPrefix(key, "dep:") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(key, "dep:")
+	kind, id := SplitDep(rest)
+	if kind == "" {
+		return "", "", false
+	}
+	return rest, kind + ":" + id, true
 }
 
 // related 判断这条告警与实例之间有没有因果通路，返回依据边。

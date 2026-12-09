@@ -147,9 +147,10 @@ func dimsOf(ev AlertEvent) map[string]string {
 
 // depOf 判断这条告警指向的是不是"集群外共享资源"。
 //
-// 现在没有资源台账可查，只能按类别名与标签粗判：中间件类（postgresql/redis/mq）
-// 且没有 cluster 标签 → 当作共享资源，合并键 dep:<kind>:<id>。
-// 台账（core_iac_resources）接上后这里换成查表。
+// 优先用中间件标识标签（采集侧会打 middleware_kind / middleware）；
+// 没有标签时按规则名兜底粗判。它只决定"要不要用 dep 键"，
+// 至于"这个资源是否真的服务了对方"，由合并侧的依赖证据门（core_app_dependencies）
+// 校验 —— 两层分工：这里定身份，那里验关系。
 func depOf(ev AlertEvent) (dep string) {
 	kind := strings.TrimSpace(ev.Labels["middleware_kind"])
 	if kind == "" {

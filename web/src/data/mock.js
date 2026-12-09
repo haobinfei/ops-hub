@@ -119,6 +119,11 @@ export const PAGES = {
   // 服务器在前：这块的日常入口是「哪台机器出问题」，不是「哪个中间件」
   asset: [
     { k: 'nodes', n: '服务器', done: true },
+    { k: 'deps', n: '应用依赖', done: true, d: [
+      '谁在连哪个中间件：来自 pg_stat_activity 的实测连接，不是静态标签',
+      'fresh=false 表示超出有效期，合并判定不再采信',
+      '这一页决定「共享资源故障该不该并进业务故障」',
+    ]},
     { k: 'middleware', n: '中间件', done: true },
   ],
 };

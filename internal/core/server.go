@@ -111,6 +111,8 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		cache:       newIdentityCache(30 * time.Second),
 		agentNonces: newNonceCache(),
 	}
+	// 依赖证据门：用 core 自己的查询能力实现 —— 依赖表在 core 库里。
+	s.incidents.WithGate(depLookup{s})
 	s.routes()
 	return s, nil
 }
@@ -124,6 +126,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startReaper(ctx)
 	s.startFaultEval(ctx)
 	s.startIncidentExpire(ctx)
+	s.startDepCollect(ctx)
 	s.startOrphanAbsorb(ctx)
 }
 
@@ -160,6 +163,8 @@ func (s *Server) routes() {
 	// 故障实例（方案 B）：只读，供工单页显示"这次故障还有哪些单"
 	s.mux.HandleFunc("GET /api/v1/incidents", s.handleListIncidents)
 	s.mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
+	// 应用依赖：合并证据门的可见化（采集自 pg_stat_activity 等）
+	s.mux.HandleFunc("GET /api/v1/assets/dependencies", s.handleListDependencies)
 	s.mux.HandleFunc("GET /api/v1/assets", s.handleListAssets)
 	s.mux.HandleFunc("GET /api/v1/assets/middleware", s.handleListMiddleware)
 	s.mux.HandleFunc("GET /api/v1/assets/nodes", s.handleListNodes)
