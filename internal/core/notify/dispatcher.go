@@ -1,14 +1,19 @@
 package notify
 
-// 通知分发（PRD 02 · E3）：一次故障叫几次，是可以算出来的。
+// 通知分发（PRD 02 · E3）。告警层没有"团队"这个概念了：
 //
-// 三条规则决定了通知次数，而不是"有几个 app 出问题"：
-//   ① 只对**根因 incident** 发通知，不按告警逐条发（逐条 = 一个 DB 故障叫 11 次）
-//   ② 同一 (根因, 渠道, 接收人) 只叫一次，之后的变化折叠成"更新"
-//   ③ 电话只给根因值班，不给受影响方（否则 10 个 app 就是 10 通电话）
+//   - 一线只有一个值班面（运维 oncall），所有告警都进这里；
+//   - 研发不值班、不建单，只在"运维处理不了"时收到一条升级通知。
 //
-// 这个包不碰数据库、不碰具体渠道：Dedup 与 Sender 都是接口，
-// 好处是"10 个 app 依赖一个 DB 会叫几次"能写成测试断言，不用真发消息。
+// 所以次数不再由受影响团队数决定，而是：
+//
+//	1（运维值班）+ 1（是否升级）  × 渠道  × 2（firing / resolved）
+//
+// 十个 app 依赖同一个 DB、每个 app 再加两条规则，这个式子仍然是 2 ——
+// 这是"按 incident 聚合"而不是"按告警/按团队"发通知的全部收益。
+//
+// 这个包不碰数据库、不碰渠道：Dedup 与 Sender 都是接口，
+// 好处是"会叫几次"能写成测试断言，不用真发消息。
 
 import (
 	"context"
@@ -28,39 +33,46 @@ const (
 	ChannelPhone Channel = "phone"
 )
 
-// Kind 是消息类型。恢复通知单独去重，否则"恢复"会被当成重复的 firing 吞掉。
+// Kind 是消息类型。
 type Kind string
 
 const (
-	KindFiring   Kind = "firing"
-	KindUpdate   Kind = "update"
-	KindResolved Kind = "resolved"
+	KindFiring    Kind = "firing"
+	KindUpdate    Kind = "update"
+	KindEscalated Kind = "escalated" // 运维处理不了，上升研发
+	KindResolved  Kind = "resolved"
 )
 
-// Recipient 是一个接收者。ID 建议用用户 id 或团队值班组 id，
-// 同一人被多个团队引用时按 ID 去重 —— 算出的是"打扰了几个人"。
+// Role 决定"这条消息发给谁"：一线值班还是研发。
+type Role string
+
+const (
+	RoleOncall Role = "oncall"
+	RoleDev    Role = "dev"
+)
+
+// Recipient 是一个接收者。ID 用值班组或 IM 群 id —— 不是个人，
+// 因为告警层没有"谁负责这个 app"的路由概念了（app_owner 只用于展示与升级清单）。
 type Recipient struct {
 	ID       string
-	Team     string
+	Role     Role
 	Channels []Channel
 }
 
 // Affected 是一个受影响的应用（子 incident 的锚点）。
 type Affected struct {
-	App  string
-	Team string
+	App   string
+	Owner string // 研发侧看到"找谁"，但不参与路由
 }
 
 // Event 是一次通知事件，由 incident 侧生成。
 type Event struct {
-	RootID   string // 根因 incident id
-	RootTeam string // 根因归属团队（值班组）
-	RootName string // 便于拼消息
-	Kind     Kind
-	Affected []Affected // 当前受影响的全部应用
-	// NewlyAffected 只在 KindUpdate 时用：这次新增了谁，只通知这些团队
-	NewlyAffected []Affected
-	At            time.Time
+	RootID      string
+	RootName    string
+	Kind        Kind
+	Affected    []Affected
+	NewAffected []Affected // 只在 KindUpdate 时用
+	At          time.Time
 }
 
 // Message 是发给某个接收者的内容。
@@ -78,7 +90,7 @@ type Dedup interface {
 	Mark(ctx context.Context, key string) error
 }
 
-// Sender 真正把消息发出去（IM webhook / 电话网关）。测试里用 recorder。
+// Sender 真正把消息发出去（IM webhook / 电话网关）。
 type Sender interface {
 	Send(ctx context.Context, ch Channel, to Recipient, msg Message) error
 }
@@ -91,116 +103,82 @@ type Result struct {
 	ByRecip   map[string]int
 }
 
-// Dispatcher 按上面的三条规则把事件分发给接收者。
+// Dispatcher 按角色把事件分发给接收者。
 type Dispatcher struct {
 	Sender Sender
 	Dedup  Dedup
-	// PhoneOnlyForRoot 默认 true：电话只打给根因值班组
-	PhoneOnlyForRoot bool
+	// PhoneOnlyOncall 默认 true：电话只打一线值班，研发只收 IM
+	PhoneOnlyOncall bool
 }
 
 // Dispatch 分发一次事件。同一事件重复调用是幂等的（靠 Dedup）。
 func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipient) (Result, error) {
 	res := Result{ByChannel: map[Channel]int{}, ByRecip: map[string]int{}}
-	byTeam := map[string][]Recipient{}
-	for _, r := range recipients {
-		if r.ID == "" {
-			continue
-		}
-		byTeam[r.Team] = append(byTeam[r.Team], r)
-	}
 
-	type job struct {
-		rec Recipient
-		ch  Channel
-		msg Message
-		key string
-	}
-	var jobs []job
-
-	addAll := func(recs []Recipient, msg Message, forRoot bool) {
-		for _, r := range recs {
-			for _, ch := range effectiveChannels(r.Channels, forRoot, d.PhoneOnlyForRoot) {
-				jobs = append(jobs, job{
-					rec: r, ch: ch, msg: msg,
-					key: dedupKey(ev, r.ID, ch),
-				})
-			}
-		}
-	}
-
+	role := RoleOncall
+	allowPhone := true
+	var title, body string
 	switch ev.Kind {
 	case KindFiring:
-		// ① 根因：通知根因团队（电话也打）
-		addAll(byTeam[ev.RootTeam], Message{
-			RootID: ev.RootID, Kind: KindFiring,
-			Title: fmt.Sprintf("根因故障：%s", ev.RootName),
-			Body:  firingBody(ev),
-		}, true)
-
-		// ② 每个受影响团队一条摘要，不给电话
-		for _, team := range teamsOf(ev.Affected, ev.RootTeam) {
-			addAll(byTeam[team], Message{
-				RootID: ev.RootID, Kind: KindFiring,
-				Title: fmt.Sprintf("受 %s 影响", ev.RootName),
-				Body:  affectedBody(ev, team),
-			}, false)
-		}
-
+		// 根因：只通知一线值班（一条消息带全部受影响应用）
+		title = fmt.Sprintf("故障：%s", ev.RootName)
+		body = fmt.Sprintf("%s 于 %s 判定为根因，受影响 %d 个应用：%s。处置入口是根因实例的时间线。",
+			ev.RootName, ev.At.Format("15:04"), len(ev.Affected), appList(ev.Affected, 8))
 	case KindUpdate:
-		// 只有影响面变化才发，且只发新增受影响方的团队
-		for _, team := range teamsOf(ev.NewlyAffected, ev.RootTeam) {
-			addAll(byTeam[team], Message{
-				RootID: ev.RootID, Kind: KindUpdate,
-				Title: fmt.Sprintf("新增受影响：%s", ev.RootName),
-				Body:  affectedBody(ev, team),
-			}, false)
-		}
-
+		// 影响面扩大：只发一线值班，不惊动研发
+		title = fmt.Sprintf("影响扩大：%s", ev.RootName)
+		body = fmt.Sprintf("新增受影响应用：%s（累计 %d 个）。",
+			appList(ev.NewAffected, 8), len(ev.Affected))
+	case KindEscalated:
+		// 运维处理不了 → 研发收通知，不建单、不值班
+		role, allowPhone = RoleDev, false
+		title = fmt.Sprintf("研发介入：%s", ev.RootName)
+		body = fmt.Sprintf("运维已确认需要研发介入（%s）。受影响应用：%s。根因与时间线在根因实例上，处置仍由运维牵头。",
+			ev.RootName, ownerList(ev.Affected, 8))
 	case KindResolved:
-		// 恢复：发给之前被叫过的人（根因 + 受影响团队），一次收尾
-		addAll(byTeam[ev.RootTeam], Message{
-			RootID: ev.RootID, Kind: KindResolved,
-			Title: fmt.Sprintf("已恢复：%s", ev.RootName),
-			Body:  resolvedBody(ev),
-		}, false)
-		for _, team := range teamsOf(ev.Affected, ev.RootTeam) {
-			addAll(byTeam[team], Message{
-				RootID: ev.RootID, Kind: KindResolved,
-				Title: fmt.Sprintf("已恢复：%s", ev.RootName),
-				Body:  resolvedBody(ev),
-			}, false)
-		}
+		title = fmt.Sprintf("已恢复：%s", ev.RootName)
+		body = fmt.Sprintf("%s 已恢复，受影响的 %d 个应用应随之恢复；如仍有异常，可能不是同一个根因。",
+			ev.RootName, len(ev.Affected))
+	default:
+		return res, fmt.Errorf("未知事件类型 %q", ev.Kind)
 	}
 
-	for _, j := range jobs {
-		seen, err := d.Dedup.Seen(ctx, j.key)
-		if err != nil {
-			return res, err
-		}
-		if seen {
-			res.Skipped++
+	for _, r := range recipients {
+		if r.ID == "" || r.Role != role {
 			continue
 		}
-		if err := d.Sender.Send(ctx, j.ch, j.rec, j.msg); err != nil {
-			return res, err
+		for _, ch := range effectiveChannels(r.Channels, allowPhone, d.PhoneOnlyOncall) {
+			key := dedupKey(ev, r.ID, ch)
+			seen, err := d.Dedup.Seen(ctx, key)
+			if err != nil {
+				return res, err
+			}
+			if seen {
+				res.Skipped++
+				continue
+			}
+			if err := d.Sender.Send(ctx, ch, r, Message{
+				RootID: ev.RootID, Kind: ev.Kind, Title: title, Body: body, Channels: r.Channels,
+			}); err != nil {
+				return res, err
+			}
+			if err := d.Dedup.Mark(ctx, key); err != nil {
+				return res, err
+			}
+			res.Sent++
+			res.ByChannel[ch]++
+			res.ByRecip[r.ID]++
 		}
-		if err := d.Dedup.Mark(ctx, j.key); err != nil {
-			return res, err
-		}
-		res.Sent++
-		res.ByChannel[j.ch]++
-		res.ByRecip[j.rec.ID]++
 	}
 	return res, nil
 }
 
-// effectiveChannels 落地一条规则：电话只给根因值班组。
-func effectiveChannels(chs []Channel, forRoot, phoneOnlyForRoot bool) []Channel {
+// effectiveChannels 落地一条规则：电话只打一线值班，研发只收 IM。
+func effectiveChannels(chs []Channel, allowPhone, phoneOnlyOncall bool) []Channel {
 	if len(chs) == 0 {
 		return []Channel{ChannelIM}
 	}
-	if !phoneOnlyForRoot || forRoot {
+	if allowPhone || !phoneOnlyOncall {
 		return chs
 	}
 	out := make([]Channel, 0, len(chs))
@@ -215,18 +193,39 @@ func effectiveChannels(chs []Channel, forRoot, phoneOnlyForRoot bool) []Channel 
 	return out
 }
 
-// dedupKey 的粒度是 (根因 incident, 接收人, 渠道, 事件类型)。
+// dedupKey 的粒度是 (根因 incident, 接收者, 渠道, 事件类型)。
 // 不含受影响应用集合：影响面变化走 KindUpdate 单独去重，否则一次故障会随
 // 每个新症状重复叫人。
 func dedupKey(ev Event, recipientID string, ch Channel) string {
 	return strings.Join([]string{ev.RootID, recipientID, string(ch), string(ev.Kind)}, "|")
 }
 
-// scopeHash 用来判断"影响面是否变化"。调用方在生成 KindUpdate 前用它比对。
+// EscalationPolicy 是一线多久没"确认"就上升研发。
+type EscalationPolicy struct {
+	After time.Duration
+}
+
+// DefaultEscalationAfter 默认 15 分钟。用「未确认」（acknowledged_at 为空）而不是
+// 「未解决」作为判据：解决一次故障通常要几十分钟，用未解决会变成"人人都在升级"。
+const DefaultEscalationAfter = 15 * time.Minute
+
+// Due 判断一张单该不该升级。ackAt 非零表示运维已经确认在看（不升级）。
+func (p EscalationPolicy) Due(openedAt, ackAt, now time.Time) bool {
+	after := p.After
+	if after <= 0 {
+		after = DefaultEscalationAfter
+	}
+	if !ackAt.IsZero() || openedAt.IsZero() {
+		return false
+	}
+	return now.Sub(openedAt) >= after
+}
+
+// scopeHash 用来判断"影响面是否变化"。调用方生成 KindUpdate 前用它比对。
 func scopeHash(as []Affected) string {
 	keys := make([]string, 0, len(as))
 	for _, a := range as {
-		keys = append(keys, a.App+"@"+a.Team)
+		keys = append(keys, a.App)
 	}
 	sort.Strings(keys)
 	sum := sha256.Sum256([]byte(strings.Join(keys, ",")))
@@ -238,52 +237,42 @@ func ScopeChanged(prevHash string, as []Affected) bool {
 	return prevHash != scopeHash(as)
 }
 
-func teamsOf(as []Affected, skip string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, a := range as {
-		if a.Team == "" || a.Team == skip || seen[a.Team] {
-			continue
-		}
-		seen[a.Team] = true
-		out = append(out, a.Team)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func firingBody(ev Event) string {
-	return fmt.Sprintf("%s 于 %s 判定为本次故障的根因；受影响 %d 个应用（%s）。",
-		ev.RootName, ev.At.Format("15:04"), len(ev.Affected), appList(ev.Affected, 5))
-}
-
-func affectedBody(ev Event, team string) string {
-	var mine []Affected
-	for _, a := range ev.Affected {
-		if a.Team == team {
-			mine = append(mine, a)
-		}
-	}
-	return fmt.Sprintf("根因是 %s（%s）。你负责的 %d 个应用受影响：%s。处置细节见根因实例，不用重复排查。",
-		ev.RootName, ev.RootTeam, len(mine), appList(mine, 8))
-}
-
-func resolvedBody(ev Event) string {
-	return fmt.Sprintf("%s 已恢复，受影响的 %d 个应用应随之恢复；如仍有异常，可能不是同一个根因。",
-		ev.RootName, len(ev.Affected))
-}
-
 func appList(as []Affected, max int) string {
 	names := make([]string, 0, len(as))
 	for _, a := range as {
 		names = append(names, a.App)
 	}
 	sort.Strings(names)
-	if len(names) > max {
-		return strings.Join(names[:max], "、") + fmt.Sprintf(" 等 %d 个", len(names))
-	}
 	if len(names) == 0 {
 		return "无"
 	}
+	if len(names) > max {
+		return strings.Join(names[:max], "、") + fmt.Sprintf(" 等 %d 个", len(names))
+	}
 	return strings.Join(names, "、")
+}
+
+// ownerList 给研发看的清单：应用名（负责人），去重后按名字排序。
+func ownerList(as []Affected, max int) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, a := range as {
+		s := a.App
+		if a.Owner != "" {
+			s += "（" + a.Owner + "）"
+		}
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return "无"
+	}
+	if len(out) > max {
+		return strings.Join(out[:max], "、") + fmt.Sprintf(" 等 %d 个", len(out))
+	}
+	return strings.Join(out, "、")
 }
