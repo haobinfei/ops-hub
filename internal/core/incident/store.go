@@ -176,6 +176,7 @@ func (s *Store) touch(ctx context.Context, in Alert, d Decision) error {
 			UPDATE core_incidents
 			SET fault_class = $2, anchor_level = $3, dims = $4, scope = $5,
 			    merge_key = $6, alert_count = alert_count + 1,
+			    anchor_up_count = anchor_up_count + 1,
 			    updated_at = now(), merge_decision = $7
 			WHERE id = $1`,
 			d.IncidentID, in.Class, anchorLevel(in), dims, scope, d.MergeKey, decision)

@@ -67,11 +67,23 @@ type AlertMetrics struct {
 		OrphansOpen       int     `json:"orphans_open"`
 		OrphanOldestHours float64 `json:"orphan_oldest_hours"`
 		MissingAppRate    float64 `json:"missing_app_rate"`
+		// MissingDimRate 是「维度取不到」的比例（US-205）：合并要有 cluster/node/
+		// service 才能定位，取不到时引擎会静默回退（退到 namespace 或干脆不合并），
+		// 而这件事目前没有任何可见性 —— 静默失效最危险（原则 4）。
+		// 口径：窗口内触发事件里，cluster 标签为空的占比。cluster 是硬边界，
+		// 它缺失是最该被看见的一种。
+		MissingDimRate float64 `json:"missing_dim_rate"`
+		// LowConfidence 是按 namespace 弱兜底合并的实例数（PRD 05 待办 #7）：
+		// 这类合并最容易被误判成"同 namespace 就是同故障"。
+		LowConfidence int `json:"low_confidence"`
+		// AnchorUpCount 是窗口内锚点被上移的次数（US-703）。升级太频繁 = 分诊不准。
+		AnchorUpCount int `json:"anchor_up_count"`
 	} `json:"health"`
 
 	Notes []string `json:"notes"`
 
 	missingApp int // 窗口内没打 app_id 的触发事件数，只用来算 MissingAppRate
+	missingDim int // 窗口内没打 cluster 的触发事件数，只用来算 MissingDimRate
 }
 
 type alertMetricsCache struct {
@@ -145,7 +157,7 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 	}
 	raw, _ := json.Marshal(reMap)
 
-	// 2) 漏斗总量：一次扫窗口内触发事件，同时算「被抑制」和「缺 app 标签」
+	// 2) 漏斗总量：一次扫窗口内触发事件，同时算「被抑制」「缺 app 标签」「缺 cluster」
 	err = s.db.QueryRow(ctx, `
 		SELECT count(*)::int,
 		       count(*) FILTER (WHERE EXISTS (
@@ -155,10 +167,11 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 		             AND (s.team = '' OR e.busi_group_id = s.team)
 		             AND (s.label_key = '' OR COALESCE(e.labels ->> s.label_key, '') = s.label_value)
 		       ))::int,
-		       count(*) FILTER (WHERE e.app_id = '')::int
+		       count(*) FILTER (WHERE e.app_id = '')::int,
+		       count(*) FILTER (WHERE COALESCE(e.labels ->> 'cluster', '') = '')::int
 		FROM core_alert_events e
 		WHERE e.status = 'firing' AND e.at >= $1`, since, string(raw),
-	).Scan(&m.Funnel.AlertEvents, &m.Funnel.Silenced, &m.missingApp)
+	).Scan(&m.Funnel.AlertEvents, &m.Funnel.Silenced, &m.missingApp, &m.missingDim)
 	if err != nil {
 		return nil, fmt.Errorf("统计触发事件: %w", err)
 	}
@@ -285,15 +298,47 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 		return nil, fmt.Errorf("统计孤儿单: %w", err)
 	}
 	if m.Funnel.AlertEvents > 0 {
-		m.Health.MissingAppRate = float64(m.missingApp) / float64(m.Funnel.AlertEvents)
+		m.Health.MissingAppRate = ratio(m.missingApp, m.Funnel.AlertEvents)
+		m.Health.MissingDimRate = ratio(m.missingDim, m.Funnel.AlertEvents)
+	}
+
+	// 7) 低置信合并与锚点升级（US-703 与 PRD 05 待办 #7）
+	//
+	// 低置信：merge_decision 里 low_confidence=true 的实例。这个字段是本次的
+	// 最近一次决策，只统计"最近一次靠 namespace 兜底"的实例 —— 够回答
+	// "现在有多少活实例是弱兜底来的"，不追求历史全量（那需要事件表）。
+	if err := s.db.QueryRow(ctx, `
+		SELECT count(*)::int FROM core_incidents
+		WHERE status = 'open'
+		  AND (merge_decision ->> 'low_confidence') = 'true'`,
+	).Scan(&m.Health.LowConfidence); err != nil {
+		return nil, fmt.Errorf("统计低置信合并: %w", err)
+	}
+	// 锚点升级次数：窗口内活动的实例上的累加值（anchor_up_count 见迁移 0043）
+	if err := s.db.QueryRow(ctx, `
+		SELECT COALESCE(sum(anchor_up_count), 0)::int FROM core_incidents
+		WHERE updated_at >= $1`, since).Scan(&m.Health.AnchorUpCount); err != nil {
+		return nil, fmt.Errorf("统计锚点升级: %w", err)
 	}
 
 	m.Notes = []string{
 		"「被合并」目前只统计证据孤儿单并入宿主（merged_into）；incident 合并要等 M1。",
 		"误抑制率 / 合并准确率需要人工标记「并错了 / 不该抑制」，入口还没做，这里不给估算值。",
 		"「被抑制」按事件发生时刻是否落在静默窗口内判定，不看静默当前是否生效。",
+		"「缺 cluster 率」是硬边界缺失的占比（US-205）：cluster 缺失时引擎会静默回退或不合并，这里把它显式暴露出来。",
 	}
 	return m, nil
+}
+
+// ratio 安全求比：分母为 0 时返回 0（不是 NaN）。
+//
+// 抽成函数是为了让"除零"这一条能被测试钉住 —— 度量最怕口径含糊，
+// 而这个值会直接乘以 100 显示在页面上，NaN 会渲染成"NaN%"。
+func ratio(part, total int) float64 {
+	if total <= 0 {
+		return 0
+	}
+	return float64(part) / float64(total)
 }
 
 // silenceRegexps 把窗口内可能覆盖到的静默的 glob 模式转成正则（pattern → regexp）。

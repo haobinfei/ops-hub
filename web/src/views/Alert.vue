@@ -69,7 +69,21 @@ async function loadMetrics() {
   mLoading.value = true;
   mErr.value = '';
   try {
-    metrics.value = await api.alertMetrics(7);
+    const d = await api.alertMetrics(7);
+    // 归一：老后端不返回 missing_dim_rate / low_confidence / anchor_up_count，
+    // 直接算 undefined*100 会显示成 NaN（本项目 12-09 有过同类"页面显示异常值"的教训）。
+    // health 整体可能缺 → 补一个全零的对象，下面模板就能无条件读。
+    if (d && d.health) {
+      d.health = {
+        orphans_open: d.health.orphans_open || 0,
+        orphan_oldest_hours: d.health.orphan_oldest_hours || 0,
+        missing_app_rate: d.health.missing_app_rate || 0,
+        missing_dim_rate: d.health.missing_dim_rate || 0,
+        low_confidence: d.health.low_confidence || 0,
+        anchor_up_count: d.health.anchor_up_count || 0,
+      };
+    }
+    metrics.value = d;
   } catch (e) {
     mErr.value = e.message || '度量接口不可用';
     metrics.value = null;
@@ -470,6 +484,16 @@ watch([tplKind, tplSeverity], loadTemplate);
               孤儿单未吸收 <b>{{ metrics.health.orphans_open }}</b> 张<template v-if="metrics.health.orphan_oldest_hours">（最久 {{ metrics.health.orphan_oldest_hours.toFixed(1) }} 小时）</template>
               · 触发事件里没打 app_id 的占 {{ (metrics.health.missing_app_rate * 100).toFixed(0) }}%。
             </template>
+          </p>
+          <!-- 健康度（US-205 / US-703）：维度缺失、低置信合并、锚点升级。
+               这几项都是「静默失效」的可见化 —— 取不到维度时引擎会静默回退或不合并，
+               不给这些数字，值班就不知道合并其实一直在降级。 -->
+          <p v-if="metrics?.health" class="tiny funnelnote">
+            维度健康度：缺 cluster 的触发事件占
+            <b :class="metrics.health.missing_dim_rate > 0.2 ? 'c-warn' : ''">{{ (metrics.health.missing_dim_rate * 100).toFixed(0) }}%</b>
+            （cluster 是合并硬边界，缺失时引擎静默回退或不合并）
+            · 低置信合并（按 namespace 兜底）<b>{{ metrics.health.low_confidence }}</b> 个活实例
+            · 窗口内锚点升级 <b>{{ metrics.health.anchor_up_count }}</b> 次。
           </p>
         </template>
       </div>
