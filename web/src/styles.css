@@ -243,6 +243,16 @@ tbody tr:hover{background:var(--surface-2)}
 .fold summary{cursor:pointer}
 .quote{margin-top:6px;border-left:2px solid var(--border);padding-left:10px}
 .snap{margin:2px 4px 2px 0}
+/* 重跑前后的证据差异：新增的规则用暖色标出来，没新增时压成灰字
+   ——「没有新增」也是一条结论（结论应保持一致），值得说但不必喧哗 */
+.snapdiff{margin-top:4px}
+.snapdiff b{font-variant-numeric:tabular-nums}
+/* 待复核：已采纳的结论遇上锚点升级。用左边框 + 底色让它在一屏里能被找到，
+   因为它的含义是「你之前认可的东西可能已经不对了」 */
+.review{margin-top:8px;padding:8px 10px;border-left:3px solid var(--warn);
+  background:var(--warn-soft);border-radius:var(--r-sm);font-size:var(--fs-cap);line-height:1.6}
+.review b{color:var(--warn)}
+.review .btn{margin-top:6px}
 .evlist{margin:8px 0 0 16px;padding:0;font-size:var(--fs-cap)}
 .evlist li{margin-bottom:6px}
 .break{word-break:break-all;margin-top:2px}

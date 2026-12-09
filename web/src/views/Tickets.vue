@@ -353,6 +353,24 @@ function evidenceRows(f) {
 }
 const durationOf = (f) => (f.duration_ms > 0 ? `${(f.duration_ms / 1000).toFixed(1)}s` : '—');
 
+// 重跑原因（后端 rca.ReasonLabel 的同款文案）。两个口径不一致的话，
+// 同一个原因在时间线和这里会显示成两种说法，用户会以为不是一件事。
+const REASON_LABEL = {
+  merge: '并入新告警',
+  anchor_up: '锚点升级',
+  stale: '证据变化补偿',
+  manual: '人工触发',
+};
+const reasonLabel = (r) => REASON_LABEL[r] || '证据变化';
+// 悬停说明：光有「重跑 · 锚点升级」这五个字，看不懂为什么要重跑
+const rerunHint = (f) =>
+  ({
+    merge: '同一故障实例又并进来新告警，证据变多了，重跑一次让结论跟上',
+    anchor_up: '锚点升级（根因类别上移），结论的前提已变',
+    stale: '上次调查期间证据有变化，跑完后自动补了一次',
+    manual: '人工触发',
+  }[f.rerun_reason] || '证据变化触发重跑');
+
 const KIND_META = {
   create: { label: '建单', cls: 'run' },
   claim: { label: '认领', cls: 'run' },
@@ -622,7 +640,30 @@ watch(
             <span v-if="f.accepted_at" class="pill ok">已采纳</span>
             <!-- 真假判定比候选根因本身更该先看到：决定下一步是修系统还是调阈值 -->
             <span v-if="VERDICT[f.verdict]" class="pill" :class="VERDICT[f.verdict].cls">{{ VERDICT[f.verdict].label }}</span>
+            <!-- 重跑链：为什么又跑了一遍。不说清楚的话，用户看到重复条目
+                 会以为是 bug 或重复扣费。 -->
+            <span v-if="f.rerun_reason" class="pill idle" :title="rerunHint(f)">
+              重跑 · {{ reasonLabel(f.rerun_reason) }}
+            </span>
+            <!-- stale：跑的过程中证据又变了，跑完会补一次 -->
+            <span v-if="f.stale" class="pill warn" title="本次调查开始后证据又变了，跑完会自动补一次">
+              证据已变化
+            </span>
           </div>
+
+          <!-- 待复核：已采纳的结论遇上锚点升级。这是「不自动覆盖」这条约束
+               在界面上的落点 —— 必须显眼，否则人不知道自己的结论已经可能过时。 -->
+          <div v-if="f.needs_review" class="review">
+            <b>这条结论待复核</b>
+            <div class="tiny">
+              采纳之后锚点升级了（根因类别变了），结论可能不再成立。
+              系统<strong>没有</strong>自动覆盖 —— 需要你确认是否重新分析。
+            </div>
+            <button v-if="rcaEnabled" class="btn ghost sm" :disabled="rcaBusy" @click="runRCA">
+              重新分析
+            </button>
+          </div>
+
           <div v-if="f.status === 'failed'" class="tiny err">{{ f.error }}</div>
           <template v-else-if="f.analysis">
             <div class="pre">{{ plain(f.summary) }}</div>
@@ -633,6 +674,17 @@ watch(
             <div v-if="(f.alert_snapshot || []).length" class="tiny">
               本次结论基于 {{ f.alert_snapshot.length }} 条告警：
               <span v-for="(a, i) in f.alert_snapshot" :key="i" class="pill idle snap">[{{ a.severity || '—' }}] {{ a.rule }}</span>
+            </div>
+            <!-- 重跑前后的证据差异（US-406）：真正有用的是「多了什么」，
+                 两个数字并排只是背景。新增的规则单独列出来。 -->
+            <div v-if="f.rerun_of" class="tiny snapdiff">
+              比上次调查
+              <b>{{ f.alert_count || 0 }}</b> 条
+              <template v-if="(f.new_rules || []).length">
+                ，新增
+                <span v-for="(r, i) in f.new_rules" :key="i" class="pill warn snap">+{{ r }}</span>
+              </template>
+              <template v-else>，没有新增告警（结论应保持一致）</template>
             </div>
             <details class="fold">
               <summary class="tiny">证据 {{ (f.evidence || []).length }} 条 · 耗时 {{ durationOf(f) }}</summary>

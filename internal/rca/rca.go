@@ -73,6 +73,12 @@ type Config struct {
 	// FaultTree 规则树（只读）：用来按因果边反查他队的上游告警。
 	// nil = 不做跨团队上游关联（RCA 仍可用，只是证据少一块）。
 	FaultTree *faulttree.Resolver
+	// RerunDebounce / RerunWindow / RerunMaxPerWindow 是重跑配额（US-405，
+	// 见 rerun.go 的 DefaultBudget）。0 = 用默认值（90s / 30min / 2 次）。
+	// 允许配置是因为合适值取决于告警密度与模型预算，写死会两头不讨好。
+	RerunDebounce     time.Duration
+	RerunWindow       time.Duration
+	RerunMaxPerWindow int
 }
 
 // Finding 一次调查的结果快照。
@@ -105,6 +111,57 @@ type Finding struct {
 	// 空串表示老数据或模型没给——**不能当 real_incident 用**，两者语义相反：
 	// 前者含义不明，后者是「确认要处理」。
 	Verdict string `json:"verdict"`
+	// Stale：调查跑起来之后证据又变了，跑完会补一次（场景 C）。
+	// 页面要显示出来 —— 否则用户看到「又跑了一遍」，不知道是被什么触发的。
+	Stale bool `json:"stale"`
+	// RerunReason 本次重跑的触发原因（merge / anchor_up / stale / manual）。
+	RerunReason string `json:"rerun_reason"`
+	// RerunOf 上一次调查的 id。非空表示这是一次重跑，可用于「上次 N 条 /
+	// 这次 M 条」的证据对比（US-406）。
+	RerunOf string `json:"rerun_of"`
+	// NeedsReview：已采纳的结论遇上锚点升级，结论可能过时，等人工复核。
+	// 它是**不自动覆盖**这条约束在界面上的落点 —— 必须显眼。
+	NeedsReview bool `json:"needs_review"`
+	// AlertCount 本次调查冻结的告警条数（alert_snapshot 的长度）。
+	// 单独给一个数是为了让列表页不必解析整个快照就能显示「基于 N 条告警」。
+	AlertCount int `json:"alert_count"`
+	// NewRules 相比上一次调查**新增**的告警规则名（US-406 的「上次 N 条 /
+	// 这次 M 条」里，真正有价值的是「多了什么」而不是两个数字）。
+	//
+	// 在服务端算：前端要拿它得遍历两个快照做集合差，纯前端做会让
+	// 「第一次调查」和「重跑」两条路径的逻辑分叉，容易只在其中一条上出错。
+	NewRules []string `json:"new_rules,omitempty"`
+}
+
+// computeNewRules 对比两次调查的告警快照，返回本次新增的规则名。
+//
+// 用规则名而不是 fingerprint 做键：快照里只存了 rule/target/severity
+// （见 alertSnapshotRows），而且运维关心的是「多了一种告警」而非
+// 「多了哪一条实例」。同规则多条时去重。
+//
+// 首次调查（prev 为空）：返回 nil —— 不是"新增了全部"，那会把
+// 首次调查显示成一屏红色。
+func computeNewRules(prev, cur []map[string]any) []string {
+	if len(prev) == 0 || len(cur) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(prev))
+	for _, a := range prev {
+		if r, _ := a["rule"].(string); r != "" {
+			seen[r] = true
+		}
+	}
+	var out []string
+	added := make(map[string]bool)
+	for _, a := range cur {
+		r, _ := a["rule"].(string)
+		if r == "" || seen[r] || added[r] {
+			continue
+		}
+		added[r] = true
+		out = append(out, r)
+	}
+	return out
 }
 
 // Accepted 是否已被采纳为结论。
@@ -247,19 +304,25 @@ func (s *Service) eligibleSeverities() []string {
 
 const findingCols = `id::text, ticket_id::text, trigger, status, model, analysis, evidence, error,
                      duration_ms, requested_by, started_at, finished_at, accepted_by, accepted_at,
-                     alert_snapshot, verdict`
+                     alert_snapshot, verdict, stale, rerun_reason, rerun_of::text, needs_review,
+                     jsonb_array_length(alert_snapshot)`
 
 func scanFinding(row pgx.Row) (*Finding, error) {
 	var f Finding
 	var evidence, snapshot []byte
+	var rerunOf *string
 	err := row.Scan(&f.ID, &f.TicketID, &f.Trigger, &f.Status, &f.Model, &f.Analysis,
 		&evidence, &f.Error, &f.DurationMs, &f.RequestedBy, &f.StartedAt, &f.FinishedAt,
-		&f.AcceptedBy, &f.AcceptedAt, &snapshot, &f.Verdict)
+		&f.AcceptedBy, &f.AcceptedAt, &snapshot, &f.Verdict,
+		&f.Stale, &f.RerunReason, &rerunOf, &f.NeedsReview, &f.AlertCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if rerunOf != nil {
+		f.RerunOf = *rerunOf
 	}
 	_ = json.Unmarshal(evidence, &f.Evidence)
 	_ = json.Unmarshal(snapshot, &f.AlertSnapshot)
@@ -273,6 +336,14 @@ func scanFinding(row pgx.Row) (*Finding, error) {
 }
 
 // List 一张单的全部调查记录，最新的在前。
+//
+// 顺带算两件列表页需要、但只看单条记录算不出来的事：
+//   - NewRules：相比**上一次**调查新增了哪些规则（依赖上一条的记录，见下）
+//   - Brief：精简结论
+//
+// 为什么在这里算而不是让前端做：前端拿到的是一个数组，它可以自己两两比较。
+// 但那意味着同样的逻辑要在前端再写一遍（还容易写成「和最新比」而不是
+// 「和上一次比」）。服务端本来就握有完整序列，顺手算掉。
 func (s *Service) List(ctx context.Context, ticketID string) ([]Finding, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+findingCols+`
 		FROM rca_finding WHERE ticket_id = $1 ORDER BY started_at DESC, id DESC`, ticketID)
@@ -290,7 +361,17 @@ func (s *Service) List(ctx context.Context, ticketID string) ([]Finding, error) 
 		f.Brief = f.Summary()
 		out = append(out, *f)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 列表是最新在前，所以「上一次」是 index+1。
+	// 比「上一次」而不是「最新」：重跑链上每一跳都该显示它自己那一步
+	// 新增了什么，否则历史记录上的差异标注会全部相同、失去意义。
+	for i := 0; i+1 < len(out); i++ {
+		out[i].NewRules = computeNewRules(out[i+1].AlertSnapshot, out[i].AlertSnapshot)
+	}
+	return out, nil
 }
 
 func (s *Service) get(ctx context.Context, id string) (*Finding, error) {
@@ -302,7 +383,24 @@ func (s *Service) get(ctx context.Context, id string) (*Finding, error) {
 // 与自动触发的区别只有两点：触发人记进 requested_by、不受 RCA_MIN_SEVERITY
 // 限制（值班人自己判断这次值得查）。防连点靠 rca_finding 上的唯一索引。
 func (s *Service) Trigger(ctx context.Context, ticketID, actor string) (string, error) {
-	return s.trigger(ctx, ticketID, "manual", actor, 0)
+	id, err := s.trigger(ctx, ticketID, "manual", actor, 0)
+	if err != nil {
+		return id, err
+	}
+	// 人点了「重新分析」= 回应了「结论待复核」这个请求，把标记清掉。
+	//
+	// 注意清的是**这张单上已有的**标记，不是刚新建的这条（那条的
+	// needs_review 本来就是 false）—— 写在新 id 上等于什么都没做，
+	// 是那种"代码在这、永远不生效"的错。
+	//
+	// 不清的后果：标记只能加不能减，这张单一辈子挂着「待复核」，
+	// 很快就会被无视，也就失去了提醒作用。
+	if _, e := s.db.Exec(ctx, `
+		UPDATE rca_finding SET needs_review = false
+		WHERE ticket_id = $1 AND needs_review = true`, ticketID); e != nil {
+		logx.Error("清除待复核标记失败", "err", e, "ticket", ticketID)
+	}
+	return id, nil
 }
 
 func (s *Service) trigger(ctx context.Context, ticketID, trigger, actor string, delay time.Duration) (string, error) {
@@ -386,6 +484,7 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 	go func() {
 		// 启动先跑一轮：重启期间新建的单也要被补上
 		s.enqueueNew(ctx)
+		s.rerunDue(ctx)
 		s.runDue(ctx)
 		t := time.NewTicker(interval)
 		defer t.Stop()
@@ -404,6 +503,10 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 				}()
 			}
 			s.enqueueNew(ctx)
+			// 重跑扫描放在 runDue 之前：它只插 pending、不跑模型，
+			// 轻且快。排在前面能让「证据刚变的单」尽早进入这一轮的领取范围，
+			// 而不是白等 5 秒下一轮。
+			s.rerunDue(ctx)
 			s.runDue(ctx)
 		}
 	}()
@@ -426,11 +529,14 @@ func (s *Service) enqueueNew(ctx context.Context) {
 		return
 	}
 	tag, err := s.db.Exec(ctx, `
-		INSERT INTO rca_finding (ticket_id, trigger, model, status, not_before, started_at)
+		INSERT INTO rca_finding (ticket_id, trigger, model, status, not_before, started_at, anchor_up_seen)
 		SELECT t.id, 'auto', $1, 'pending',
 		       now() + CASE WHEN t.severity = 'S1' THEN interval '0'
 		                    ELSE make_interval(secs => $2::double precision) END,
-		       now()
+		       now(),
+		       -- 记下此刻的锚点升级次数：判定「锚点后来升级过没有」要与这个基准比，
+		       -- 不能与全局比（否则升级过一次之后所有老调查都被判成"变了"）
+		       COALESCE((SELECT anchor_up_count FROM core_incidents i WHERE i.id = t.incident_id), 0)
 		FROM core_tickets t
 		WHERE t.status <> 'closed'
 		  -- 只自动分析告警建的工单：手工单没有指标/日志可查，调模型是纯浪费
@@ -603,6 +709,27 @@ func (s *Service) run(findingID, ticketID string) {
 		s.cfg.Model, res.toolCallCount(), time.Since(started).Seconds())
 	_ = s.tickets.SystemEvent(ctx, ticketID, "rca", body)
 	logx.Infof("根因分析完成 ticket=%s finding=%s 耗时=%s", ticketID, findingID, time.Since(started))
+
+	// 跑完看一圈：跑的过程中证据又变了就补一次（场景 C 的下半段）。
+	// 放在最后：补跑失败不该影响已经写好的结果。
+	s.makeUpIfStale(ctx, findingID, ticketID)
+}
+
+// makeUpIfStale 检查这条调查是不是在跑的过程中被标了 stale，是就补一次。
+//
+// accepted 要现查：调查刚写完成，人在这一瞬间可能已经点了「采纳」——
+// 那种情况补跑等于推翻人的决定，makeUpStale 会转成标待复核。
+func (s *Service) makeUpIfStale(ctx context.Context, findingID, ticketID string) {
+	var stale, accepted bool
+	if err := s.db.QueryRow(ctx, `
+		SELECT stale, accepted_at IS NOT NULL FROM rca_finding WHERE id = $1`,
+		findingID).Scan(&stale, &accepted); err != nil {
+		return
+	}
+	if !stale {
+		return
+	}
+	s.makeUpStale(ctx, findingID, ticketID, accepted)
 }
 
 // Accept 把某条候选根因采纳为工单的根因结论。
