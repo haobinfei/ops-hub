@@ -66,23 +66,28 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		// 一旦配成 groups 表里不存在的值（比如空、或写了不存在的团队），
 		// team_name = ANY(allowed) 就永远匹配不上 —— 服务页的统计（不过滤）
 		// 会显示「有 2 条在响」，告警页却一条都没有，而且没有任何提示。
-		active, err := s.listActiveAlerts(r, allowed, id.Can(authz.AlertRead))
+		//
+		// 告警层无团队（ALERT_TEAMLESS=true）时同样不过滤：一线只有一个值班面，
+		// 按团队切会让值班看不到别的团队在响的告警，而合并却是跨团队的。
+		global := id.Can(authz.AlertRead) || s.cfg.TeamlessAlerts
+		active, err := s.listActiveAlerts(r, allowed, global)
 		if err != nil {
 			logx.Ctx(r.Context()).Error("查询活跃告警失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		recent, err := s.listRecentEvents(r, allowed, id.Can(authz.AlertRead))
+		recent, err := s.listRecentEvents(r, allowed, global)
 		if err != nil {
 			logx.Ctx(r.Context()).Error("查询事件流失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"apps":   rollup(active),
-			"active": active,
-			"recent": recent,
-			"groups": allowed,
+			"apps":     rollup(active),
+			"active":   active,
+			"recent":   recent,
+			"groups":   allowed,
+			"teamless": s.cfg.TeamlessAlerts,
 		})
 	})(w, r)
 }

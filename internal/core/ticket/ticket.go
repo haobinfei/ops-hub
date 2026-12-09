@@ -67,6 +67,13 @@ type Store struct {
 	// incidents 是归属判定（方案 B）。为 nil 时行为与改造前完全一致 ——
 	// 这是刻意的：合并逻辑出问题时，把注入去掉就能回到旧路径，不必回滚代码。
 	incidents IncidentResolver
+	// teamless 表示"告警层没有团队"：一线只有一个运维值班面，所有告警进这里，
+	// 研发只在升级时被通知（见 PRD 02 §0 #9）。
+	//
+	// 打开后 findHost / absorbHosts 不再按 team_name 限制，改为按 cluster
+	// （没有 cluster 时不限制）。**风险**：team 原本是天然的业务隔离，
+	// 去掉后全靠维度 + 因果边 + 依赖证据门兜住误并，所以默认关闭。
+	teamless bool
 }
 
 // IncidentResolver 是 ticket 需要的归属于口，由 incident 包实现。
@@ -98,7 +105,30 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // 打开后 findHost / absorbHosts 按 cluster 关联（不看团队）。适合
 // 「infra 和业务分两个团队、但希望只保留一张上游单」的组织；
 // 默认关闭，保证工单归属不跨团队。
+// WithTeamlessAlerts 打开「告警层无团队」。
+//
+// ADLERT_TEAMLESS=true 时启用。它的收益是跨团队合并（infra 的 DB 故障
+// 能吸收业务 5xx），代价是失去 team 这层隔离 —— 所以必须与依赖证据门
+// 一起开，别单独开。
+func (s *Store) WithTeamlessAlerts(on bool) *Store {
+	s.teamless = on
+	return s
+}
+
 // WithIncidents 注入归属判定（方案 B）。不注入时走旧的 findHost 路径。
+// absorbScopeMode 把两个开关折算成三档作用域，供 absorbHosts 用。
+// 单独抽出来是为了让 findHost 与 absorbHosts 的口径不可能漂移。
+func (s *Store) absorbScopeMode() int {
+	switch {
+	case s.teamless:
+		return 2
+	case s.crossTeamEvidence:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func (s *Store) WithIncidents(r IncidentResolver) *Store {
 	s.incidents = r
 	return s

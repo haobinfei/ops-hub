@@ -83,6 +83,8 @@ func main() {
 		OIDCClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
 		OIDCProviderARN:  os.Getenv("OIDC_PROVIDER_ARN"),
 		GitToken:         os.Getenv("IAC_GIT_TOKEN"),
+		// 告警层无团队：一线单值班面，告警不看 team 过滤（需配合依赖证据门）
+		TeamlessAlerts: os.Getenv("ALERT_TEAMLESS") == "true",
 	}, pool)
 	if err != nil {
 		logx.Fatalf("初始化 core 失败: %v", err)

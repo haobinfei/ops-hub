@@ -28,6 +28,9 @@ const err = ref('');
 const expanded = ref('');
 
 const teamFilter = ref('');
+// teamless：后端开了「告警层无团队」。这时前端不该再给团队筛选 ——
+// 后端已经不过滤了，前端还筛会让值班以为"我们团队只有这些告警"。
+const teamless = ref(false);
 const keyword = ref('');
 
 async function load() {
@@ -39,6 +42,7 @@ async function load() {
     active.value = d.active || [];
     recent.value = d.recent || [];
     groups.value = d.groups || [];
+    teamless.value = !!d.teamless;
   } catch (e) {
     err.value = e.message || '加载告警失败';
   } finally {
@@ -89,7 +93,7 @@ const funnel = computed(() => {
 const filteredActive = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   return active.value.filter((x) => {
-    if (teamFilter.value && x.team_name !== teamFilter.value) return false;
+    if (!teamless.value && teamFilter.value && x.team_name !== teamFilter.value) return false;
     if (!kw) return true;
     const hay = `${x.rule_name || ''} ${x.rule_id || ''} ${x.app_id || ''} ${x.app_service || ''} ${x.target || ''}`;
     return hay.toLowerCase().includes(kw);
@@ -141,12 +145,18 @@ async function loadRules() {
   }
 }
 
+// 规则分组：有团队时按团队（那是责任人），无团队时按**类别** ——
+// 告警层去掉团队后，团队不再是路由单位，按它分组只会让人困惑；
+// 类别才是"这条规则算哪类故障"，与合并口径一致。
 const ruleGroups = computed(() => {
   const m = {};
   for (const r of rules.value) {
-    if (groupFilter.value && r.team_name !== groupFilter.value) continue;
+    if (!teamless.value && groupFilter.value && r.team_name !== groupFilter.value) continue;
     if (notifyFilter.value && ruleMapOf(r).notify !== notifyFilter.value) continue;
-    (m[r.team_name] = m[r.team_name] || []).push(r);
+    const key = teamless.value
+      ? (classNameOf(ruleMapOf(r).class) || ruleMapOf(r).class || '未分类')
+      : r.team_name;
+    (m[key] = m[key] || []).push(r);
   }
   return m;
 });
@@ -420,10 +430,11 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
       </div>
 
       <div class="filterbar">
-        <select v-model="teamFilter" aria-label="按团队过滤">
+        <select v-if="!teamless" v-model="teamFilter" aria-label="按团队过滤">
           <option value="">全部团队</option>
           <option v-for="t in teamOptions" :key="t" :value="t">{{ t }}</option>
         </select>
+        <span v-else class="pill run" title="告警层已去掉团队，所有告警进同一个运维值班面">单值班面 · 不看团队</span>
         <input v-model="keyword" class="input" placeholder="搜索规则 / 应用 / 对象…" aria-label="搜索告警" />
         <span class="cnt">共 {{ filteredActive.length }} 条</span>
       </div>
@@ -550,11 +561,13 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
       <PageHead title="告警规则" sub="来自 gitops 的 alertd-rules ConfigMap；改规则走 PR，alertd 60 秒内热加载" />
 
       <div class="filterbar">
-        <span class="lbl">团队</span>
-        <select v-model="groupFilter" aria-label="按团队过滤规则">
-          <option value="">全部团队</option>
-          <option v-for="g in [...new Set(rules.map(r => r.team_name))]" :key="g" :value="g">{{ g }}</option>
-        </select>
+        <template v-if="!teamless">
+          <span class="lbl">团队</span>
+          <select v-model="groupFilter" aria-label="按团队过滤规则">
+            <option value="">全部团队</option>
+            <option v-for="g in [...new Set(rules.map(r => r.team_name))]" :key="g" :value="g">{{ g }}</option>
+          </select>
+        </template>
         <span class="lbl">响应级别</span>
         <select v-model="notifyFilter" aria-label="按响应级别过滤规则">
           <option value="">全部</option>
@@ -592,7 +605,10 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
       </div>
       <template v-else>
         <div v-for="g in ruleGroupNames" :key="g" class="card mb-3">
-          <div class="sec"><h2>{{ g }}</h2><span class="tiny">{{ ruleGroups[g].length }} 条</span></div>
+          <div class="sec">
+            <h2>{{ g }}</h2>
+            <span class="tiny">{{ ruleGroups[g].length }} 条<template v-if="teamless"> · 按类别分组</template></span>
+          </div>
           <div class="tablewrap">
             <table>
               <thead>

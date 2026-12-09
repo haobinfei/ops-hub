@@ -358,16 +358,34 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 // findHost 找「这条证据该挂到哪张单」。
 //
 // fromClasses 是上游根因类别；equal 是抑制边的维度约束（逗号分隔）。
-// 同一团队、未关闭、上游告警还在响、30 分钟内有活动才算宿主。
+// 未关闭、上游告警还在响、30 分钟内有活动才算宿主。
+//
+// 作用域按三档退化，越往下越宽、也越容易误并：
+//
+//  1. teamless（告警层无团队）：按 cluster —— 没有 cluster 时不限制
+//  2. crossTeamEvidence：孤儿单带 cluster 时按 cluster
+//  3. 默认：同团队（team 是天然的业务隔离，最保守）
+//
+// 第 1 档只在 ALERTD_TEAMLESS=true 时用，且必须与依赖证据门同时开启。
 func (s *Store) findHost(ctx context.Context, tx pgx.Tx, ev AlertEvent, fromClasses []string, equal string) (string, error) {
 	if len(fromClasses) == 0 {
 		return "", nil
 	}
 	args := []any{ev.TeamName, fromClasses}
 	scope := "t.team_name = $1"
-	// 默认按团队找宿主；打开开关后按 cluster 找（基础设施/业务分团队时用）。
-	// 两者都没有（历史告警没 cluster）时保持团队，避免跨集群误并。
-	if s.crossTeamEvidence {
+	switch {
+	case s.teamless:
+		// 无团队：按集群限定；集群也缺（历史告警 / 集群外资源）就不限定。
+		// 这里放宽是有代价的，所以 evidence 门在下一层再校验一次。
+		if cluster := strings.TrimSpace(ev.Labels["cluster"]); cluster != "" {
+			args = append(args, cluster)
+			scope = fmt.Sprintf("a.labels->>'cluster' = $%d", len(args))
+		} else {
+			scope = "true"
+		}
+	case s.crossTeamEvidence:
+		// 与 teamless 的差别：这里只在"孤儿单带 cluster"时才放大范围，
+		// 没带 cluster 就退回同团队（历史行为，避免跨集群误并）。
 		if cluster := strings.TrimSpace(ev.Labels["cluster"]); cluster != "" {
 			args = append(args, cluster)
 			scope = fmt.Sprintf("a.labels->>'cluster' = $%d", len(args))

@@ -48,6 +48,11 @@ type Config struct {
 	// ScanToken 是定时漂移扫描的共享令牌（CronJob 没有登录态）。
 	// 为空时扫描接口直接 503，而不是默默放行。
 	ScanToken string
+
+	// TeamlessAlerts 表示「告警层没有团队」：所有告警进同一个运维值班面，
+	// 不看 team_name 过滤。默认 false —— 打开它会让跨团队合并成为可能，
+	// 代价是失去 team 这层业务隔离，所以必须配合依赖证据门使用。
+	TeamlessAlerts bool
 }
 
 type Server struct {
@@ -91,6 +96,8 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	if envOr("INCIDENTS_ENABLED", "true") != "false" {
 		tsBuilder = tsBuilder.WithIncidents(incidentAdapter{incStore})
 	}
+	// 告警层无团队：与证据门同时开才有意义（没有隔离就得有依赖证据）
+	tsBuilder = tsBuilder.WithTeamlessAlerts(cfg.TeamlessAlerts)
 	ts := tsBuilder
 	s := &Server{
 		cfg:         cfg,

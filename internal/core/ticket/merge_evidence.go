@@ -54,7 +54,7 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 	if len(causes) == 0 {
 		return "", nil
 	}
-	hosts, err := absorbHosts(ctx, tx, team, cluster, causes, orphanID, s.crossTeamEvidence)
+	hosts, err := absorbHosts(ctx, tx, team, cluster, causes, orphanID, s.absorbScopeMode())
 	if err != nil {
 		return "", err
 	}
@@ -116,13 +116,24 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 
 // absorbHosts 找候选宿主，最多取 2 个——调用方只需要知道「是否唯一」。
 //
-// 只认同团队、未关闭、上游类别还在 firing、6 小时内有活动的单；
-// 不走 alert_source='alert_evidence' 的孤儿单，避免证据单互相吸收成链。
-func absorbHosts(ctx context.Context, tx pgx.Tx, team, cluster string, causes []string, orphanID string, crossTeam bool) ([]string, error) {
+// 未关闭、上游类别还在 firing、6 小时内有活动的单；
+// 不走 source='alert_evidence' 的孤儿单，避免证据单互相吸收成链。
+//
+// scopeMode 与 findHost 同一口径（0=同团队 / 1=按 cluster / 2=无团队），
+// 保证"吸收"与"找宿主"两处不会一个按团队、一个按集群（那会让同一张孤儿单
+// 在吸收阶段挂到与建单阶段不同的宿主上）。
+func absorbHosts(ctx context.Context, tx pgx.Tx, team, cluster string, causes []string, orphanID string, scopeMode int) ([]string, error) {
 	args := []any{team, orphanID, causes}
 	scope := "t.team_name = $1"
-	// 与 findHost 同一口径：默认同团队；打开开关且孤儿单带 cluster 时按集群。
-	if crossTeam && strings.TrimSpace(cluster) != "" {
+	switch {
+	case scopeMode >= 2: // 告警层无团队
+		if strings.TrimSpace(cluster) != "" {
+			args = append(args, cluster)
+			scope = fmt.Sprintf("a.labels->>'cluster' = $%d", len(args))
+		} else {
+			scope = "true"
+		}
+	case scopeMode == 1 && strings.TrimSpace(cluster) != "":
 		args = append(args, cluster)
 		scope = fmt.Sprintf("a.labels->>'cluster' = $%d", len(args))
 	}
