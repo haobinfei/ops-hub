@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -85,6 +86,18 @@ func main() {
 		GitToken:         os.Getenv("IAC_GIT_TOKEN"),
 		// 告警层无团队：一线单值班面，告警不看 team 过滤（需配合依赖证据门）
 		TeamlessAlerts: os.Getenv("ALERT_TEAMLESS") == "true",
+
+		// 通知渠道：全部留空时只记日志（本地开发与灰度期不打扰人）
+		FeishuWebhook: os.Getenv("FEISHU_WEBHOOK"),
+		FeishuSecret:  os.Getenv("FEISHU_SECRET"),
+		SMTPHost:      os.Getenv("SMTP_HOST"),
+		SMTPPort:      envInt("SMTP_PORT", 25),
+		SMTPUser:      os.Getenv("SMTP_USER"),
+		SMTPPass:      os.Getenv("SMTP_PASS"),
+		SMTPFrom:      os.Getenv("SMTP_FROM"),
+		SMTPStartTLS:  os.Getenv("SMTP_STARTTLS") == "true",
+		NotifyLogOnly: os.Getenv("NOTIFY_LOG_ONLY") == "true",
+		NotifyBaseURL: os.Getenv("OPS_HUB_BASE_URL"),
 	}, pool)
 	if err != nil {
 		logx.Fatalf("初始化 core 失败: %v", err)
@@ -188,4 +201,14 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 	}
 
 	return nil
+}
+
+// envInt 读整型环境变量，非法或未设时用默认值。
+func envInt(key string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
 }

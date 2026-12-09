@@ -29,7 +29,8 @@ import (
 type Channel string
 
 const (
-	ChannelIM    Channel = "im"
+	ChannelIM    Channel = "im"    // 飞书群机器人（也可换其它 webhook）
+	ChannelEmail Channel = "email" // SMTP
 	ChannelPhone Channel = "phone"
 )
 
@@ -54,8 +55,12 @@ const (
 // Recipient 是一个接收者。ID 用值班组或 IM 群 id —— 不是个人，
 // 因为告警层没有"谁负责这个 app"的路由概念了（app_owner 只用于展示与升级清单）。
 type Recipient struct {
-	ID       string
-	Role     Role
+	ID   string
+	Role Role
+	// Address 是渠道地址：邮箱是电子邮箱，IM 是 webhook URL。
+	// 留空表示用该渠道的默认地址（比如运维群的机器人 URL 配在环境变量里）。
+	// 这样"值班组"这类抽象接收者不必在库里存地址。
+	Address  string
 	Channels []Channel
 }
 
@@ -70,17 +75,33 @@ type Event struct {
 	RootID      string
 	RootName    string
 	Kind        Kind
+	Severity    string // S1~S5，决定卡片/邮件的颜色
+	Category    string // 故障类别
 	Affected    []Affected
 	NewAffected []Affected // 只在 KindUpdate 时用
 	At          time.Time
+	// URL 指向故障实例详情页，为空则通知里不放按钮/链接
+	URL string
 }
 
 // Message 是发给某个接收者的内容。
+//
+// Title / Body 是**兜底文本**：任何渠道都必须能只用这两个字段发出去。
+// 其余字段是给富文本渠道（飞书卡片、HTML 邮件）用的 —— 有就渲染得更清楚，
+// 没有也不影响送达。
 type Message struct {
 	RootID   string
+	RootName string
 	Kind     Kind
 	Title    string
 	Body     string
+	Severity string // S1~S5
+	Category string // 故障类别（gateway / db_conn ...）
+	Affected []Affected
+	NewAff   []Affected
+	At       time.Time
+	// URL 是指向故障实例详情页的链接；为空则卡片不带按钮。
+	URL      string
 	Channels []Channel
 }
 
@@ -158,7 +179,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 				continue
 			}
 			if err := d.Sender.Send(ctx, ch, r, Message{
-				RootID: ev.RootID, Kind: ev.Kind, Title: title, Body: body, Channels: r.Channels,
+				RootID: ev.RootID, RootName: ev.RootName, Kind: ev.Kind,
+				Title: title, Body: body, Channels: r.Channels,
+				Severity: ev.Severity, Category: ev.Category,
+				Affected: ev.Affected, NewAff: ev.NewAffected,
+				At: ev.At, URL: ev.URL,
 			}); err != nil {
 				return res, err
 			}

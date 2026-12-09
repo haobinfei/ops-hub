@@ -124,6 +124,14 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 			incID, incCreated = id, created
 		}
 	}
+	if incID != "" && s.incidentHook != nil {
+		// 回调里的错误不影响建单（钩子自己负责记录）——顺序放在建单之前：
+		// 通知说的是"这个实例开张了"，而不是"这张单建好了"。
+		s.incidentHook(ctx, IncidentEvent{
+			IncidentID: incID, Created: incCreated, Class: dec.class,
+			Title: ev.Title, Severity: ev.Severity,
+		})
+	}
 	return s.onFiring(ctx, ev, labels, appID, appService, appTier, dec, incID, incCreated)
 }
 

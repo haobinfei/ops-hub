@@ -1,0 +1,79 @@
+package core
+
+// 通知模板预览（GET /api/v1/notify/preview）。
+//
+// 为什么必须做这个：模板错了只有真出事时才会发现 —— 而那时候你在救火，
+// 没空看卡片好不好看。预览接口让人在配置阶段就能看到四种事件长什么样。
+//
+// 四种事件 × 三种严重度，覆盖所有颜色分支；返回飞书卡片 JSON（可直接粘贴
+// 到机器人调试工具）与邮件 HTML（可直接在浏览器里打开）。
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/core/notify"
+)
+
+func (s *Server) handleNotifyPreview(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.AlertRead) {
+			writeErr(w, http.StatusForbidden, "需要 alert:read")
+			return
+		}
+		kind := notify.Kind(r.URL.Query().Get("kind"))
+		if kind == "" {
+			kind = notify.KindFiring
+		}
+		severity := r.URL.Query().Get("severity")
+		if severity == "" {
+			severity = "S1"
+		}
+		msg := sampleNotifyMessage(kind, severity)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"kind":     string(kind),
+			"severity": severity,
+			"feishu":   notify.FeishuCardJSON(msg),
+			"email":    notify.EmailPreviewHTML(msg),
+			"title":    msg.Title,
+			"body":     msg.Body,
+			"kinds":    []string{"firing", "update", "escalated", "resolved"},
+		})
+	})(w, r)
+}
+
+// sampleNotifyMessage 造一条"看起来像真的"的样例。
+// 用真实的类别名与 app 名：假名字（foo/bar）看不出排版问题。
+func sampleNotifyMessage(kind notify.Kind, severity string) notify.Message {
+	m := notify.Message{
+		RootID:   "i-demo-0001",
+		RootName: "pg-prod-01 连接打满",
+		Kind:     kind,
+		Severity: severity,
+		Category: "dependency",
+		At:       time.Now(),
+		URL:      "https://ops.example.com/incidents/i-demo-0001",
+		Affected: []notify.Affected{
+			{App: "payment-gateway", Owner: "张伟"},
+			{App: "order-api", Owner: "李娜"},
+			{App: "user-center", Owner: "王强"},
+		},
+	}
+	switch kind {
+	case notify.KindFiring:
+		m.Title = "故障 · pg-prod-01 连接打满"
+		m.Body = "pg-prod-01 判定为根因，受影响 3 个应用。处置入口是根因实例的时间线。"
+	case notify.KindUpdate:
+		m.Title = "影响扩大 · pg-prod-01 连接打满"
+		m.Body = "新增受影响应用：user-center（累计 3 个）。"
+		m.NewAff = []notify.Affected{{App: "user-center", Owner: "王强"}}
+	case notify.KindEscalated:
+		m.Title = "研发介入 · pg-prod-01 连接打满"
+		m.Body = "运维已确认需要研发介入。受影响应用：payment-gateway（张伟）、order-api（李娜）、user-center（王强）。"
+	case notify.KindResolved:
+		m.Title = "已恢复 · pg-prod-01 连接打满"
+		m.Body = "pg-prod-01 已恢复，受影响的 3 个应用应随之恢复。"
+	}
+	return m
+}

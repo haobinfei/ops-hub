@@ -90,6 +90,42 @@ spec:
             # 告警规则列表：和 alertd 挂同一份 ConfigMap（只读解析，不走 alertd）
             - name: ALERT_RULES_DIR
               value: /etc/alerts
+            # ---- 告警收敛（方案 B）----
+            - name: INCIDENTS_ENABLED
+              value: {{ .Values.opsHub.core.incidentsEnabled | default true | quote }}
+            - name: ALERT_TEAMLESS
+              value: {{ .Values.opsHub.core.teamlessAlerts | default false | quote }}
+            - name: OPS_HUB_BASE_URL
+              value: {{ .Values.opsHub.core.baseURL | default (printf "https://%s" .Values.opsHub.domain) | quote }}
+            # ---- 通知渠道（全空 = 只记日志）----
+            - name: NOTIFY_LOG_ONLY
+              value: {{ .Values.opsHub.core.notify.logOnly | default false | quote }}
+            - name: FEISHU_WEBHOOK
+              value: {{ .Values.opsHub.core.notify.feishuWebhook | default "" | quote }}
+            # 签名密钥走 Secret（本仓库公开，不放凭据）
+            - name: FEISHU_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: FEISHU_SECRET
+                  optional: true
+            - name: SMTP_HOST
+              value: {{ .Values.opsHub.core.notify.smtpHost | default "" | quote }}
+            - name: SMTP_PORT
+              value: {{ .Values.opsHub.core.notify.smtpPort | default 25 | quote }}
+            - name: SMTP_FROM
+              value: {{ .Values.opsHub.core.notify.smtpFrom | default "" | quote }}
+            - name: SMTP_STARTTLS
+              value: {{ .Values.opsHub.core.notify.smtpStartTLS | default false | quote }}
+            - name: SMTP_USER
+              value: {{ .Values.opsHub.core.notify.smtpUser | default "" | quote }}
+            # SMTP 口令走 Secret
+            - name: SMTP_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: SMTP_PASS
+                  optional: true
             # 交付指标来自 GitLab CI。token 只读（read_api），在 gitops 的 Secret 里
             - name: GITLAB_URL
               value: {{ .Values.opsHub.core.gitlabURL | default "https://gitlab.ss-vip.cn" | quote }}

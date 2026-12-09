@@ -1,0 +1,195 @@
+package notify
+
+// 飞书消息卡片模板。
+//
+// 为什么用卡片而不是纯文本：告警通知要"一眼看清严重度"。纯文本里
+// S1 和 S3 长得一模一样，卡片头部的颜色是唯一能做到这点的东西。
+//
+// 颜色约定（飞书支持的 template 值）：
+//
+//	firing    按严重度：S1/S2 → red，S3 → orange，其余 → blue
+//	escalated 研发介入：orange（要人动，但不是"系统在烧"）
+//	update    影响面扩大：yellow
+//	resolved  已恢复：green
+//
+// 卡片结构：header(标题+颜色) → 关键字段 → 受影响清单 → 底部提示。
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// feishuPayload 组装 webhook 请求体。secret 非空时附带签名。
+func feishuPayload(msg Message, secret string, ts int64) map[string]any {
+	body := map[string]any{
+		"msg_type": "interactive",
+		"card":     feishuCard(msg),
+	}
+	if strings.TrimSpace(secret) != "" {
+		body["timestamp"] = fmt.Sprintf("%d", ts)
+		body["sign"] = FeishuSign(secret, ts)
+	}
+	return body
+}
+
+func feishuCard(msg Message) map[string]any {
+	elements := make([]any, 0, 4)
+
+	// 关键字段：类别 / 严重度 / 时间。用两列排版（飞书 fields 会自动分列）
+	fields := make([]any, 0, 3)
+	if msg.Category != "" {
+		fields = append(fields, feishuField("类别", msg.Category))
+	}
+	if msg.Severity != "" {
+		fields = append(fields, feishuField("严重度", msg.Severity))
+	}
+	if !msg.At.IsZero() {
+		fields = append(fields, feishuField("时间", msg.At.Format("01-02 15:04")))
+	}
+	if len(fields) > 0 {
+		elements = append(elements, map[string]any{"tag": "div", "fields": fields})
+	}
+
+	// 正文：一句话说清"发生了什么、影响谁"
+	if msg.Body != "" {
+		elements = append(elements, map[string]any{
+			"tag":  "div",
+			"text": map[string]any{"tag": "lark_md", "content": msg.Body},
+		})
+	}
+
+	// 受影响清单单列一块，最多 10 个 —— 卡片要能一眼看完，不是给人翻页的
+	list := msg.Affected
+	if msg.Kind == KindUpdate && len(msg.NewAff) > 0 {
+		list = msg.NewAff
+	}
+	if len(list) > 0 {
+		elements = append(elements, map[string]any{"tag": "hr"})
+		elements = append(elements, map[string]any{
+			"tag":  "div",
+			"text": map[string]any{"tag": "lark_md", "content": feishuAffectedList(list, msg.Kind)},
+		})
+	}
+
+	// 底部：入口按钮 + 说明。没有 URL 就不放按钮（别给一个点不动的按钮）
+	if msg.URL != "" {
+		elements = append(elements, map[string]any{
+			"tag": "action",
+			"actions": []any{map[string]any{
+				"tag":  "button",
+				"text": map[string]any{"tag": "plain_text", "content": "查看故障实例"},
+				"type": "primary",
+				"url":  msg.URL,
+			}},
+		})
+	}
+	elements = append(elements, map[string]any{
+		"tag": "note",
+		"elements": []any{map[string]any{
+			"tag":     "plain_text",
+			"content": feishuFooter(msg),
+		}},
+	})
+
+	return map[string]any{
+		// wide_screen_mode：不开启的话卡片被压成窄条，受影响清单会折行折得很乱
+		"config": map[string]any{"wide_screen_mode": true},
+		"header": map[string]any{
+			"template": feishuColor(msg),
+			"title":    map[string]any{"tag": "plain_text", "content": feishuTitle(msg)},
+		},
+		"elements": elements,
+	}
+}
+
+func feishuField(label, value string) map[string]any {
+	return map[string]any{
+		"is_short": true,
+		"text":     map[string]any{"tag": "lark_md", "content": fmt.Sprintf("**%s**\n%s", label, value)},
+	}
+}
+
+// feishuTitle 是卡片标题。要让值班在通知列表里就能判断"要不要现在看"。
+func feishuTitle(msg Message) string {
+	prefix := map[Kind]string{
+		KindFiring:    "故障",
+		KindUpdate:    "影响扩大",
+		KindEscalated: "研发介入",
+		KindResolved:  "已恢复",
+	}[msg.Kind]
+	if prefix == "" {
+		prefix = "通知"
+	}
+	name := msg.RootName
+	if name == "" {
+		name = msg.RootID
+	}
+	return fmt.Sprintf("%s · %s", prefix, name)
+}
+
+// feishuColor 决定卡片头部颜色。这是整个模板里最有信息量的一处。
+func feishuColor(msg Message) string {
+	switch msg.Kind {
+	case KindResolved:
+		return "green"
+	case KindEscalated:
+		return "orange"
+	case KindUpdate:
+		return "yellow"
+	}
+	switch msg.Severity {
+	case "S1", "S2":
+		return "red"
+	case "S3":
+		return "orange"
+	default:
+		return "blue"
+	}
+}
+
+func feishuAffectedList(as []Affected, kind Kind) string {
+	var b strings.Builder
+	if kind == KindUpdate {
+		b.WriteString("**本次新增受影响**\n")
+	} else {
+		b.WriteString(fmt.Sprintf("**受影响应用（%d）**\n", len(as)))
+	}
+	max := 10
+	for i, a := range as {
+		if i >= max {
+			b.WriteString(fmt.Sprintf("\n…另有 %d 个", len(as)-max))
+			break
+		}
+		b.WriteString("- " + a.App)
+		if a.Owner != "" {
+			b.WriteString("（" + a.Owner + "）")
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func feishuFooter(msg Message) string {
+	switch msg.Kind {
+	case KindEscalated:
+		return "运维已确认需要研发介入；处置仍由运维牵头，" + time.Now().Format("01-02 15:04")
+	case KindResolved:
+		return "已恢复；如仍有异常，可能不是同一个根因 · " + time.Now().Format("01-02 15:04")
+	case KindUpdate:
+		return "只通知增量，不重复打扰 · " + time.Now().Format("01-02 15:04")
+	default:
+		return "处置入口见按钮；同类告警已并入同一故障实例 · " + time.Now().Format("01-02 15:04")
+	}
+}
+
+// FeishuCardJSON 返回卡片的 JSON 文本（美化缩进）。
+// 给预览接口与调试用：可以直接粘到机器人调试工具里看效果。
+func FeishuCardJSON(msg Message) string {
+	body, err := json.MarshalIndent(feishuPayload(msg, "", 0), "", "  ")
+	if err != nil {
+		return "{}"
+	}
+	return string(body)
+}

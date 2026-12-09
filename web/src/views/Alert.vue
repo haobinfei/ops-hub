@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import SubNav from '../components/SubNav.vue';
@@ -208,6 +208,45 @@ function silencedOf(r) {
   ).length;
 }
 
+// ---------- 通知模板预览 ----------
+// 模板错了只有真出事时才发现，而那时在救火没空看排版。
+// 这里把服务端渲染的结果直接摆出来：飞书卡片可看 JSON，邮件可看渲染效果。
+const tplKind = ref('firing');
+const tplSeverity = ref('S1');
+const tpl = ref(null);
+const tplLoading = ref(false);
+const tplErr = ref('');
+const tplView = ref('email'); // email | feishu
+
+const TPL_KINDS = [
+  { k: 'firing', n: '告警' },
+  { k: 'update', n: '影响扩大' },
+  { k: 'escalated', n: '升级研发' },
+  { k: 'resolved', n: '恢复' },
+];
+const TPL_SEVERITIES = ['S1', 'S2', 'S3'];
+
+async function loadTemplate() {
+  tplLoading.value = true;
+  tplErr.value = '';
+  try {
+    tpl.value = await api.notifyPreview(tplKind.value, tplSeverity.value);
+  } catch (e) {
+    tplErr.value = e.message || '模板预览加载失败';
+    tpl.value = null;
+  } finally {
+    tplLoading.value = false;
+  }
+}
+
+function copyCard() {
+  const text = tpl.value?.feishu || '';
+  navigator.clipboard?.writeText(text).then(
+    () => toast('卡片 JSON 已复制'),
+    () => toast('复制失败，请手动选中', 'bad'),
+  );
+}
+
 // ---------- 分诊与升级策略（页面可配）----------
 // 只有「升级时长 / 渠道」可写；重启分档与抖动冷却期是只读口径，
 // 它们写死在 faulttree.RestartNotify 与 ticket.FlapCooldown 里，运行期改不安全。
@@ -362,7 +401,12 @@ function silenceHits(sn) {
   return active.value.filter((x) => silenceMatch(sn, x)).length;
 }
 
-onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies(); });
+onMounted(() => {
+  load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies();
+  loadTemplate();
+});
+// 切事件/严重度立刻重取，不用手动刷新
+watch([tplKind, tplSeverity], loadTemplate);
 </script>
 
 <template>
@@ -659,6 +703,61 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
       </template>
     </template>
 
+    <!-- ============ 通知模板 ============ -->
+    <template v-else-if="tab === 'template'">
+      <PageHead title="通知模板" sub="飞书卡片与邮件模板的实时预览；配色按严重度走同一口径">
+        <button class="btn ghost sm" @click="loadTemplate">刷新</button>
+      </PageHead>
+
+      <div class="filterbar">
+        <span class="lbl">事件</span>
+        <select v-model="tplKind" aria-label="选择事件类型">
+          <option v-for="k in TPL_KINDS" :key="k.k" :value="k.k">{{ k.n }}</option>
+        </select>
+        <span class="lbl">严重度</span>
+        <select v-model="tplSeverity" aria-label="选择严重度">
+          <option v-for="s in TPL_SEVERITIES" :key="s" :value="s">{{ s }}</option>
+        </select>
+        <div class="seg" role="group" aria-label="预览渠道">
+          <button class="segbtn" :class="{ on: tplView === 'email' }" @click="tplView = 'email'">邮件</button>
+          <button class="segbtn" :class="{ on: tplView === 'feishu' }" @click="tplView = 'feishu'">飞书卡片</button>
+        </div>
+        <span class="cnt">配色：S1/S2 红 · S3 橙 · 恢复绿 · 升级橙 · 更新黄</span>
+      </div>
+
+      <div v-if="tplErr" class="card">
+        <StateBlock kind="error" title="模板预览加载失败" :desc="tplErr">
+          <button class="btn ghost sm" @click="loadTemplate">重试</button>
+        </StateBlock>
+      </div>
+      <div v-else-if="tplLoading" class="card"><StateBlock kind="loading" :rows="4" /></div>
+      <template v-else-if="tpl">
+        <!-- 邮件：直接渲染返回的 HTML（服务端已做转义） -->
+        <div v-if="tplView === 'email'" class="card tplwrap">
+          <div class="sec"><h2>邮件预览</h2><span class="tiny">HTML 自包含、内联样式、不用 flex（Outlook 兼容）</span></div>
+          <div class="mailpreview" v-html="tpl.email"></div>
+        </div>
+
+        <!-- 飞书：给卡片 JSON，可直接粘到机器人调试工具 -->
+        <div v-else class="card">
+          <div class="sec">
+            <h2>飞书卡片</h2>
+            <span class="tiny">msg_type=interactive；粘贴到群机器人调试工具即可看效果</span>
+            <button class="btn ghost sm" @click="copyCard">复制 JSON</button>
+          </div>
+          <pre class="mono tpljson">{{ tpl.feishu }}</pre>
+        </div>
+
+        <div class="card">
+          <div class="sec"><h2>纯文本兜底</h2><span class="tiny">任何渠道都必须能只用标题 + 正文送达</span></div>
+          <dl class="dl">
+            <dt class="dim">标题</dt><dd>{{ tpl.title }}</dd>
+            <dt class="dim">正文</dt><dd class="tplbody">{{ tpl.body }}</dd>
+          </dl>
+        </div>
+      </template>
+    </template>
+
     <!-- ============ 分诊与升级 ============ -->
     <template v-else-if="tab === 'policy'">
       <PageHead title="分诊与升级" sub="一线多久没确认就把研发叫起来；重启分档与冷却期是只读口径">
@@ -872,6 +971,13 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetri
 .mapwarn { margin: -6px 0 12px; color: var(--warn); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .silnote { padding: 10px 18px 14px; line-height: 1.6; }
 .policy-note { padding: 10px 18px 14px; line-height: 1.6; }
+.tplwrap { overflow: hidden; }
+.mailpreview { padding: 0 18px 18px; }
+.tpljson { padding: 0 18px 18px; white-space: pre-wrap; word-break: break-all; max-height: 520px; overflow: auto; font-size: 12px; line-height: 1.5; }
+.tplbody { white-space: pre-wrap; }
+.seg { display: inline-flex; border: 1px solid var(--border-2); border-radius: var(--r-sm); overflow: hidden; }
+.segbtn { background: transparent; border: 0; padding: 5px 12px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.segbtn.on { background: var(--brand); color: #fff; }
 .inlinecheck { display: inline-flex; margin: 0 12px 0 0; }
 .minw90 { width: 90px; }
 /* 窄屏不压列，改为卡片内横向滚动 */

@@ -48,6 +48,33 @@ opsHub:
     replicas: 1
     # agent 注册 token。留空 = 从 Secret 的 AGENT_TOKEN 读；两者都没有则拒绝注册。
     agentToken: ""
+
+    # ---- 告警收敛（方案 B）----
+    # 故障实例归属：默认开。出问题时设 "false" 回退到旧的 findHost 路径，
+    # 改环境变量重启即可，不必回滚代码。
+    incidentsEnabled: true
+    # 告警层无团队：所有告警进同一个运维值班面，不看 team 过滤。
+    # 打开它跨团队合并才可能发生，代价是失去 team 这层隔离，
+    # 所以必须与依赖证据门（core_app_dependencies）一起开。
+    teamlessAlerts: false
+    # 前端拼"查看故障实例"链接用
+    baseURL: https://hub.ss-vip.cn
+
+    # ---- 通知渠道（PRD 02 · E3）----
+    # 全部留空 = 只记日志，不打扰人（本地/灰度期）。
+    notify:
+      # 飞书群机器人地址。填了才会真发。
+      feishuWebhook: ""
+      # 机器人开启"签名校验"时必填，否则报 19021
+      feishuSecret: ""
+      # 邮件：内网 relay 通常 graph 就够；OAuth2/SSL 直连要走别的实现
+      smtpHost: ""
+      smtpPort: 25
+      smtpUser: ""
+      smtpFrom: ""
+      smtpStartTLS: false
+      # 置 true = 所有渠道只记日志（上线前先灰度观察一轮用）
+      logOnly: false
     # 内网安装地址（如 http://192.168.1.100:30080）。服务器访问不了公网域名时，
     # 安装命令可以切到这个地址走内网。留空则不提供内网选项。
     agentInternalURL: ""

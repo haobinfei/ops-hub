@@ -27,6 +27,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/incident"
+	"github.com/haobinfei/ops-hub/internal/core/notify"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
@@ -53,6 +54,20 @@ type Config struct {
 	// 不看 team_name 过滤。默认 false —— 打开它会让跨团队合并成为可能，
 	// 代价是失去 team 这层业务隔离，所以必须配合依赖证据门使用。
 	TeamlessAlerts bool
+
+	// 通知渠道。全部留空时只记日志（本地开发与灰度期不打扰人）。
+	FeishuWebhook string // 群机器人地址
+	FeishuSecret  string // 机器人开启签名校验时的密钥
+	SMTPHost      string
+	SMTPPort      int
+	SMTPUser      string
+	SMTPPass      string
+	SMTPFrom      string
+	SMTPStartTLS  bool
+	// NotifyLogOnly 为 true 时所有渠道只记日志、不真发。
+	NotifyLogOnly bool
+	// NotifyOncall 是一线值班的 IM 群地址（研发升级走 FeishuWebhook 之外的群）。
+	NotifyBaseURL string // 拼故障实例链接用，如 https://ops.example.com
 }
 
 type Server struct {
@@ -69,6 +84,7 @@ type Server struct {
 	groups      *authz.Store
 	faultTree   *faulttree.Resolver
 	incidents   *incident.Store
+	notifier    *notify.Dispatcher
 	rca         *rca.Service
 	iac         *iac.Store
 	exchange    *cloudauth.Exchange
@@ -120,6 +136,26 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	}
 	// 依赖证据门：用 core 自己的查询能力实现 —— 依赖表在 core 库里。
 	s.incidents.WithGate(depLookup{s})
+	// 归属回调 → 通知（只对新建的实例叫人）
+	s.tickets.WithIncidentHook(s.onIncidentEvent)
+
+	// 通知分发：渠道全留空时只记日志（本地/灰度期不打扰人）
+	s.notifier = &notify.Dispatcher{
+		Sender: &notify.MultiSender{
+			IM: &notify.FeishuSender{
+				Webhook: cfg.FeishuWebhook,
+				Secret:  cfg.FeishuSecret,
+			},
+			Email: &notify.EmailSender{
+				Host: cfg.SMTPHost, Port: cfg.SMTPPort,
+				User: cfg.SMTPUser, Pass: cfg.SMTPPass,
+				From: cfg.SMTPFrom, StartTLS: cfg.SMTPStartTLS,
+				LogOnly: cfg.NotifyLogOnly,
+			},
+		},
+		Dedup:           pgDedup{s},
+		PhoneOnlyOncall: true,
+	}
 	s.routes()
 	return s, nil
 }
@@ -172,6 +208,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
 	// 应用依赖：合并证据门的可见化（采集自 pg_stat_activity 等）
 	s.mux.HandleFunc("GET /api/v1/assets/dependencies", s.handleListDependencies)
+	// 通知模板预览：配置阶段就能看到飞书卡片与邮件长什么样
+	s.mux.HandleFunc("GET /api/v1/notify/preview", s.handleNotifyPreview)
 	s.mux.HandleFunc("GET /api/v1/assets", s.handleListAssets)
 	s.mux.HandleFunc("GET /api/v1/assets/middleware", s.handleListMiddleware)
 	s.mux.HandleFunc("GET /api/v1/assets/nodes", s.handleListNodes)

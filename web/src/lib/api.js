@@ -101,6 +101,9 @@ export const api = {
   listOwners: () => request('/api/v1/assets/owners'),
   // 应用依赖（合并证据门的可见化）：谁在连哪个中间件
   listDependencies: () => request('/api/v1/assets/dependencies'),
+  // 通知模板预览：飞书卡片 JSON + 邮件 HTML
+  notifyPreview: (kind = 'firing', severity = 'S1') =>
+    request(`/api/v1/notify/preview?kind=${kind}&severity=${severity}`),
   listIdcs: () => request('/api/v1/assets/idcs'),
   upsertIdc: (name, payload) =>
     request(`/api/v1/assets/idcs/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(payload) }),

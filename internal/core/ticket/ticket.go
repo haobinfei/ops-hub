@@ -67,6 +67,8 @@ type Store struct {
 	// incidents 是归属判定（方案 B）。为 nil 时行为与改造前完全一致 ——
 	// 这是刻意的：合并逻辑出问题时，把注入去掉就能回到旧路径，不必回滚代码。
 	incidents IncidentResolver
+	// incidentHook 在归属确定后回调（见 IncidentHook）。nil 时什么都不做。
+	incidentHook IncidentHook
 	// teamless 表示"告警层没有团队"：一线只有一个运维值班面，所有告警进这里，
 	// 研发只在升级时被通知（见 PRD 02 §0 #9）。
 	//
@@ -74,6 +76,22 @@ type Store struct {
 	// （没有 cluster 时不限制）。**风险**：team 原本是天然的业务隔离，
 	// 去掉后全靠维度 + 因果边 + 依赖证据门兜住误并，所以默认关闭。
 	teamless bool
+}
+
+// IncidentHook 在 incident 归属确定后回调一次（含"新建"还是"并入"）。
+//
+// 用回调而不是让 ticket import notify：ticket 是数据库写路径，
+// 通知是编排层的事；把两者绑在一起会让"发通知失败"有机会影响建单。
+// core 注入实现，hook 里的错误只记录、不向上抛。
+type IncidentHook func(ctx context.Context, ev IncidentEvent)
+
+// IncidentEvent 是归属结果，回调方据此决定发不发、发什么通知。
+type IncidentEvent struct {
+	IncidentID string
+	Created    bool // true = 本次新建了实例（只有这时才"叫人"）
+	Class      string
+	Title      string
+	Severity   string
 }
 
 // IncidentResolver 是 ticket 需要的归属于口，由 incident 包实现。
@@ -127,6 +145,12 @@ func (s *Store) absorbScopeMode() int {
 	default:
 		return 0
 	}
+}
+
+// WithIncidentHook 注入归属回调（通知在 core 侧实现）。
+func (s *Store) WithIncidentHook(h IncidentHook) *Store {
+	s.incidentHook = h
+	return s
 }
 
 func (s *Store) WithIncidents(r IncidentResolver) *Store {
