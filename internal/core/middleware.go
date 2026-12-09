@@ -85,16 +85,17 @@ func withRequestLog(next http.Handler) http.Handler {
 	})
 }
 
-type reqIDKey struct{}
-
-// requestIDFromCtx 读 ctx 上的 request_id。日志用 logx.With 挂在 ctx 里，
-// 测试与个别需要手工拼日志的地方要能拿到它。
-func requestIDFromCtx(ctx context.Context) string {
+// RequestID 返回本次请求的 request_id（已由中间件注入）。
+// handler 把它放进错误响应里，用户报"页面打不开"时就能直接对上日志 ——
+// 否则只能靠时间戳猜，而时间戳在高频接口上根本没有区分度。
+func RequestID(ctx context.Context) string {
 	if v, ok := ctx.Value(reqIDKey{}).(string); ok {
 		return v
 	}
 	return ""
 }
+
+type reqIDKey struct{}
 
 func newRequestID() string {
 	var b [8]byte

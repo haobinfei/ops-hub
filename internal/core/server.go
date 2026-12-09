@@ -506,6 +506,19 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
+// writeErrCtx 在响应里带上 request_id。
+//
+// 起因：工单页报"查询失败"而真实原因（可空列扫进 string）只在日志里，
+// 用户能给的只有一句"打不开"，排查要从数据库往上翻。
+// 带上 request_id 后，用户截图里的 id 就能直接定位日志那一条。
+func writeErrCtx(ctx context.Context, w http.ResponseWriter, code int, msg string) {
+	body := map[string]string{"error": msg}
+	if rid := RequestID(ctx); rid != "" {
+		body["request_id"] = rid
+	}
+	writeJSON(w, code, body)
+}
+
 func readJSON(r *http.Request, v any) error {
 	defer r.Body.Close()
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))

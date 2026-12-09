@@ -13,9 +13,15 @@ async function request(path, options = {}) {
     try { data = JSON.parse(text); } catch { data = { raw: text }; }
   }
   if (!res.ok) {
-    const err = new Error((data && (data.error || data.error_description)) || `HTTP ${res.status}`);
+    // 后端在 5xx 响应里带 request_id（见 core 的 writeErrCtx）。
+    // 把它拼进 message：用户报"页面打不开"时，截图里的 id 就能直接定位日志，
+    // 否则只能拿时间戳去猜，而高频接口上时间戳毫无区分度。
+    let msg = (data && (data.error || data.error_description)) || `HTTP ${res.status}`;
+    if (data && data.request_id) msg += `（请求号 ${data.request_id}）`;
+    const err = new Error(msg);
     err.status = res.status;
     err.data = data;
+    err.requestId = data && data.request_id;
     throw err;
   }
   return data;

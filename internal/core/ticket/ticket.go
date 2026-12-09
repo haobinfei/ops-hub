@@ -175,12 +175,16 @@ func (s *Store) WithSilences(r *SilenceResolver) *Store {
 	return s
 }
 
-const cols = `id::text, code, title, description, status, severity, source, team_name, app_id, app_service, app_tier,
+// columnList 是工单的标准列清单。改它必须同步改 scan() —— 有测试锁住这两处的一致。
+const columnList = `id::text, code, title, description, status, severity, source, team_name, app_id, app_service, app_tier,
               creator_email, creator_name, assignee_email, assignee_name,
               root_cause, resolution, review, assigned_at, reopen_count,
               created_at, updated_at,
               acknowledged_at, resolved_at, closed_at,
-              fault_class, fault_runbook, incident_id::text`
+              fault_class, fault_runbook, COALESCE(incident_id::text, '')`
+
+// scanArity 是 scan() 扫描的字段个数，供一致性测试比对。
+const scanArity = 29
 
 func scan(row pgx.Row) (*Ticket, error) {
 	var t Ticket
@@ -213,7 +217,7 @@ func (s *Store) List(ctx context.Context, allowed []string, status string, limit
 	if offset < 0 {
 		offset = 0
 	}
-	q := `SELECT ` + cols + ` FROM core_tickets WHERE team_name = ANY($1)`
+	q := `SELECT ` + columnList + ` FROM core_tickets WHERE team_name = ANY($1)`
 	args := []any{allowed, limit, offset}
 	if status != "" {
 		args = append(args, status)
@@ -239,7 +243,7 @@ func (s *Store) List(ctx context.Context, allowed []string, status string, limit
 }
 
 func (s *Store) Get(ctx context.Context, id string) (*Ticket, error) {
-	return scan(s.pool.QueryRow(ctx, `SELECT `+cols+` FROM core_tickets WHERE id = $1`, id))
+	return scan(s.pool.QueryRow(ctx, `SELECT `+columnList+` FROM core_tickets WHERE id = $1`, id))
 }
 
 // CountVisible 是分页需要的总数（同一个过滤条件）。

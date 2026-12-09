@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -19,7 +20,7 @@ func TestRequestLogInjectsID(t *testing.T) {
 
 	var seenID string
 	h := withRequestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seenID = requestIDFromCtx(r.Context())
+		seenID = RequestID(r.Context())
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, "boom")
 	}))
@@ -48,7 +49,7 @@ func TestRequestLogUsesUpstreamID(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var seen string
 	h := withRequestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = requestIDFromCtx(r.Context())
+		seen = RequestID(r.Context())
 	}))
 	req := httptest.NewRequest("GET", "/api/v1/alerts", nil)
 	req.Header.Set("X-Request-ID", "up-1")
@@ -78,7 +79,7 @@ func TestHandlerLogCarriesRequestID(t *testing.T) {
 
 	var id string
 	h := withRequestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id = requestIDFromCtx(r.Context())
+		id = RequestID(r.Context())
 		logx.Ctx(r.Context()).Error("查库失败", "err", errors.New("boom"))
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -90,5 +91,32 @@ func TestHandlerLogCarriesRequestID(t *testing.T) {
 	}
 	if !strings.Contains(out, "查库失败") {
 		t.Errorf("业务日志丢失: %s", out)
+	}
+}
+
+// 错误响应必须带 request_id —— 用户截图里的 id 能直接定位日志那一条。
+func TestWriteErrCarriesRequestID(t *testing.T) {
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var captured string
+	h := withRequestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeErrCtx(r.Context(), w, http.StatusInternalServerError, "查询失败")
+		_ = r
+	}))
+	req := httptest.NewRequest("GET", "/api/v1/tickets", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("响应不是 JSON: %v (%s)", err, rec.Body.String())
+	}
+	if body["error"] != "查询失败" {
+		t.Errorf("error 字段应原样保留，得到 %q", body["error"])
+	}
+	if captured = body["request_id"]; captured == "" {
+		t.Fatal("错误响应必须带 request_id")
+	}
+	if got := rec.Header().Get("X-Request-ID"); got != captured {
+		t.Errorf("响应头与 body 里的 request_id 应一致：%q vs %q", got, captured)
 	}
 }

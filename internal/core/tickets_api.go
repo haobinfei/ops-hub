@@ -60,14 +60,16 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 
 		list, err := s.tickets.List(r.Context(), allowed, status, limit, offset)
 		if err != nil {
-			logx.Ctx(r.Context()).Error("查询工单失败", "err", err)
-			writeErr(w, http.StatusInternalServerError, "查询失败")
+			// 日志里带上失败原因；响应里带上 request_id —— 用户截图即可定位
+			logx.Ctx(r.Context()).Error("查询工单失败", "err", err, "status", status,
+				"limit", limit, "offset", offset)
+			writeErrCtx(r.Context(), w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		total, err := s.tickets.CountVisible(r.Context(), allowed, status)
 		if err != nil {
-			logx.Ctx(r.Context()).Error("统计工单失败", "err", err)
-			writeErr(w, http.StatusInternalServerError, "查询失败")
+			logx.Ctx(r.Context()).Error("统计工单失败", "err", err, "status", status)
+			writeErrCtx(r.Context(), w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		// 关联告警计数：列表上显示「1/3 在响」，否则要逐张点开才知道还剩几条
