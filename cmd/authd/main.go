@@ -16,15 +16,17 @@ import (
 	"github.com/haobinfei/ops-hub/internal/auth"
 	"github.com/haobinfei/ops-hub/internal/platform/config"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 func main() {
+	logx.Setup("authd")
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("authd ")
 
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("配置错误: %v", err)
+		logx.Fatalf("配置错误: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -32,20 +34,20 @@ func main() {
 
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Fatalf("数据库不可用: %v", err)
+		logx.Fatalf("数据库不可用: %v", err)
 	}
 	defer pool.Close()
 
 	if err := db.Migrate(ctx, pool); err != nil {
-		log.Fatalf("迁移失败: %v", err)
+		logx.Fatalf("迁移失败: %v", err)
 	}
 
 	svc, err := auth.New(cfg, pool)
 	if err != nil {
-		log.Fatalf("初始化认证服务: %v", err)
+		logx.Fatalf("初始化认证服务: %v", err)
 	}
 	if err := svc.Bootstrap(ctx); err != nil {
-		log.Fatalf("初始化管理员失败: %v", err)
+		logx.Fatalf("初始化管理员失败: %v", err)
 	}
 
 	srv := &http.Server{
@@ -58,20 +60,20 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("监听 %s，issuer=%s", cfg.Addr, cfg.Issuer)
+		logx.Info("开始监听", "addr", cfg.Addr, "issuer", cfg.Issuer)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("监听失败: %v", err)
+			logx.Fatalf("监听失败: %v", err)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Print("收到退出信号，开始优雅关闭")
+	logx.Info("收到退出信号，开始优雅关闭")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("优雅关闭超时: %v", err)
+		logx.Error("优雅关闭超时", "err", err)
 		os.Exit(1)
 	}
-	log.Print("已退出")
+	logx.Info("已退出")
 }

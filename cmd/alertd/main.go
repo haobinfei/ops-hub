@@ -35,20 +35,22 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
 func main() {
+	logx.Setup("alertd")
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("alertd ")
 
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL 未设置")
+		logx.Fatal("DATABASE_URL 未设置")
 	}
 	rulesDir := env("ALERT_RULES_DIR", "/etc/alerts")
 	vmURL := os.Getenv("VICTORIAMETRICS_URL")
 	if vmURL == "" {
-		log.Fatal("VICTORIAMETRICS_URL 未设置")
+		logx.Fatal("VICTORIAMETRICS_URL 未设置")
 	}
 	interval := envDur("ALERT_INTERVAL", 30*time.Second)
 	total := envInt("SHARD_TOTAL", 1)
@@ -59,21 +61,21 @@ func main() {
 
 	pool, err := db.Open(ctx, dsn)
 	if err != nil {
-		log.Fatalf("数据库不可用: %v", err)
+		logx.Fatalf("数据库不可用: %v", err)
 	}
 	defer pool.Close()
 	if err := db.Migrate(ctx, pool); err != nil {
-		log.Fatalf("迁移失败: %v", err)
+		logx.Fatalf("迁移失败: %v", err)
 	}
 
 	rules, err := alertengine.LoadRules(rulesDir)
 	if err != nil {
-		log.Fatalf("加载规则失败（%s）: %v", rulesDir, err)
+		logx.Fatalf("加载规则失败（%s）: %v", rulesDir, err)
 	}
-	log.Printf("已加载 %d 条规则", len(rules))
+	logx.Info("规则已加载", "count", len(rules))
 	// 指纹不稳定的规则每次重建都会新建工单，必须在启动时就拦住
 	for _, w := range alertengine.CheckFingerprintStability(rules) {
-		log.Printf("⚠️  %s", w)
+		logx.Warn("规则配置警告", "detail", w)
 	}
 
 	rdb := redis.NewClient(&redis.Options{
@@ -82,14 +84,14 @@ func main() {
 		DB:       envInt("REDIS_DB", 1),
 	})
 	if err := rdb.Ping(ctx).Err(); err != nil {
-		log.Fatalf("连接 Redis 失败（for 状态存这里）: %v", err)
+		logx.Fatalf("连接 Redis 失败（for 状态存这里）: %v", err)
 	}
 	defer func() { _ = rdb.Close() }()
 
 	var sink alertengine.Sink
 	if dryRun {
 		sink = &alertengine.LogSink{DryRun: true}
-		log.Print("DRY_RUN=1：只打日志，不建单")
+		logx.Warn("DRY_RUN 模式：只打日志，不建单")
 	} else {
 		cs := alertengine.NewCoreSink(ticket.NewStore(pool).
 			WithFaultTree(faulttree.NewResolver(pool)).
@@ -117,18 +119,18 @@ func main() {
 		Metrics:  mc,
 	}
 	eng.Reload(rules)
-	log.Printf("分片 %d/%d，评估间隔 %s", eng.Shard.Index, total, interval)
+	logx.Info("开始评估", "shard", eng.Shard.Index, "shards", total, "interval", interval)
 
 	// 启动对账：先让页面和状态对齐，再开始产生新状态。
 	reconcile := func(when string) {
 		st, err := alertengine.Reconcile(ctx, pool, eng.State, eng.Sink, eng.Shard)
 		if err != nil {
-			log.Printf("%s对账失败（不影响评估）: %v", when, err)
+			logx.Warn("对账失败（不影响评估）", "phase", when, "err", err)
 			return
 		}
 		if st.Fixed() > 0 {
-			log.Printf("%s对账：补 resolved %d 条（幽灵告警）、重置重新评估 %d 条（漏报）",
-				when, st.Resolved, st.Reset)
+			logx.Info("对账完成", "phase", when,
+				"reconciled_ghosts", st.Resolved, "reevaluated_missed", st.Reset)
 		}
 	}
 	reconcile("启动")
@@ -171,7 +173,7 @@ func main() {
 			case <-t.C:
 				rules, err := alertengine.LoadRules(rulesDir)
 				if err != nil {
-					log.Printf("规则重载失败（保留上一份有效配置）: %v", err)
+					logx.Error("规则重载失败，保留上一份有效配置", "err", err)
 					continue
 				}
 				eng.Reload(rules)
@@ -185,12 +187,12 @@ func main() {
 	srv := &http.Server{Addr: env("ADDR", ":9090"), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("健康检查端口退出: %v", err)
+			logx.Error("健康检查端口退出", "err", err)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Print("开始优雅退出")
+	logx.Info("开始优雅退出")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)

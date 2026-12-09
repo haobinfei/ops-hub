@@ -22,16 +22,18 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
+	logx.Setup("cored")
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("cored ")
 
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL 未设置")
+		logx.Fatal("DATABASE_URL 未设置")
 	}
 	authURL := env("AUTH_URL", "http://ops-hub-auth.ops-hub.svc")
 	addr := env("ADDR", ":8080")
@@ -41,12 +43,12 @@ func main() {
 
 	pool, err := db.Open(ctx, dsn)
 	if err != nil {
-		log.Fatalf("数据库不可用: %v", err)
+		logx.Fatalf("数据库不可用: %v", err)
 	}
 	defer pool.Close()
 
 	if err := db.Migrate(ctx, pool); err != nil {
-		log.Fatalf("迁移失败: %v", err)
+		logx.Fatalf("迁移失败: %v", err)
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "import-tickets" {
@@ -57,10 +59,10 @@ func main() {
 		fs.Var(&maps, "map", "portal 组名=core 组 id，可重复")
 		_ = fs.Parse(os.Args[2:])
 		if *from == "" {
-			log.Fatal("--from 或 PORTAL_DSN 必须给一个")
+			logx.Fatal("--from 或 PORTAL_DSN 必须给一个")
 		}
 		if err := importTickets(ctx, pool, importOptions{Source: *from, DryRun: *dry, GroupMap: maps.m}); err != nil {
-			log.Fatalf("迁移失败: %v", err)
+			logx.Fatalf("迁移失败: %v", err)
 		}
 		return
 	}
@@ -68,7 +70,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "seed" {
 		reset := len(os.Args) > 2 && os.Args[2] == "--reset"
 		if err := seed(ctx, pool, reset); err != nil {
-			log.Fatalf("写入示例数据失败: %v", err)
+			logx.Fatalf("写入示例数据失败: %v", err)
 		}
 		return
 	}
@@ -83,7 +85,7 @@ func main() {
 		GitToken:         os.Getenv("IAC_GIT_TOKEN"),
 	}, pool)
 	if err != nil {
-		log.Fatalf("初始化 core 失败: %v", err)
+		logx.Fatalf("初始化 core 失败: %v", err)
 	}
 	// 后台任务：作业租约回收（agent 失联/任务卡住的兜底）
 	srv.Start(ctx)
@@ -97,18 +99,18 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("监听 %s，authd=%s", addr, authURL)
+		logx.Info("开始监听", "addr", addr, "authd", authURL)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("监听失败: %v", err)
+			logx.Fatalf("监听失败: %v", err)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Print("收到退出信号，开始优雅关闭")
+	logx.Info("收到退出信号，开始优雅关闭")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("优雅关闭超时: %v", err)
+		logx.Error("优雅关闭超时", "err", err)
 	}
 }
 
@@ -165,7 +167,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 			}
 		}
 	}
-	log.Printf("已写入 %d 个团队", len(teams))
+	logx.Info("团队已写入", "count", len(teams))
 
 	// 2) 初始管理员绑到全局 sre，否则装好之后谁都批不了
 	var adminID, adminEmail string
@@ -178,9 +180,9 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 		}); err != nil {
 			return err
 		}
-		log.Printf("已把 %s 绑到全局 sre", adminEmail)
+		logx.Info("管理员已绑定全局 sre", "email", adminEmail)
 	} else {
-		log.Printf("没找到管理员账号，跳过初始绑定: %v", err)
+		logx.Warn("没找到管理员账号，跳过初始绑定", "err", err)
 	}
 
 	return nil

@@ -26,10 +26,12 @@ import (
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
 	"github.com/haobinfei/ops-hub/internal/iac/exec"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
+	logx.Setup("tfrun")
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("tfrun ")
 
@@ -39,14 +41,14 @@ func main() {
 	flag.Parse()
 	if *scanDrift {
 		if err := triggerDriftScan(); err != nil {
-			log.Fatalf("触发漂移扫描失败: %v", err)
+			logx.Fatalf("触发漂移扫描失败: %v", err)
 		}
 		return
 	}
 
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL 未设置")
+		logx.Fatal("DATABASE_URL 未设置")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -56,7 +58,7 @@ func main() {
 	// 两个进程同时迁移会在早期版本上撞锁，排查起来毫无线索。
 	pool, err := db.Open(ctx, dsn)
 	if err != nil {
-		log.Fatalf("数据库不可用: %v", err)
+		logx.Fatalf("数据库不可用: %v", err)
 	}
 	defer closePool(pool)
 
@@ -70,17 +72,17 @@ func main() {
 		Region:    os.Getenv("ARTIFACT_S3_REGION"),
 	})
 	if err != nil {
-		log.Fatalf("日志存储不可用: %v", err)
+		logx.Fatalf("日志存储不可用: %v", err)
 	}
 
 	bucket := os.Getenv("TF_BACKEND_BUCKET")
 	if bucket == "" {
-		log.Fatal("TF_BACKEND_BUCKET 未设置：没有 state 后端，apply 会写到容器本地盘并随 Pod 消失")
+		logx.Fatal("TF_BACKEND_BUCKET 未设置：没有 state 后端，apply 会写到容器本地盘并随 Pod 消失")
 	}
 
 	workRoot := env("TF_WORK_DIR", "/tmp/opshub-tf")
 	if err := os.MkdirAll(workRoot, 0o750); err != nil {
-		log.Fatalf("创建工作目录失败: %v", err)
+		logx.Fatalf("创建工作目录失败: %v", err)
 	}
 
 	// provider 缓存目录要自己建：它挂在 emptyDir 上，会把镜像里的目录盖成空的。
@@ -88,7 +90,7 @@ func main() {
 	// 而"只是慢一点"的故障不会有人报，只会让每次 plan 多花一两分钟。
 	if dir := os.Getenv("TF_PLUGIN_CACHE_DIR"); dir != "" {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
-			log.Fatalf("创建 provider 缓存目录失败: %v", err)
+			logx.Fatalf("创建 provider 缓存目录失败: %v", err)
 		}
 	}
 
@@ -119,11 +121,11 @@ func main() {
 		BackendSecretKey: os.Getenv("TF_BACKEND_SECRET_KEY"),
 	})
 
-	log.Printf("启动，terraform=%s，工作目录=%s", env("TF_BIN", "terraform"), workRoot)
+	logx.Info("启动", "terraform", env("TF_BIN", "terraform"), "workdir", workRoot)
 	if err := r.Loop(ctx); err != nil && ctx.Err() == nil {
-		log.Fatalf("执行循环退出: %v", err)
+		logx.Fatalf("执行循环退出: %v", err)
 	}
-	log.Print("已停止")
+	logx.Info("已停止")
 }
 
 func env(k, def string) string {
@@ -172,7 +174,7 @@ func triggerDriftScan() error {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-	log.Printf("扫描接口返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	logx.Warn("扫描接口非 200", "status", resp.StatusCode, "body", strings.TrimSpace(string(raw)))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("非 200：%d", resp.StatusCode)
 	}

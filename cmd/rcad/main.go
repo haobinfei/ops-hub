@@ -31,20 +31,22 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
 
 func main() {
+	logx.Setup("rcad")
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("[rcad] ")
 
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL 未设置")
+		logx.Fatal("DATABASE_URL 未设置")
 	}
 	holmesURL := os.Getenv("HOLMES_URL")
 	if holmesURL == "" {
-		log.Fatal("HOLMES_URL 未配置，rcad 没有可做的事")
+		logx.Fatal("HOLMES_URL 未配置，rcad 没有可做的事")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -52,14 +54,14 @@ func main() {
 
 	pool, err := db.Open(ctx, dsn)
 	if err != nil {
-		log.Fatalf("数据库不可用: %v", err)
+		logx.Fatalf("数据库不可用: %v", err)
 	}
 	defer pool.Close()
 
 	// 等 cored 把迁移跑完。rcad 自己不做迁移：两个进程同时改 schema 会撞
 	// schema_migrations 的主键，谁先谁后都不确定。
 	if err := waitForSchema(ctx, pool); err != nil {
-		log.Fatalf("等待表结构就绪超时: %v", err)
+		logx.Fatalf("等待表结构就绪超时: %v", err)
 	}
 
 	svc := rca.New(pool, ticket.NewStore(pool), rca.Config{
@@ -77,7 +79,7 @@ func main() {
 	svc.StartWorker(ctx, 5*time.Second)
 
 	<-ctx.Done()
-	log.Printf("收到退出信号，停止领取新任务")
+	logx.Info("收到退出信号，停止领取新任务")
 }
 
 // waitForSchema 等 cored 把表建好。最多等 2 分钟，超时退出让 K8s 重启。
@@ -126,7 +128,7 @@ func dur(k string, def time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d < 0 {
-		log.Printf("%s=%q 不是合法时长，用默认 %s", k, v, def)
+		logx.Warn("环境变量不是合法时长，用默认值", "key", k, "value", v, "default", def)
 		return def
 	}
 	return d
