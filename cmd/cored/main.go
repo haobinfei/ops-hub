@@ -88,16 +88,17 @@ func main() {
 		TeamlessAlerts: os.Getenv("ALERT_TEAMLESS") == "true",
 
 		// 通知渠道：全部留空时只记日志（本地开发与灰度期不打扰人）
-		FeishuWebhook: os.Getenv("FEISHU_WEBHOOK"),
-		FeishuSecret:  os.Getenv("FEISHU_SECRET"),
-		SMTPHost:      os.Getenv("SMTP_HOST"),
-		SMTPPort:      envInt("SMTP_PORT", 25),
-		SMTPUser:      os.Getenv("SMTP_USER"),
-		SMTPPass:      os.Getenv("SMTP_PASS"),
-		SMTPFrom:      os.Getenv("SMTP_FROM"),
-		SMTPStartTLS:  os.Getenv("SMTP_STARTTLS") == "true",
-		NotifyLogOnly: os.Getenv("NOTIFY_LOG_ONLY") == "true",
-		NotifyBaseURL: os.Getenv("OPS_HUB_BASE_URL"),
+		FeishuOncallWebhook: os.Getenv("FEISHU_ONCALL_WEBHOOK"),
+		FeishuDevWebhook:    os.Getenv("FEISHU_DEV_WEBHOOK"),
+		FeishuSecret:        os.Getenv("FEISHU_SECRET"),
+		SMTPHost:            os.Getenv("SMTP_HOST"),
+		SMTPPort:            envInt("SMTP_PORT", 25),
+		SMTPUser:            os.Getenv("SMTP_USER"),
+		SMTPPass:            os.Getenv("SMTP_PASS"),
+		SMTPFrom:            os.Getenv("SMTP_FROM"),
+		SMTPStartTLS:        os.Getenv("SMTP_STARTTLS") == "true",
+		NotifyLogOnly:       os.Getenv("NOTIFY_LOG_ONLY") == "true",
+		NotifyBaseURL:       os.Getenv("OPS_HUB_BASE_URL"),
 	}, pool)
 	if err != nil {
 		logx.Fatalf("初始化 core 失败: %v", err)

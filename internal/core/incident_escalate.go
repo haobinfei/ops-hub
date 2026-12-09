@@ -1,0 +1,210 @@
+package core
+
+// 升级调度（PRD 02 · E3 / US-304）。
+//
+// 场景：一线接到告警但没"确认"（没点确认接手）。可能是没看到，也可能是
+// 看到了但觉得搞不定 —— 两种情况都该把研发叫进来。所以判据是
+// **未确认**（acknowledged_at 为空）而不是"未解决"：解决一次故障通常几十分钟，
+// 用未解决会变成"人人都在升级"，那就没人当回事了。
+//
+// 时长按严重级别分档（core_escalation_policy，页面可配）：
+//
+//	S1  5 分钟（IM + 电话）—— 入口 5xx、核心库不可用，研发同步进场
+//	S2  15 分钟（IM）      —— 单服务降级
+//	S3  0（不升级）        —— 只进运维群
+//
+// 粒度是**故障实例**而不是工单：一次故障可能带多张单，但研发要知道的是
+// "哪个故障需要介入"，而且升级通知里要带完整的受影响清单。
+//
+// 只升一次：core_incidents.escalated_at 落库。升过之后不再升 ——
+// 否则每 30 秒扫一次就会每 30 秒叫一次研发。
+
+import (
+	"context"
+	"time"
+
+	"github.com/haobinfei/ops-hub/internal/core/notify"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
+)
+
+// escalationTick 扫描间隔。比最短升级时长（S1 的 5 分钟）小一个量级：
+// 太粗会让 S1 实际等 5 分钟以上，太细只是白查库。
+const escalationTick = 30 * time.Second
+
+func (s *Server) startEscalationSweep(ctx context.Context) {
+	if s.notifier == nil {
+		return
+	}
+	go func() {
+		t := time.NewTicker(escalationTick)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			s.sweepEscalations(ctx)
+		}
+	}()
+}
+
+// escalationCandidate 是一个待判定的实例。
+type escalationCandidate struct {
+	ID          string
+	Class       string
+	Title       string
+	OpenedAt    time.Time
+	Severity    string
+	AckedAt     *time.Time
+	EscalatedAt *time.Time
+}
+
+func (s *Server) sweepEscalations(ctx context.Context) {
+	policies, err := s.escalationPolicies(ctx)
+	if err != nil {
+		logx.Ctx(ctx).Error("读取升级策略失败", "err", err)
+		return
+	}
+	cands, err := s.escalationCandidates(ctx)
+	if err != nil {
+		logx.Ctx(ctx).Error("查询待升级实例失败", "err", err)
+		return
+	}
+	now := time.Now()
+	for _, c := range cands {
+		// For 对空/未知严重度已按 S2 兜底（15 分钟）—— 比不升级安全
+		p := policies.For(c.Severity)
+		if c.EscalatedAt != nil {
+			continue // 已经升过，不再打扰
+		}
+		var ack time.Time
+		if c.AckedAt != nil {
+			ack = *c.AckedAt
+		}
+		if !p.Due(c.OpenedAt, ack, now) {
+			continue
+		}
+		s.escalate(ctx, c)
+	}
+}
+
+// escalate 发升级通知并落库标记。
+//
+// 先发后标记：发失败就不标记，下一轮会重试 —— 反之会永远丢掉这次升级。
+// 风险是可能重复发（发成功但标记失败），由 notify 的去重兜住。
+func (s *Server) escalate(ctx context.Context, c escalationCandidate) {
+	apps, err := s.affectedApps(ctx, c.ID)
+	if err != nil {
+		logx.Ctx(ctx).Warn("读取受影响应用失败，升级通知将不带清单", "err", err, "incident", c.ID)
+	}
+	s.notifyEscalated(ctx, c.ID, c.Title, c.Class, apps)
+
+	if err := s.markEscalated(ctx, c.ID); err != nil {
+		logx.Ctx(ctx).Error("标记升级失败（下轮会重复发，去重会兜住）", "err", err, "incident", c.ID)
+		return
+	}
+	logx.Ctx(ctx).Info("已升级到研发", "incident", c.ID, "severity", c.Severity,
+		"waited_min", int(time.Since(c.OpenedAt).Minutes()), "apps", len(apps))
+}
+
+// escalationCandidates 找出未确认、未升级、还开着的实例。
+//
+// 严重度取该实例下**最高**的一张单（S1 不能被 S3 平均掉）；
+// 确认状态取该实例下**任一**工单已确认即视为已确认 ——
+// 运维已经在处理这个故障了，不该再叫研发。
+func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidate, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT i.id::text, i.fault_class, i.opened_at,
+		       COALESCE(
+		           (SELECT MIN(t.severity) FROM core_tickets t
+		            WHERE t.incident_id = i.id AND t.status IN ('open','in_progress')),
+		           '') AS severity,
+		       (SELECT MAX(t.acknowledged_at) FROM core_tickets t
+		        WHERE t.incident_id = i.id AND t.status IN ('open','in_progress')) AS acked_at,
+		       i.escalated_at,
+		       COALESCE(
+		           (SELECT t.title FROM core_tickets t
+		            WHERE t.incident_id = i.id ORDER BY t.created_at LIMIT 1),
+		           i.fault_class) AS title
+		FROM core_incidents i
+		WHERE i.status = 'open'
+		  AND i.escalated_at IS NULL
+		  AND i.opened_at < now() - interval '1 minute'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []escalationCandidate
+	for rows.Next() {
+		var c escalationCandidate
+		if err := rows.Scan(&c.ID, &c.Class, &c.OpenedAt, &c.Severity,
+			&c.AckedAt, &c.EscalatedAt, &c.Title); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// affectedApps 取实例下的受影响应用（升级通知要给研发看"影响了谁、找谁"）。
+func (s *Server) affectedApps(ctx context.Context, incidentID string) ([]notify.Affected, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT DISTINCT COALESCE(NULLIF(t.app_service,''), NULLIF(t.app_id,''), '未知'),
+		       COALESCE(t.app_owner, '')
+		FROM core_tickets t
+		WHERE t.incident_id = $1
+		ORDER BY 1`, incidentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []notify.Affected
+	for rows.Next() {
+		var a notify.Affected
+		if err := rows.Scan(&a.App, &a.Owner); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// markEscalated 落库升级标记（只升一次的依据）。
+func (s *Server) markEscalated(ctx context.Context, incidentID string) error {
+	_, err := s.db.Exec(ctx,
+		`UPDATE core_incidents SET escalated_at = now() WHERE id = $1 AND escalated_at IS NULL`, incidentID)
+	return err
+}
+
+// escalationPolicies 从 core_escalation_policy 读策略（页面可配）。
+// 读不到时用代码里的默认值 —— 配置表坏了不该让升级停掉。
+func (s *Server) escalationPolicies(ctx context.Context) (notify.PolicySet, error) {
+	if s.db == nil {
+		return notify.DefaultPolicies(), nil
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT severity, after_seconds, channels FROM core_escalation_policy`)
+	if err != nil {
+		return notify.DefaultPolicies(), err
+	}
+	defer rows.Close()
+	out := notify.PolicySet{}
+	for rows.Next() {
+		var sev string
+		var secs int
+		var chans []string
+		if err := rows.Scan(&sev, &secs, &chans); err != nil {
+			return notify.DefaultPolicies(), err
+		}
+		p := notify.Policy{Severity: sev, After: time.Duration(secs) * time.Second}
+		for _, c := range chans {
+			p.Channels = append(p.Channels, notify.Channel(c))
+		}
+		out[sev] = p
+	}
+	if len(out) == 0 {
+		return notify.DefaultPolicies(), nil
+	}
+	return out, rows.Err()
+}

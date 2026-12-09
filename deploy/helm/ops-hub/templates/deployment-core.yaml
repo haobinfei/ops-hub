@@ -100,8 +100,10 @@ spec:
             # ---- 通知渠道（全空 = 只记日志）----
             - name: NOTIFY_LOG_ONLY
               value: {{ .Values.opsHub.core.notify.logOnly | default false | quote }}
-            - name: FEISHU_WEBHOOK
-              value: {{ .Values.opsHub.core.notify.feishuWebhook | default "" | quote }}
+            - name: FEISHU_ONCALL_WEBHOOK
+              value: {{ .Values.opsHub.core.notify.feishuOncallWebhook | default "" | quote }}
+            - name: FEISHU_DEV_WEBHOOK
+              value: {{ .Values.opsHub.core.notify.feishuDevWebhook | default "" | quote }}
             # 签名密钥走 Secret（本仓库公开，不放凭据）
             - name: FEISHU_SECRET
               valueFrom:

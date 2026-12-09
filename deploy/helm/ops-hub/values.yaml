@@ -63,8 +63,10 @@ opsHub:
     # ---- 通知渠道（PRD 02 · E3）----
     # 全部留空 = 只记日志，不打扰人（本地/灰度期）。
     notify:
-      # 飞书群机器人地址。填了才会真发。
-      feishuWebhook: ""
+      # 一线运维值班群的机器人地址。填了才会真发。
+      feishuOncallWebhook: ""
+      # 研发群。升级通知发这里；留空退化到运维群（兜底，不是常态）
+      feishuDevWebhook: ""
       # 机器人开启"签名校验"时必填，否则报 19021
       feishuSecret: ""
       # 邮件：内网 relay 通常 graph 就够；OAuth2/SSL 直连要走别的实现

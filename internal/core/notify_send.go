@@ -84,9 +84,12 @@ func (s *Server) dispatchNotify(ctx context.Context, ev notify.Event) {
 	if s.notifier == nil {
 		return
 	}
+	// 两个面各有自己的群：升级消息必须发进研发群，发进运维群等于没发生。
 	recips := []notify.Recipient{
-		{ID: "ops-oncall", Role: notify.RoleOncall, Channels: []notify.Channel{notify.ChannelIM, notify.ChannelEmail}},
-		{ID: "dev-group", Role: notify.RoleDev, Channels: []notify.Channel{notify.ChannelIM}},
+		{ID: "ops-oncall", Role: notify.RoleOncall, Address: s.oncallWebhook,
+			Channels: []notify.Channel{notify.ChannelIM, notify.ChannelEmail}},
+		{ID: "dev-group", Role: notify.RoleDev, Address: s.devWebhook,
+			Channels: []notify.Channel{notify.ChannelIM}},
 	}
 	res, err := s.notifier.Dispatch(ctx, ev, recips)
 	if err != nil {

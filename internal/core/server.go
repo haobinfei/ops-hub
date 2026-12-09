@@ -56,14 +56,19 @@ type Config struct {
 	TeamlessAlerts bool
 
 	// 通知渠道。全部留空时只记日志（本地开发与灰度期不打扰人）。
-	FeishuWebhook string // 群机器人地址
-	FeishuSecret  string // 机器人开启签名校验时的密钥
-	SMTPHost      string
-	SMTPPort      int
-	SMTPUser      string
-	SMTPPass      string
-	SMTPFrom      string
-	SMTPStartTLS  bool
+	//
+	// 一线与研发是两个群：升级通知发进运维群的话，研发根本看不到 ——
+	// 那"上升研发"这件事就没发生。Dev 留空时退化到 Oncall（至少不丢消息），
+	// 但那只是兜底，不该当常态用。
+	FeishuOncallWebhook string // 一线运维值班群
+	FeishuDevWebhook    string // 研发群（升级用）
+	FeishuSecret        string // 机器人开启签名校验时的密钥
+	SMTPHost            string
+	SMTPPort            int
+	SMTPUser            string
+	SMTPPass            string
+	SMTPFrom            string
+	SMTPStartTLS        bool
 	// NotifyLogOnly 为 true 时所有渠道只记日志、不真发。
 	NotifyLogOnly bool
 	// NotifyOncall 是一线值班的 IM 群地址（研发升级走 FeishuWebhook 之外的群）。
@@ -85,14 +90,17 @@ type Server struct {
 	faultTree   *faulttree.Resolver
 	incidents   *incident.Store
 	notifier    *notify.Dispatcher
-	rca         *rca.Service
-	iac         *iac.Store
-	exchange    *cloudauth.Exchange
-	exOnce      sync.Once
-	artifacts   artifact.Store
-	mux         *http.ServeMux
-	db          *pgxpool.Pool
-	cache       *identityCache
+	// 通知接收地址（一线 / 研发两个群），由配置注入，供 dispatchNotify 用。
+	oncallWebhook string
+	devWebhook    string
+	rca           *rca.Service
+	iac           *iac.Store
+	exchange      *cloudauth.Exchange
+	exOnce        sync.Once
+	artifacts     artifact.Store
+	mux           *http.ServeMux
+	db            *pgxpool.Pool
+	cache         *identityCache
 	// agentNonces 防重放。进程内状态 —— 多副本时要换成共享存储，
 	// 否则请求落到另一个副本就查不到重复。
 	agentNonces *nonceCache
@@ -140,10 +148,17 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	s.tickets.WithIncidentHook(s.onIncidentEvent)
 
 	// 通知分发：渠道全留空时只记日志（本地/灰度期不打扰人）
+	// 研发群留空时退化到运维群：至少不丢消息，但这是兜底不是常态 ——
+	// "上升研发"却发进运维群，等于这次升级没发生。
+	s.oncallWebhook = cfg.FeishuOncallWebhook
+	s.devWebhook = cfg.FeishuDevWebhook
+	if s.devWebhook == "" {
+		s.devWebhook = s.oncallWebhook
+	}
 	s.notifier = &notify.Dispatcher{
 		Sender: &notify.MultiSender{
 			IM: &notify.FeishuSender{
-				Webhook: cfg.FeishuWebhook,
+				Webhook: cfg.FeishuOncallWebhook,
 				Secret:  cfg.FeishuSecret,
 			},
 			Email: &notify.EmailSender{
@@ -170,6 +185,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startFaultEval(ctx)
 	s.startIncidentExpire(ctx)
 	s.startDepCollect(ctx)
+	s.startEscalationSweep(ctx)
 	s.startOrphanAbsorb(ctx)
 }
 
