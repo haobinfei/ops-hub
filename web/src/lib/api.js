@@ -87,6 +87,8 @@ export const api = {
     request('/api/v1/silences', { method: 'POST', body: JSON.stringify(payload) }),
   deleteSilence: (id) => request(`/api/v1/silences/${id}`, { method: 'DELETE' }),
   alertRules: () => request('/api/v1/alerts/rules'),
+  // 降噪度量（M0）：窗口内的事件 / 建单 / 被抑制 / 被合并
+  alertMetrics: (days = 7) => request(`/api/v1/alerts/metrics?days=${days}`),
   listAssets: () => request('/api/v1/assets'),
   listMiddleware: () => request('/api/v1/assets/middleware'),
   listNodes: () => request('/api/v1/assets/nodes'),

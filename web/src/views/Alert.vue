@@ -54,22 +54,35 @@ const teamOptions = computed(() =>
   [...new Set(active.value.map((x) => x.team_name).filter(Boolean))].sort(),
 );
 
-// ---------- 降噪漏斗（PRD 02 · E7 / US-701）----------
-// 口径：总量 / 建单 / 被抑制 / 被合并。前三项用页面已有的数据就能算，
-// 「被合并」要 incident 模型（后端还没有），所以显示「待接」而不是估算值 —— 这块不许摆假数。
-// 注意这不是时间窗统计，是「当前活跃告警的去向」，所以标题里写明。
+// ---------- 降噪漏斗（PRD 02 · M0 / E7 / US-701）----------
+// 数字来自 core 的 /api/v1/alerts/metrics：窗口内的事件数 / 建单数 / 被抑制 / 被合并。
+// 页面不再自己「按当前活跃告警估算」—— 估算值和真实口径混在一张卡上，比没有更糟。
+const metrics = ref(null);
+const mLoading = ref(true);
+const mErr = ref('');
+
+async function loadMetrics() {
+  mLoading.value = true;
+  mErr.value = '';
+  try {
+    metrics.value = await api.alertMetrics(7);
+  } catch (e) {
+    mErr.value = e.message || '度量接口不可用';
+    metrics.value = null;
+  } finally {
+    mLoading.value = false;
+  }
+}
+
 const funnel = computed(() => {
-  const total = active.value.length;
-  // 建单：带 ticket_code 的工单去重（多条告警可能挂在同一张单上）
-  const ticketCodes = new Set();
-  for (const x of active.value) if (x.ticket_code) ticketCodes.add(x.ticket_code);
-  // 被抑制：命中生效中的静默（静默命中的告警只记事件、不建单）
-  const silenced = active.value.filter((x) => isSilenced(x)).length;
+  const f = metrics.value?.funnel;
+  if (!f) return null;
   return {
-    total,
-    ticketed: ticketCodes.size,
-    silenced,
-    silencedRate: total ? silenced / total : 0,
+    total: f.alert_events,
+    ticketed: f.tickets,
+    silenced: f.silenced,
+    merged: f.merged,
+    silencedRate: f.alert_events ? f.silenced / f.alert_events : 0,
   };
 });
 
@@ -282,7 +295,7 @@ function silenceHits(sn) {
   return active.value.filter((x) => silenceMatch(sn, x)).length;
 }
 
-onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); });
+onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); });
 </script>
 
 <template>
@@ -297,41 +310,57 @@ onMounted(() => { load(); loadRules(); loadSilences(); loadFaultMap(); });
         </span>
       </PageHead>
 
-      <!-- 降噪漏斗：PRD 02 US-701 的指标位。只显示能算的（口径见 script 里 funnel） -->
-      <div v-if="!loading && !err && funnel.total" class="card mb-3">
+      <!-- 降噪漏斗：PRD 02 US-701。数字全部来自 core 的度量接口，不估算 -->
+      <div class="card mb-3">
         <div class="sec">
           <h2>降噪漏斗</h2>
-          <span class="tiny">当前活跃告警的去向 · 不是时间窗统计</span>
+          <span class="tiny">
+            近 {{ metrics?.window_days || 7 }} 天 · 来源 core 的告警事件与建单表
+          </span>
         </div>
-        <div class="funnel">
-          <div class="fstep">
-            <div class="fk">告警总数</div>
-            <div class="fv">{{ funnel.total }}</div>
-            <div class="fd">按 fingerprint 去重</div>
+
+        <StateBlock v-if="mLoading" kind="loading" variant="card" :rows="1" />
+        <StateBlock v-else-if="mErr" kind="error" title="降噪度量不可用" :desc="mErr">
+          <button class="btn ghost sm" @click="loadMetrics">重试</button>
+        </StateBlock>
+        <template v-else-if="funnel">
+          <div class="funnel">
+            <div class="fstep">
+              <div class="fk">告警总数</div>
+              <div class="fv">{{ funnel.total }}</div>
+              <div class="fd">窗口内触发事件数</div>
+            </div>
+            <span class="farrow" aria-hidden="true">→</span>
+            <div class="fstep">
+              <div class="fk">建单</div>
+              <div class="fv">{{ funnel.ticketed }}</div>
+              <div class="fd">不含证据孤儿单</div>
+            </div>
+            <span class="farrow" aria-hidden="true">→</span>
+            <div class="fstep">
+              <div class="fk">被抑制</div>
+              <div class="fv">{{ funnel.silenced }}</div>
+              <div class="fd">占触发 {{ (funnel.silencedRate * 100).toFixed(0) }}%</div>
+            </div>
+            <span class="farrow" aria-hidden="true">→</span>
+            <div class="fstep">
+              <div class="fk">被合并</div>
+              <div class="fv">{{ funnel.merged }}</div>
+              <div class="fd">
+                <template v-if="funnel.merged">证据单并入宿主</template>
+                <template v-else>窗口内没有合并</template>
+              </div>
+            </div>
           </div>
-          <span class="farrow" aria-hidden="true">→</span>
-          <div class="fstep">
-            <div class="fk">建单</div>
-            <div class="fv">{{ funnel.ticketed }}</div>
-            <div class="fd">工单去重（一张单可挂多条告警）</div>
-          </div>
-          <span class="farrow" aria-hidden="true">→</span>
-          <div class="fstep">
-            <div class="fk">被抑制</div>
-            <div class="fv">{{ funnel.silenced }}</div>
-            <div class="fd">命中生效中的静默 · 占 {{ (funnel.silencedRate * 100).toFixed(0) }}%</div>
-          </div>
-          <span class="farrow" aria-hidden="true">→</span>
-          <div class="fstep pending">
-            <div class="fk">被合并 <span class="dtag">待接</span></div>
-            <div class="fv">—</div>
-            <div class="fd">需要 incident 模型与度量接口</div>
-          </div>
-        </div>
-        <p class="tiny funnelnote">
-          前三项由本页数据算出；「被合并」与「按规则 / 类别下钻」要等故障收敛的 incident 模型（PRD 02 M0/M1），
-          接口没落地之前这里不给估算值。
-        </p>
+          <p class="tiny funnelnote">
+            口径：被抑制按「事件发生时刻落在静默窗口内」判定（规则 glob + 团队 + 标签，与建单侧同口径）；
+            被合并目前只算证据孤儿单并入宿主，incident 合并要等 M1。
+            <template v-if="metrics?.health">
+              孤儿单未吸收 <b>{{ metrics.health.orphans_open }}</b> 张<template v-if="metrics.health.orphan_oldest_hours">（最久 {{ metrics.health.orphan_oldest_hours.toFixed(1) }} 小时）</template>
+              · 触发事件里没打 app_id 的占 {{ (metrics.health.missing_app_rate * 100).toFixed(0) }}%。
+            </template>
+          </p>
+        </template>
       </div>
 
       <div class="filterbar">
