@@ -1166,6 +1166,7 @@ watch([tplKind, tplSeverity], loadTemplate);
               <th>状态</th>
               <th>故障类别</th>
               <th>锚点</th>
+              <th>共同根因</th>
               <th class="num">告警</th>
               <th class="num">工单</th>
               <th>升级</th>
@@ -1194,6 +1195,21 @@ watch([tplKind, tplSeverity], loadTemplate);
                   {{ anchorName(inc) }}
                 </span>
                 <div v-if="inc.anchor_up_count" class="tiny">升过 {{ inc.anchor_up_count }} 次</div>
+              </td>
+              <td>
+                <!-- 父子（PRD 05 §#2）：这一列回答"这行是不是一次更大故障的一部分"。
+                     判据由后端下发（is_resource / parent_count / child_count），
+                     前端不按 anchor_level 自己推 —— 那会和引擎的 scope=global 分支漂移。 -->
+                <template v-if="inc.is_resource && inc.child_count">
+                  <span class="pill warn" :title="`这是共享资源故障：${inc.child_count} 个业务实例受影响`">
+                    覆盖 {{ inc.child_count }} 个症状
+                  </span>
+                  <div v-if="inc.impacted_apps" class="tiny">影响 {{ inc.impacted_apps }} 个应用</div>
+                </template>
+                <template v-else-if="inc.parent_count">
+                  <span class="pill idle" title="这个实例是某个共享资源故障的症状">属共同根因</span>
+                </template>
+                <span v-else class="tiny dim">—</span>
               </td>
               <td class="num">{{ inc.alert_count }}</td>
               <td class="num">
@@ -1796,6 +1812,69 @@ watch([tplKind, tplSeverity], loadTemplate);
           <div v-else class="tiny dim">暂无升级策略信息</div>
         </div>
 
+        <!-- 父子关联（PRD 05 §#2 / US-304）：核心是"10 个症状 = 1 个共同根因"。
+             父与子分两块：运维顺着"共同根因"往上找该修什么，顺"受影响实例"
+             往下看这次波及了谁。两个方向都从后端下发，不由前端互推。 -->
+        <div class="dsec">
+          <h3>
+            共同根因
+            <span class="tiny">共享资源出问题时，下面这些症状其实是一次故障</span>
+          </h3>
+          <template v-if="(incOpen.parents || []).length">
+            <div class="linkrow" v-for="p in incOpen.parents" :key="p.id" @click="openIncident(p.id)">
+              <span class="pill" :class="p.status === 'open' ? 'run' : 'idle'">共同根因</span>
+              <span class="linkrow-title">{{ p.fault_class_label || p.fault_class || '未判定' }}</span>
+              <span class="pill idle">{{ p.anchor_label || p.anchor_level || '无锚点' }}</span>
+              <span class="tiny dim">{{ p.alert_count }} 条告警</span>
+              <span class="tiny dim">{{ p.status === 'open' ? '仍在进行' : '已恢复' }}</span>
+            </div>
+            <p class="tiny">
+              这个实例是上面那次共享资源故障的<b>症状</b>。修根因比修症状有用 ——
+              根因恢复后，这里的告警通常会跟着退。
+            </p>
+          </template>
+          <div v-else-if="incOpen.is_resource" class="tiny dim">
+            这本身就是共享资源实例（共同根因），不是谁的症状。
+          </div>
+          <div v-else class="tiny dim">
+            没有上游共同根因。这是一次独立的故障 —— 也可能只是资源告警还没到。
+          </div>
+        </div>
+
+        <div class="dsec">
+          <h3>
+            受影响实例
+            <span class="tiny">
+              <template v-if="incOpen.is_resource">共 {{ (incOpen.children || []).length }} 个</template>
+              <template v-else>共享资源故障才会往下挂症状实例</template>
+            </span>
+          </h3>
+          <template v-if="(incOpen.children || []).length">
+            <div class="linkrow" v-for="c in incOpen.children" :key="c.id" @click="openIncident(c.id)">
+              <span class="pill idle">症状</span>
+              <span class="linkrow-title">{{ c.fault_class_label || c.fault_class || '未判定' }}</span>
+              <span class="pill" :class="anchorWeak(c) ? 'warn' : 'idle'">{{ c.anchor_label || c.anchor_level || '无锚点' }}</span>
+              <span class="tiny dim">{{ c.alert_count }} 条告警 · {{ c.ticket_count || 0 }} 张单</span>
+              <span class="tiny" :class="c.status === 'open' ? 'c-warn' : 'dim'">
+                {{ c.status === 'open' ? '仍在响' : '已恢复' }}
+              </span>
+            </div>
+            <p class="tiny">
+              这些实例各自保留自己的锚点、工单与订阅者 —— 父子只是"同一次故障"的记法，
+              不是把它们并成一张单。通知也只发这一条（父），不会再按症状逐个叫一次。
+              <template v-if="incOpen.impacted_apps">
+                本次影响 <b>{{ incOpen.impacted_apps }}</b> 个应用。
+              </template>
+            </p>
+          </template>
+          <div v-else-if="incOpen.is_resource" class="tiny dim">
+            还没关联到症状实例 —— 可能是这些业务告警还没到，或证据门没查到依赖关系。
+          </div>
+          <div v-else class="tiny dim">
+            这是业务实例：受影响的是它自己，不往下挂实例。
+          </div>
+        </div>
+
         <div class="dsec">
           <h3>合并依据<span class="tiny">并错了这是唯一能复盘的东西</span></h3>
           <div v-if="incMergeReason(incOpen.merge_decision)" class="mergebody tiny">
@@ -1884,6 +1963,17 @@ watch([tplKind, tplSeverity], loadTemplate);
 .policytbl { min-width: 720px; }
 /* 阈值告警：卡片内的状态行与加载/错误态的内边距 */
 .pad { padding: 14px 18px; }
+/* 父子关联行（PRD 05 §#2）：可点进对端实例，所以要有 hover 与手型 ——
+   纯展示行做成可点的样子，是"点了一下没反应"的来源。 */
+.linkrow {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: var(--r-sm);
+  border-bottom: 1px dashed var(--divider); cursor: pointer;
+}
+.linkrow:last-of-type { border-bottom: 0; }
+.linkrow:hover { background: var(--surface-2); }
+.linkrow .linkrow-title { flex: 1 1 120px; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsec h3 .tiny b { font-weight: 600; }
 .qstatus {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 10px 18px 0;

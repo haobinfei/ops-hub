@@ -7,6 +7,9 @@ package core
 // core 同时认识两边，是唯一适合做转换的地方。
 //
 // 这样 incident 包可以脱离 ticket 单独测（回放测试就是这么做的）。
+//
+// 父子关系（PRD 05 §#2）也在这层过一遍：ticket.IncidentEvent 需要知道
+// "这次是父还是子"，通知层才能执行「只发父、抑制子」。
 
 import (
 	"context"
@@ -17,9 +20,9 @@ import (
 
 type incidentAdapter struct{ s *incident.Store }
 
-// Resolve 把 ticket 的入参转成 incident 的入参。
-func (a incidentAdapter) Resolve(ctx context.Context, in ticket.IncidentAlert) (string, bool, error) {
-	return a.s.Resolve(ctx, incident.ResolveAlert{
+// Resolve 把 ticket 的入参转成 incident 的入参，结果再转回去。
+func (a incidentAdapter) Resolve(ctx context.Context, in ticket.IncidentAlert) (ticket.IncidentResolved, error) {
+	res, err := a.s.Resolve(ctx, incident.ResolveAlert{
 		Class:       in.Class,
 		Dims:        in.Dims,
 		Scope:       in.Scope,
@@ -28,6 +31,14 @@ func (a incidentAdapter) Resolve(ctx context.Context, in ticket.IncidentAlert) (
 		At:          in.At,
 		Fingerprint: in.Fingerprint,
 	})
+	if err != nil {
+		return ticket.IncidentResolved{}, err
+	}
+	return ticket.IncidentResolved{
+		ID: res.ID, Created: res.Created, IsResource: res.IsResource,
+		ParentIDs: res.ParentIDs, ChildIDs: res.ChildIDs,
+		AnchorUp: res.AnchorUp, AnchorFrom: res.AnchorFrom, AnchorTo: res.AnchorTo,
+	}, nil
 }
 
 var _ ticket.IncidentResolver = incidentAdapter{}

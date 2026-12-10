@@ -97,7 +97,12 @@ func TestSplitDep(t *testing.T) {
 	}
 }
 
-// 引擎层：共享资源告警与业务实例零维度交集时，证据门决定并还是新建
+// 引擎层：共享资源告警与业务实例零维度交集时，证据门决定**认不认这个子**
+//
+// 改造前（父子模型之前）这里断的是"并入 / 不并入"；改造后共享资源告警
+// 一律走 decideSharedDep 建/复用资源实例（父），业务实例只能成为它的**子**。
+// 证据门的作用没变（它管的是"这个资源是否真的服务了那个 app"），
+// 只是结论从 merge/create 变成 LinkChildren 里有没有那个实例。
 func TestEngineGateDecidesCrossDomainMerge(t *testing.T) {
 	t0 := timeForGate()
 	tree := newTree()
@@ -108,19 +113,24 @@ func TestEngineGateDecidesCrossDomainMerge(t *testing.T) {
 	}}
 	db := Alert{Class: "db_conn", Scope: "global", Dep: "postgresql:db-a", At: t0.Add(time.Minute)}
 
-	// 证据说 db-a 服务 api → 并入
+	// 证据说 db-a 服务 api → 认成子
 	e := NewEngine(tree).WithGate(NewGate(fakeLookup{
 		known: true, served: map[string][]string{"postgresql:db-a": {"api"}},
 	}))
-	if d := e.Decide(context.Background(), db, open); d.Action != ActionMerge {
-		t.Errorf("有证据时应并入，得到 %s", d.Action)
+	d := e.Decide(context.Background(), db, open)
+	if d.Action != ActionCreate {
+		t.Errorf("共享资源告警应建资源实例（父），得到 %s", d.Action)
+	}
+	if len(d.LinkChildren) != 1 || d.LinkChildren[0] != "i1" {
+		t.Errorf("有证据时 i1 应记为子，得到 %v", d.LinkChildren)
 	}
 
-	// 证据说 db-a 不服务 api → 不该并
+	// 证据说 db-a 不服务 api → 不认这个子
 	e = NewEngine(tree).WithGate(NewGate(fakeLookup{
 		known: true, served: map[string][]string{"postgresql:db-a": {"order"}},
 	}))
-	if d := e.Decide(context.Background(), db, open); d.Action != ActionCreate {
-		t.Errorf("无证据时不该并，得到 %s", d.Action)
+	d = e.Decide(context.Background(), db, open)
+	if len(d.LinkChildren) != 0 {
+		t.Errorf("证据说没服务 api，不该把它记成子，得到 %v", d.LinkChildren)
 	}
 }

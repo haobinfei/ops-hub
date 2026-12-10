@@ -113,6 +113,16 @@ func (s *Server) escalate(ctx context.Context, c escalationCandidate) {
 // 严重度取该实例下**最高**的一张单（S1 不能被 S3 平均掉）；
 // 确认状态取该实例下**任一**工单已确认即视为已确认 ——
 // 运维已经在处理这个故障了，不该再叫研发。
+//
+// 父子模型（PRD 05 §#2，拍板「只发父、抑制子」）：
+// **有活父实例的症状实例不进候选**。一次共享资源故障会让 10 个 app 各开一个
+// 症状实例，若各自升级就是 10 条"研发介入"—— 而它们要的是同一个动作
+// （去看那个 DB）。抑制的是升级这一路：症状实例照旧可以在页面上看到、
+// 订阅者照旧收订阅视图的通知（US-301/306），只是不再单独把研发叫起来。
+//
+// 父一旦收尾（resolved/closed），子就恢复正常升级 —— 条件写成
+// "存在 status='open' 的父"，不是"曾经有过父"。否则父恢复之后，
+// 还开着的症状实例会永远不升级，那是静默失效。
 func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidate, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT i.id::text, i.fault_class, i.opened_at,
@@ -130,7 +140,12 @@ func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidat
 		FROM core_incidents i
 		WHERE i.status = 'open'
 		  AND i.escalated_at IS NULL
-		  AND i.opened_at < now() - interval '1 minute'`)
+		  AND i.opened_at < now() - interval '1 minute'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM core_incident_links l
+		      JOIN core_incidents p ON p.id = l.parent_id
+		      WHERE l.child_id = i.id AND p.status = 'open'
+		  )`)
 	if err != nil {
 		return nil, err
 	}
@@ -148,12 +163,19 @@ func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidat
 }
 
 // affectedApps 取实例下的受影响应用（升级通知要给研发看"影响了谁、找谁"）。
+//
+// 必须把**子实例**的工单也算上（PRD 05 §#2）：共享资源实例自己是父，
+// 它的"受影响"全在子实例身上 —— 只看自己的工单会得出空清单，
+// 于是升级通知里写着"受影响应用：无"，而实际上有 10 个业务在疼。
+// 这正是研发拿到通知后最需要的那条信息（找谁）。
 func (s *Server) affectedApps(ctx context.Context, incidentID string) ([]notify.Affected, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT DISTINCT COALESCE(NULLIF(t.app_service,''), NULLIF(t.app_id,''), '未知'),
 		       COALESCE(t.app_owner, '')
 		FROM core_tickets t
 		WHERE t.incident_id = $1
+		   OR t.incident_id IN (SELECT l.child_id FROM core_incident_links l
+		                        WHERE l.parent_id = $1::uuid)
 		ORDER BY 1`, incidentID)
 	if err != nil {
 		return nil, err

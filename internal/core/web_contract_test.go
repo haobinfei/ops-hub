@@ -174,3 +174,42 @@ func readWebFile(t *testing.T, rel string) string {
 	}
 	return string(b)
 }
+
+// 后端下发了父子字段，前端必须真的渲染出来 —— 否则就是"接口改了、页面没改"。
+//
+// 这是本项目最熟悉的一类静默失效：`is_resource` / `children` 在 JSON 里好好的，
+// 列表上看不出任何异常（那一列本来就是空的），而"10 个症状 = 1 个共同根因"
+// 这个 PRD 05 #2 的全部价值**一点都没落到页面上**。没有任何报错、没有任何
+// 日志，只有"这个功能好像没做"。
+//
+// 断言的是"页面读了这几个字段"，不是具体排版：排版会变，字段名与后端是契约。
+func TestWebRendersIncidentLinks(t *testing.T) {
+	vue := readWebFile(t, "../../web/src/views/Alert.vue")
+	for _, field := range []string{"incOpen.parents", "incOpen.children", "inc.is_resource"} {
+		if !strings.Contains(vue, field) {
+			t.Errorf("Alert.vue 里没有用到 %s —— 后端下发了父子关联但前端没渲染，"+
+				"「10 个症状 = 1 个共同根因」在页面上等于没做（而且不会有任何报错）", field)
+		}
+	}
+	// 父子详情要能点进对端实例：不能点的话运维只能自己复制 id 去搜。
+	for _, fn := range []string{"openIncident(p.id)", "openIncident(c.id)"} {
+		if !strings.Contains(vue, fn) {
+			t.Errorf("Alert.vue 里没有 %s —— 关联实例行不可点，运维得自己找那个实例", fn)
+		}
+	}
+}
+
+// 预览接口的 kinds 必须与 notify.AllKinds() 是**同一份**。
+//
+// 写死一份列表的话，新增 kind 时预览页的下拉框会少一项，而前端不报错 ——
+// 只是那一类通知永远没机会在配置阶段被看到，等真出事才发现模板写错了。
+func TestPreviewKindsComeFromAllKinds(t *testing.T) {
+	src := readWebFile(t, "notify_preview_api.go")
+	if !strings.Contains(src, "kindStrings()") {
+		t.Error("预览接口的 kinds 不再来自 notify.AllKinds() —— 又会漂成两份")
+	}
+	api := readWebFile(t, "notify/dispatcher.go")
+	if !strings.Contains(api, "func AllKinds()") {
+		t.Fatal("notify.AllKinds() 不在了，测试要跟着改")
+	}
+}

@@ -66,6 +66,14 @@ func renderEmailHTML(msg Message) string {
 		b.WriteString(`</td></tr>`)
 	}
 
+	// Note 是"这次事件说明了什么变化"（如锚点升级的"由 X 升为 Y"）。
+	// 单独一块、加粗，与飞书卡片同一处理：它是这条通知唯一的重点。
+	if msg.Note != "" {
+		b.WriteString(`<tr><td style="padding:10px 24px 0;">`)
+		fmt.Fprintf(&b, `<div style="font-size:14px;font-weight:600;line-height:1.7;color:%s;">%s</div>`, emailAccent(msg), html.EscapeString(msg.Note))
+		b.WriteString(`</td></tr>`)
+	}
+
 	// 受影响清单
 	list := msg.Affected
 	if msg.Kind == KindUpdate && len(msg.NewAff) > 0 {
@@ -107,14 +115,14 @@ func emailAccent(msg Message) string {
 	switch msg.Kind {
 	case KindResolved, KindQualityRecover:
 		return "#1d9e75" // green
-	case KindEscalated:
+	case KindEscalated, KindQualityAlert, KindAnchorUp:
+		// 橙/琥珀：要人动，但不是"系统在烧"（与飞书 feishuColor 同一条口径）。
+		// 锚点升级在内。
 		return "#d85a30" // orange
 	case KindUpdate:
 		return "#ba7517" // amber
 	case KindClaimRequest:
 		return "#378add" // blue，同飞书：请求不是火警
-	case KindQualityAlert:
-		return "#ba7517" // amber，同飞书：要人动，但不是"系统在烧"
 	}
 	switch msg.Severity {
 	case "S1", "S2":
@@ -142,6 +150,14 @@ func emailKicker(msg Message) string {
 		return "数据质量告警 · 非故障实例"
 	case KindQualityRecover:
 		return "数据质量恢复"
+	case KindAnchorUp:
+		// 与飞书同一句：这不是新故障、也不是影响扩大，是故障性质变了。
+		return "锚点升级 · 故障性质变化"
+	}
+	// 落到这里说明新加了 kind 没登记 —— 用 kind 本值兜住，别静默成"通知"
+	// （TestEveryKindHasTitle 钉住所有已登记的 kind）。
+	if s := string(msg.Kind); s != "" {
+		return s
 	}
 	return "通知"
 }
@@ -160,6 +176,8 @@ func emailFooter(msg Message) string {
 		return "这不是一次故障实例，没有可认领的工单：需要安排人补齐标签，或者把阈值调到与实际相符。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	case KindQualityRecover:
 		return "指标已回到阈值以内。若与实际不符，请确认这一轮样本是否够——样本不足时不做判定，也不该被当成已恢复。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
+	case KindAnchorUp:
+		return "锚点只上移不回落：如果根因告警恢复了而症状仍在，会标待人工复核，不会自动降级（US-104）。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	default:
 		return "同类告警已并入同一故障实例，处置入口见平台。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	}

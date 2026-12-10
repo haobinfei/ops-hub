@@ -102,10 +102,11 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 	dec := s.route(ctx, ev)
 	var incID string
 	var incCreated bool
+	var incResolved IncidentResolved
 	if s.incidents != nil && !dec.notify.IsEvidence() {
 		// 方案 B：先定"属于哪次故障"，再建单 —— 顺序反过来的话，
 		// 建单已提交、归属失败，就会留下没有 incident 的单。
-		id, created, err := s.incidents.Resolve(ctx, IncidentAlert{
+		res, err := s.incidents.Resolve(ctx, IncidentAlert{
 			Class:       dec.class,
 			Dims:        dimsOf(ev),
 			Scope:       scopeOf(ev),
@@ -122,7 +123,8 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 			logx.Error("incident 归属失败，按无归属建单", "err", err,
 				"rule", ev.RuleName, "fingerprint", ev.Fingerprint)
 		} else {
-			incID, incCreated = id, created
+			incResolved = res
+			incID, incCreated = res.ID, res.Created
 		}
 	}
 	if incID != "" && s.incidentHook != nil {
@@ -131,6 +133,12 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		s.incidentHook(ctx, IncidentEvent{
 			IncidentID: incID, Created: incCreated, Class: dec.class,
 			Title: ev.Title, Severity: ev.Severity,
+			IsResource: incResolved.IsResource,
+			ParentIDs:  incResolved.ParentIDs,
+			ChildIDs:   incResolved.ChildIDs,
+			AnchorUp:   incResolved.AnchorUp,
+			AnchorFrom: incResolved.AnchorFrom,
+			AnchorTo:   incResolved.AnchorTo,
 		})
 	}
 	return s.onFiring(ctx, ev, labels, appID, appService, appTier, dec, incID, incCreated)

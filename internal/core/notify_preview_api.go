@@ -38,9 +38,21 @@ func (s *Server) handleNotifyPreview(w http.ResponseWriter, r *http.Request) {
 			"email":    notify.EmailPreviewHTML(msg),
 			"title":    msg.Title,
 			"body":     msg.Body,
-			"kinds":    []string{"firing", "update", "escalated", "resolved", "claim_request", "quality_alert", "quality_recover"},
+			// kinds 直接来自 notify.AllKinds()：写死一份列表的话，
+			// 新增 kind 时预览页的下拉框会缺一项，而**前端不会报错** ——
+			// 只是那一类通知永远没法在配置阶段被看到。
+			"kinds": kindStrings(),
 		})
 	})(w, r)
+}
+
+func kindStrings() []string {
+	ks := notify.AllKinds()
+	out := make([]string, 0, len(ks))
+	for _, k := range ks {
+		out = append(out, string(k))
+	}
+	return out
 }
 
 // sampleNotifyMessage 造一条"看起来像真的"的样例。
@@ -100,6 +112,15 @@ func sampleNotifyMessage(kind notify.Kind, severity string) notify.Message {
 		m.Title = "数据质量恢复 · 缺 cluster 的触发事件占 8.0%，未超阈值 20.0%"
 		m.Body = m.RootName + "。如仍与实际不符，可能是这一轮样本不足、根本没做判定。"
 		m.Affected = nil
+	case notify.KindAnchorUp:
+		// 锚点升级（US-103/304）：Note 是这条通知唯一的重点，
+		// 样例必须带上它，否则预览页上看不出"由 X 升为 Y"到底渲染成什么样。
+		m.RootName = "pg-prod-01 连接打满"
+		m.Category = "dependency"
+		m.Title = "锚点升级 · pg-prod-01 连接打满"
+		m.Body = m.RootName + " 的锚点已上移：由「服务」升级为「依赖」。依据是根因层类别到了、" +
+			"且同维度的下游症状在响 —— 处置方向与负责人应随之变化。"
+		m.Note = "由「服务」升级为「依赖」"
 	}
 	return m
 }

@@ -16,6 +16,29 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// IncidentSystemEvent 以系统名义往**该实例下所有未关闭工单**的时间线写一条事件。
+//
+// 为什么要批量写而不是逐个 SystemEvent：锚点升级发生在**实例**上，
+// 而时间线挂在工单上。一次故障可能带 5 张单，逐个写就是 5 次独立事务
+// （各自的 begin/commit）—— 而且中途失败会留下"有的单留了痕、有的没有"，
+// 事后看像是两台不同的机器各处理了一半。一条 INSERT ... SELECT 原子完成。
+//
+// 只写未关闭的单：已关闭的单是历史，往上面追加"锚点升级了"会让
+// 复盘的人以为那张单还在处理中。
+func (s *Store) IncidentSystemEvent(ctx context.Context, incidentID, kind, body string) error {
+	if strings.TrimSpace(incidentID) == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO core_ticket_events (ticket_id, kind, actor_email, actor_name, body,
+		                                from_status, to_status)
+		SELECT t.id, $2, '', '故障收敛', $3, t.status, t.status
+		FROM core_tickets t
+		WHERE t.incident_id = $1::uuid AND t.status <> 'closed'`,
+		incidentID, kind, body)
+	return err
+}
+
 // SystemEvent 以「根因分析」的名义往工单时间线写一条事件。
 //
 // 调查完成 / 失败都要留痕：只写库不写时间线的话，用户在页面上只看到

@@ -60,6 +60,16 @@ func feishuCard(msg Message) map[string]any {
 		})
 	}
 
+	// Note 是"这次事件说明了什么变化"（如锚点升级的"由 X 升为 Y"）。
+	// 单独一块加粗显示而不是拼进 Body：它是这条通知里唯一要看的信息，
+	// 混在长句里读的人会跳过 —— 而跳过这条等于这次通知白发了。
+	if msg.Note != "" {
+		elements = append(elements, map[string]any{
+			"tag":  "div",
+			"text": map[string]any{"tag": "lark_md", "content": "**" + msg.Note + "**"},
+		})
+	}
+
 	// 受影响清单单列一块，最多 10 个 —— 卡片要能一眼看完，不是给人翻页的
 	list := msg.Affected
 	if msg.Kind == KindUpdate && len(msg.NewAff) > 0 {
@@ -121,9 +131,18 @@ func feishuTitle(msg Message) string {
 		KindClaimRequest:   "申请接手",
 		KindQualityAlert:   "数据质量",
 		KindQualityRecover: "数据质量恢复",
+		KindAnchorUp:       "锚点升级",
 	}[msg.Kind]
 	if prefix == "" {
-		prefix = "通知"
+		// ⚠️ 落到这里说明有人在 notify.Kind 里加了值但忘了登记标题 ——
+		// 页面上会显示成"通知 · xxx"，看不出是什么事。**不能静默兜底成
+		// "通知"就完事**：那样新增 kind 忘记登记在测试里是看不出来的
+		// （TestEveryKindHasTitle 就是为它加的）。这里显式用 kind 本值兜住，
+		// 至少让人在日志/卡片里看到原始值是什么。
+		prefix = string(msg.Kind)
+		if prefix == "" {
+			prefix = "通知"
+		}
 	}
 	name := msg.RootName
 	if name == "" {
@@ -146,6 +165,11 @@ func feishuButtonText(msg Message) string {
 		return "去处理这张工单"
 	case KindQualityAlert, KindQualityRecover:
 		return "查看降噪度量"
+	case KindAnchorUp:
+		// 锚点升级要人去看的是"这次故障现在是什么"，入口是实例详情 ——
+		// 不能沿用默认的"查看故障实例"吗？可以，但那句读起来像"去看一眼"
+		// 而不是"这里有变化"。按钮是唯一的行动指引，值得说清。
+		return "查看这次故障的新锚点"
 	}
 	return "查看故障实例"
 }
@@ -155,7 +179,9 @@ func feishuColor(msg Message) string {
 	switch msg.Kind {
 	case KindResolved, KindQualityRecover:
 		return "green"
-	case KindEscalated:
+	case KindEscalated, KindQualityAlert, KindAnchorUp:
+		// 橙：要人动，但不是"系统在烧"。
+		// 锚点升级用橙不用红：红是"立刻处理"，而升级说的是"换个方向处理"。
 		return "orange"
 	case KindUpdate:
 		return "yellow"
@@ -163,10 +189,6 @@ func feishuColor(msg Message) string {
 		// 蓝：是一条"请求"，不是"系统在烧"。用红色会跟 S1 告警撞色，
 		// 值班会开始在真告警里找"这条要不要马上看"。
 		return "blue"
-	case KindQualityAlert:
-		// 橙：要人动（去补标签或调阈值），但不是"系统在烧"。
-		// 不能用蓝 —— 蓝是"请求/知会"，而这条是要被安排的活。
-		return "orange"
 	}
 	switch msg.Severity {
 	case "S1", "S2":
@@ -218,6 +240,11 @@ func feishuFooter(msg Message) string {
 		return "这不是一次故障实例，没有工单可认领：要么安排人补齐标签，要么把阈值调上去 · " + time.Now().Format("01-02 15:04")
 	case KindQualityRecover:
 		return "指标已回到阈值以内；如仍与实际不符，检查是否样本不足未做判定 · " + time.Now().Format("01-02 15:04")
+	case KindAnchorUp:
+		// 必须说清"这不是故障结束了、也不算影响面扩大"：锚点升级只改
+		// 这次故障的**性质与负责人**，处置状态、倒计时、ack 都没变。
+		// 不说清的话，值班会以为收到了第三次告警（firing/update/这条）。
+		return "故障性质已变化（根因层类别到了），原处置过程与倒计时不变；建议按新锚点重新定位 · " + time.Now().Format("01-02 15:04")
 	default:
 		return "处置入口见按钮；同类告警已并入同一故障实例 · " + time.Now().Format("01-02 15:04")
 	}

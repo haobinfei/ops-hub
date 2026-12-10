@@ -12,6 +12,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -25,15 +26,81 @@ import (
 //
 // 只对**新建**发通知：续报并入同一实例时不重复叫人 ——
 // 这正是"10 个 app 依赖一个 DB、每个 app 再加两条规则"仍只叫一次的实现点。
+//
+// 父子模型（PRD 05 §#2，用户 2026-12-10 拍板「只发父、抑制子」）：
+//
+//	父（共享资源实例）→ 发一条聚合通知，受影响清单 = 自己的单 + 所有子的单
+//	子（症状实例）    → **不单独叫人**。它受的影响由父那条通知一起说清，
+//	                     否则一次共享资源故障会按 app 数各叫一次（正是要防的）
+//
+// 抑制的是"叫人"这一步，不是"记录"：子实例照旧建、照旧有工单、
+// 照旧能在页面上看到，且它的订阅者（研发）走的是订阅视图那条通路
+// （US-301/306），与这条值班通知不是一回事。
 func (s *Server) onIncidentEvent(ctx context.Context, e ticket.IncidentEvent) {
 	if !e.Created {
+		// 并入既有实例：唯一值得单独通知的是**锚点升级**（US-103/US-304）。
+		// 其它并入不叫人 —— "10 个 app 只叫一次"靠的就是这一行。
+		if e.AnchorUp {
+			s.noteAnchorUp(ctx, e)
+		}
 		return
 	}
-	s.notifyFiring(ctx, e.IncidentID, e.Title, e.Class, e.Severity)
+	// 子实例的"新实例通知"由父承担：它自己是某个资源故障的症状，
+	// 单独叫一次会变成"10 个 app 各叫一次"。
+	if len(e.ParentIDs) > 0 && !e.IsResource {
+		logx.Ctx(ctx).Info("症状实例不单独叫人（由共享资源父实例统一通知）",
+			"incident", e.IncidentID, "parents", len(e.ParentIDs), "class", e.Class)
+		return
+	}
+	s.notifyFiring(ctx, e.IncidentID, e.Title, e.Class, e.Severity, e.ChildIDs)
+}
+
+// noteAnchorUp 处理锚点升级：时间线留痕 + 通知当前值班面（US-103 / US-304）。
+//
+// PRD 02 的 US-304 原文是「锚点升级（换 owner）通知**新老双方**」。
+// 但 §0 #9 已经把告警层的团队/owner 路由去掉了（一线只有一个值班面，
+// owner 只用于展示），所以"新老双方各发一条"在模型里没有落点 ——
+// 用户 2026-12-10 拍板的落地方式是：**通知当前值班面 + 留痕**，
+// 通知正文里带"由 X 升为 Y"，让值班一眼看出负责人该找谁。
+//
+// 为什么不硬造一张 owner → 通知地址的表：那正是 §0 #9 否掉的东西
+// （team 仅保留为展示与权限，不参与通知路由）。造出来会立刻产生第二套
+// 路由判据，而两套判据一定漂移 —— 然后"为什么研发群和运维群收到的
+// 负责人不一样"就成了没人能回答的问题。
+func (s *Server) noteAnchorUp(ctx context.Context, e ticket.IncidentEvent) {
+	from := FaultClassLabel(e.AnchorFrom)
+	to := FaultClassLabel(e.AnchorTo)
+	if from == "" {
+		from = e.AnchorFrom
+	}
+	if to == "" {
+		to = e.AnchorTo
+	}
+
+	// ① 时间线留痕。**先留痕再通知**：通知可能因为渠道没配而静默不发，
+	// 而"锚点什么时候因为什么升的"是事后复盘的唯一依据（US-103 明确要求）。
+	// 顺序反过来的话，没配渠道的环境里这条信息就永远不存在了。
+	body := fmt.Sprintf("锚点由「%s」升级为「%s」。依据：该类别在故障树上位于原锚点的上游，"+
+		"且有同维度的下游症状在响（US-103）。锚点只上移不回落。", from, to)
+	if err := s.tickets.IncidentSystemEvent(ctx, e.IncidentID, "comment", body); err != nil {
+		logx.Ctx(ctx).Warn("锚点升级留痕失败", "err", err, "incident", e.IncidentID)
+	}
+
+	// ② 通知当前值班面。
+	s.dispatchNotify(ctx, notify.Event{
+		RootID: e.IncidentID, RootName: e.Title, Kind: notify.KindAnchorUp,
+		Severity: e.Severity, Category: e.Class, At: time.Now(),
+		URL:  s.incidentURL(e.IncidentID),
+		Note: "由「" + from + "」升级为「" + to + "」",
+	})
 }
 
 // notifyFiring 在新建故障实例后发通知。
-func (s *Server) notifyFiring(ctx context.Context, rootID, rootName, class, severity string) {
+//
+// childIDs 只在共享资源实例（父）上有值：父自己可能一张工单都没有
+// （DB 告警建的是资源实例，工的归属看告警分诊），所以它的受影响清单
+// 必须从**子实例的工单**里来，而不是自己的。
+func (s *Server) notifyFiring(ctx context.Context, rootID, rootName, class, severity string, childIDs []string) {
 	if severity == "" {
 		severity = s.severityOfGroup(ctx, rootID)
 	}
@@ -44,7 +111,46 @@ func (s *Server) notifyFiring(ctx context.Context, rootID, rootName, class, seve
 	}
 	// 受影响清单在新建这一刻还不知道（症状是陆续到的），
 	// 先带空；后续新症状到达时由 update 事件补齐。
+	//
+	// 但共享资源父实例是例外：它建的时候已经把当时的症状实例认成子了，
+	// 那些子的工单就是此刻的受影响清单 —— 不填的话，那条"共同根因"
+	// 通知会写着"受影响 0 个应用"，而实际上有 10 个。
+	if apps := s.affectedAppsOf(ctx, childIDs); len(apps) > 0 {
+		ev.Affected = apps
+		ev.NewAffected = apps
+	}
 	s.dispatchNotify(ctx, ev)
+}
+
+// affectedAppsOf 取一组实例下的受影响应用（子实例的工单聚合）。
+//
+// 与 affectedApps 分开是因为入口不同：那个按单个实例查（升级通知用），
+// 这个按一组实例查（父的 firing 通知用）。SQL 是同一条口径。
+func (s *Server) affectedAppsOf(ctx context.Context, incidentIDs []string) []notify.Affected {
+	if len(incidentIDs) == 0 || s.db == nil {
+		return nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT DISTINCT COALESCE(NULLIF(t.app_service,''), NULLIF(t.app_id,''), '未知'),
+		       COALESCE(t.app_owner, '')
+		FROM core_tickets t
+		WHERE t.incident_id = ANY($1::uuid[])
+		ORDER BY 1`, incidentIDs)
+	if err != nil {
+		logx.Ctx(ctx).Warn("读取子实例受影响应用失败，通知将不带清单", "err", err,
+			"children", len(incidentIDs))
+		return nil
+	}
+	defer rows.Close()
+	var out []notify.Affected
+	for rows.Next() {
+		var a notify.Affected
+		if err := rows.Scan(&a.App, &a.Owner); err != nil {
+			return out
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // notifyAffected 在实例新增受影响方时发 update（只通知增量）。

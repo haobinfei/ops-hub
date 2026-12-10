@@ -66,7 +66,40 @@ const (
 	// 与 KindResolved 分开：resolved 说的是"这次故障实例结束了"，
 	// 这条说的是"这个指标回到阈值以内了"，没有实例可言。
 	KindQualityRecover Kind = "quality_recover"
+	// KindAnchorUp 是锚点升级（US-103 / US-304）。
+	//
+	// 为什么必须单独一条而不是复用 update：锚点升级改变的是**这次故障是什么**
+	// （类别从"服务 5xx"变成"DB 打满"），而不是"影响面变大了"。
+	// 复用 update 的话，值班收到的卡片标题是「影响扩大」——
+	// 而真正要紧的信息（根因换了、该找的人换了）一个字都没有。
+	//
+	// 它的正文来自 Event.Note（"由 X 升为 Y"），因为这句是判定当时算出来的，
+	// 事后从 merge_decision 反推做不到（那个字段会被后续并入覆盖）。
+	KindAnchorUp Kind = "anchor_up"
 )
+
+// AllKinds 列出所有已定义的事件类型。
+//
+// 为什么要一个显式清单而不是靠反射/字符串扫描：加一个 Kind 时要动的地方
+// 本来就有三处 —— Dispatch 的处理分支、飞书标题表、邮件 kicker 表。
+// 有了这个清单，测试就能**逐个**验证"每个 kind 都登记过"，
+// 而不是只验证"我用到的那几个"。少登记一处也不会有任何报错，
+// 只会让值班收到一条标题写着 `anchor_up · xxx` 的卡片 ——
+// 那种问题没人会当成 bug 报，只会当成"平台就这样"。
+//
+// 新增 Kind 时**必须**在这里加一行，否则 TestEveryKindHasTitle 会红。
+func AllKinds() []Kind {
+	return []Kind{
+		KindFiring,
+		KindUpdate,
+		KindEscalated,
+		KindResolved,
+		KindClaimRequest,
+		KindQualityAlert,
+		KindQualityRecover,
+		KindAnchorUp,
+	}
+}
 
 // Role 决定"这条消息发给谁"：一线值班还是研发。
 type Role string
@@ -117,6 +150,13 @@ type Event struct {
 	// 要么每轮扫描都发（轰炸），要么键固定不变、发过一次就**永远不再发**
 	// （冷却期形同虚设）。Round=0 表示不带轮次，行为与旧键完全一致。
 	Round int
+	// Note 是"这次事件说明了什么变化"的一句话（目前只有 KindAnchorUp 用：
+	// "由「服务」升级为「依赖」"）。
+	//
+	// 不进 Title/Body 而是单列一个字段，是因为它**同时要进模板的两处**
+	// （卡片正文 + 邮件正文），而两处模板各写一遍拼串迟早不一致。
+	// 更关键的是：这句话在事件发生时才算得出来，事后重建不了。
+	Note string
 }
 
 // Message 是发给某个接收者的内容。
@@ -140,6 +180,8 @@ type Message struct {
 	Channels []Channel
 	// Actor 见 Event.Actor（谁发起的这次事件）。
 	Actor string
+	// Note 见 Event.Note（这次事件说明了什么变化）。
+	Note string
 	// Round 见 Event.Round（数据质量告警的轮次）。
 	Round int
 }
@@ -223,6 +265,16 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 		title = fmt.Sprintf("数据质量恢复：%s", ev.RootName)
 		body = fmt.Sprintf("%s。如仍与实际不符，可能是这一轮样本不足、根本没做判定。",
 			ev.RootName)
+	case KindAnchorUp:
+		// 锚点升级：这次故障的**性质变了**（根因从症状层换到根因层）。
+		// 只发一线值班：这是"该换个人/换个方向处理"，不是"系统在烧"，
+		// 也不该在研发还没被升级叫进来之前先惊动研发。
+		//
+		// 不给电话的理由同数据质量告警：占用电话会让真 S1 的那通贬值。
+		allowPhone = false
+		title = fmt.Sprintf("锚点升级：%s", ev.RootName)
+		body = fmt.Sprintf("%s 的锚点已上移：%s。依据是根因层类别到了、且同维度的下游症状在响 —— "+
+			"处置方向与负责人应随之变化。", ev.RootName, ev.Note)
 	default:
 		return res, fmt.Errorf("未知事件类型 %q", ev.Kind)
 	}
@@ -247,6 +299,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 				Severity: ev.Severity, Category: ev.Category,
 				Affected: ev.Affected, NewAff: ev.NewAffected,
 				At: ev.At, URL: ev.URL, Actor: ev.Actor, Round: ev.Round,
+				Note: ev.Note,
 			}); err != nil {
 				return res, err
 			}

@@ -13,7 +13,10 @@ import (
 	"sort"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/core/incident"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
@@ -66,6 +69,45 @@ type incidentView struct {
 	// remaining<=0 而没看"该级别是否升级"，把永不升级的 S3 判成"需处理"。
 	// 一份判据只能有一处实现。
 	Urgent bool `json:"urgent"`
+
+	// ---- 父子关联（PRD 05 §#2 / US-304）----
+	//
+	// IsResource 与通知层用的是**同一个判据**（incident.IsResourceKey）：
+	// 引擎认为它是父、而列表页不认的话，那个"覆盖 N 个症状实例"的标记
+	// 会时有时无，而两处代码单看都对。
+	IsResource bool `json:"is_resource,omitempty"`
+	// Parents / Children 是关联的实例摘要（够列表与抽屉展示，不用再打一次请求）。
+	//
+	// 列表接口只填**数量**（ParentCount / ChildCount），不填明细：
+	// 100 行各带一份明细意味着 100 次额外查询，而列表上只需要那个"10 症状
+	// = 1 共同根因"的信号，明细点进详情才有用。
+	Parents  []linkedIncident `json:"parents,omitempty"`
+	Children []linkedIncident `json:"children,omitempty"`
+	// ParentCount / ChildCount 是父子关联的数量（列表与详情都填）。
+	ParentCount int `json:"parent_count,omitempty"`
+	ChildCount  int `json:"child_count,omitempty"`
+	// ImpactedApps 是子实例工单去重后的**应用个数** —— 父实例自己可能一张工单
+	// 都没有（DB 告警建的是资源实例），"影响了几个应用"只能从子实例算。
+	// 不填的话页面上会写"影响 0 个应用"，而实际上是 10 个。
+	ImpactedApps int `json:"impacted_apps,omitempty"`
+}
+
+// linkedIncident 是关联实例的精简视图。
+//
+// 只需要"点得进去 + 看得出是什么"：id（跳转）、类别中文名、锚点中文名、
+// 状态、告警数。不带 tickets —— 那是详情接口的事，塞进来会让列表接口
+// 为每个父额外查一次工单表。
+type linkedIncident struct {
+	ID              string `json:"id"`
+	FaultClass      string `json:"fault_class"`
+	FaultClassLabel string `json:"fault_class_label,omitempty"`
+	AnchorLevel     string `json:"anchor_level"`
+	AnchorLabel     string `json:"anchor_label,omitempty"`
+	Status          string `json:"status"`
+	AlertCount      int    `json:"alert_count"`
+	// TicketCount 让"这个子实例有几张单"一眼可见 —— 父的清单要能看出
+	// 它替谁承担了什么，只有一个名字不够。
+	TicketCount int `json:"ticket_count,omitempty"`
 }
 
 // escalationView 让值班在页面上就能看出"还有多久会被升级"，
@@ -97,7 +139,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		incID := r.PathValue("id")
 		var v incidentView
 		var dims, decision []byte
-		var severity string
+		var severity, mergeKey string
 		var ackedAt *time.Time
 		var elapsed int
 		err := s.db.QueryRow(r.Context(), `
@@ -107,11 +149,12 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 			                 WHERE t.incident_id = i.id AND t.status IN ('open','in_progress')), ''),
 			       (SELECT MAX(t.acknowledged_at) FROM core_tickets t
 			        WHERE t.incident_id = i.id AND t.status IN ('open','in_progress')),
-			       GREATEST(0, EXTRACT(EPOCH FROM (now() - i.opened_at))::int)
+			       GREATEST(0, EXTRACT(EPOCH FROM (now() - i.opened_at))::int),
+			       i.merge_key
 			FROM core_incidents i WHERE i.id = $1`, incID).
 			Scan(&v.ID, &v.FaultClass, &v.AnchorLevel, &dims, &v.Scope, &v.Status,
 				&v.AlertCount, &v.OpenedAt, &v.UpdatedAt, &v.ResolvedAt, &decision,
-				&v.EscalatedAt, &severity, &ackedAt, &elapsed)
+				&v.EscalatedAt, &severity, &ackedAt, &elapsed, &mergeKey)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "没有这个故障实例")
 			return
@@ -123,6 +166,8 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		// 否则同一张实例在两个页面上一个标"弱兜底"一个不标。
 		v.AnchorLabel, v.AnchorWeak = AnchorLabel(v.AnchorLevel)
 		v.FaultClassLabel = FaultClassLabel(v.FaultClass)
+		v.IsResource = incident.IsResourceKey(mergeKey, v.Scope)
+		s.fillIncidentLinks(r.Context(), &v)
 
 		v.Tickets = []incidentTicket{}
 		rows, err := s.db.Query(r.Context(), `
@@ -144,6 +189,102 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"incident": v})
 	})(w, r)
+}
+
+// fillIncidentLinks 填父子关联（PRD 05 §#2 / US-304）。
+//
+// 两个方向都查，且**用同一张表、同一个 view 构造**（linkedOf）。
+// 只查一个方向的话会出现"父看得见子、子看不见父"—— 值班从子实例点进去
+// 找不到共同根因，从父点进去找得到，页面上一个方向有另一个方向没有，
+// 而没有哪一处代码单看是错的。
+//
+// 查不到（表不存在/库异常）时只记日志、不置错：父子是**增益信息**，
+// 拿不到时页面少一块，不该让整个实例详情打不开。
+func (s *Server) fillIncidentLinks(ctx context.Context, v *incidentView) {
+	// 子 → 父：我是谁的症状。
+	if rows, err := s.db.Query(ctx, `
+		SELECT p.id::text, p.fault_class, p.anchor_level, p.status, p.alert_count,
+		       COALESCE(tt.ticket_count, 0)
+		FROM core_incident_links l
+		JOIN core_incidents p ON p.id = l.parent_id
+		LEFT JOIN LATERAL (
+		    SELECT count(*)::int AS ticket_count FROM core_tickets
+		    WHERE incident_id = p.id
+		) tt ON true
+		WHERE l.child_id = $1::uuid
+		ORDER BY p.opened_at`, v.ID); err != nil {
+		logx.Ctx(ctx).Warn("读取父实例失败，页面将不显示共同根因", "err", err, "incident", v.ID)
+	} else {
+		v.Parents = scanLinked(rows)
+	}
+
+	// 父 → 子：我影响了谁。这是"10 个症状 = 1 个根因"的那一半。
+	if rows, err := s.db.Query(ctx, `
+		SELECT c.id::text, c.fault_class, c.anchor_level, c.status, c.alert_count,
+		       COALESCE(tt.ticket_count, 0)
+		FROM core_incident_links l
+		JOIN core_incidents c ON c.id = l.child_id
+		LEFT JOIN LATERAL (
+		    SELECT count(*)::int AS ticket_count FROM core_tickets
+		    WHERE incident_id = c.id
+		) tt ON true
+		WHERE l.parent_id = $1::uuid
+		ORDER BY c.opened_at`, v.ID); err != nil {
+		logx.Ctx(ctx).Warn("读取子实例失败，页面将不显示受影响实例", "err", err, "incident", v.ID)
+	} else {
+		v.Children = scanLinked(rows)
+	}
+
+	// 影响面只对父有意义：父自己常没有工单，直接数自己的会把"影响 10 个应用"
+	// 说成"影响 0 个"。按子实例的工单去重数应用名 —— 与通知层的
+	// affectedAppsOf 是同一条口径（都用 app_service/app_id 兜底）。
+	if len(v.Children) > 0 {
+		ids := make([]string, 0, len(v.Children))
+		for _, c := range v.Children {
+			ids = append(ids, c.ID)
+		}
+		v.ImpactedApps = s.countImpactedApps(ctx, ids)
+	}
+}
+
+// scanLinked 把关联查询结果扫成摘要列表。查询失败/扫描中断时返回已读到的部分
+// （而不是 nil）：列表上少几行比整块消失好定位。
+func scanLinked(rows pgx.Rows) []linkedIncident {
+	defer rows.Close()
+	out := make([]linkedIncident, 0, 4)
+	for rows.Next() {
+		var l linkedIncident
+		if err := rows.Scan(&l.ID, &l.FaultClass, &l.AnchorLevel, &l.Status,
+			&l.AlertCount, &l.TicketCount); err != nil {
+			return out
+		}
+		l.FaultClassLabel = FaultClassLabel(l.FaultClass)
+		l.AnchorLabel, _ = AnchorLabel(l.AnchorLevel)
+		out = append(out, l)
+	}
+	return out
+}
+
+// countImpactedApps 数一组实例下有多少个**不同的应用**。
+//
+// 用 COALESCE(app_service, app_id, '未知') 与通知层一致：两边口径不同的话，
+// 同一时刻通知说"受影响 10 个"、页面说"9 个"，而没人知道该信哪个。
+func (s *Server) countImpactedApps(ctx context.Context, incidentIDs []string) int {
+	if len(incidentIDs) == 0 {
+		return 0
+	}
+	var n int
+	err := s.db.QueryRow(ctx, `
+		SELECT count(DISTINCT COALESCE(NULLIF(t.app_service,''), NULLIF(t.app_id,''), '未知'))
+		FROM core_tickets t
+		WHERE t.incident_id = ANY($1::uuid[])`, incidentIDs).Scan(&n)
+	if err != nil {
+		// 与通知层同样处理：数不出来就不显示这个数，而不是显示 0
+		// —— 0 会被读成"没有应用受影响"，那是相反的事实。
+		logx.Ctx(ctx).Warn("统计受影响应用数失败，页面将不显示该数字", "err", err)
+		return 0
+	}
+	return n
 }
 
 // handleListIncidents GET /api/v1/incidents?status=open&limit=100
@@ -175,7 +316,10 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 			       COALESCE(t.severity, ''), COALESCE(t.acked, false),
 			       GREATEST(0, EXTRACT(EPOCH FROM (now() - i.opened_at))::int),
 			       (SELECT MAX(t2.acknowledged_at) FROM core_tickets t2
-			        WHERE t2.incident_id = i.id AND t2.status IN ('open','in_progress'))
+			        WHERE t2.incident_id = i.id AND t2.status IN ('open','in_progress')),
+			       i.merge_key,
+			       (SELECT count(*)::int FROM core_incident_links l WHERE l.child_id = i.id),
+			       (SELECT count(*)::int FROM core_incident_links l WHERE l.parent_id = i.id)
 			FROM core_incidents i
 			LEFT JOIN LATERAL (
 			    SELECT count(*)::int AS ticket_count,
@@ -203,10 +347,12 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 			var ackedAt *time.Time
 			var acked bool
 			var elapsed int
+			var mergeKey string
 			if err := rows.Scan(&v.ID, &v.FaultClass, &v.AnchorLevel, &dims, &v.Scope,
 				&v.Status, &v.AlertCount, &v.OpenedAt, &v.UpdatedAt, &v.ResolvedAt, &decision,
 				&v.EscalatedAt, &v.SplitCount, &v.AnchorUpCount,
-				&v.TicketCount, &v.FiringCount, &v.Severity, &acked, &elapsed, &ackedAt); err != nil {
+				&v.TicketCount, &v.FiringCount, &v.Severity, &acked, &elapsed, &ackedAt,
+				&mergeKey, &v.ParentCount, &v.ChildCount); err != nil {
 				logx.Ctx(r.Context()).Error("扫故障实例失败", "err", err)
 				break
 			}
@@ -226,6 +372,10 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 			v.Urgent = row.Urgent()
 			v.AnchorLabel, v.AnchorWeak = AnchorLabel(v.AnchorLevel)
 			v.FaultClassLabel = FaultClassLabel(v.FaultClass)
+			// 列表上也要能看出"这行是共同根因"。判据与通知层同一个函数 ——
+			// 前端按 anchor_level=='dep' 自己推的话，与引擎的
+			// scope=global 那一支就漂了。
+			v.IsResource = incident.IsResourceKey(mergeKey, v.Scope)
 			out = append(out, v)
 			order = append(order, row)
 		}

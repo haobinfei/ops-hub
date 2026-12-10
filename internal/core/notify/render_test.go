@@ -324,3 +324,149 @@ func TestPermanentError(t *testing.T) {
 type errForTest string
 
 func (e errForTest) Error() string { return string(e) }
+
+// ---------- 登记完整性：每个 kind 的标题/踢脚/颜色/分发分支 ----------
+
+// TestEveryKindHasTitle 是**新增 kind 时的守门人**。
+//
+// 一个 kind 要落到三张表里才完整：Dispatch 的 case、feishuTitle 的前缀、
+// emailKicker 的说法。漏掉任何一张都**不会报错**：
+//
+//	漏 Dispatch → 运行时才 "未知事件类型 %q"，而且只在真出事那一刻
+//	漏 feishuTitle → 卡片标题变成 `anchor_up · pg-prod-01`（英文机器值）
+//	漏 emailKicker → 邮件顶部小字变成 kind 原值
+//
+// 后两种值班只会当成"平台长得就这样"，不会报 bug。所以这里是逐个 kind 断言，
+// 而不是只测我用到的那几个（只测用到的那几个，恰好就是这个 bug 本身）。
+func TestEveryKindHasTitle(t *testing.T) {
+	kinds := AllKinds()
+	if len(kinds) == 0 {
+		t.Fatal("AllKinds() 为空 —— 测试将空转，等于没有守门人")
+	}
+	seen := map[Kind]bool{}
+	for _, k := range kinds {
+		if seen[k] {
+			t.Errorf("AllKinds() 里 %q 重复", k)
+		}
+		seen[k] = true
+		if k == "" {
+			t.Error("AllKinds() 里有空 kind")
+			continue
+		}
+		m := sampleMsg(k, "S2")
+		m.RootName = "pg-prod-01 连接打满"
+
+		// ① 飞书标题：必须是登记过的中文前缀，不能落进"用 kind 本值兜底"。
+		title := feishuTitle(m)
+		if strings.HasPrefix(title, string(k)+" · ") {
+			t.Errorf("kind %q 没登记飞书标题（标题成了 %q）—— 值班在通知列表里看不出这是什么事",
+				k, title)
+		}
+
+		// ② 邮件 kicker：同上。
+		if kicker := emailKicker(m); kicker == string(k) {
+			t.Errorf("kind %q 没登记邮件 kicker（顶部小字成了 %q）", k, kicker)
+		}
+
+		// ③ 颜色：必须命中一个飞书支持的 template 值。
+		switch c := feishuColor(m); c {
+		case "red", "orange", "yellow", "green", "blue":
+		default:
+			t.Errorf("kind %q 的颜色 %q 不是飞书支持的 template 值", k, c)
+		}
+
+		// ④ 底部说明：非空，且除了 firing 之外都不该落进 firing 的默认文案
+		// （"同类告警已并入同一故障实例"对锚点升级/申请接手都是错的说明）。
+		f := feishuFooter(m)
+		if strings.TrimSpace(f) == "" {
+			t.Errorf("kind %q 的飞书底部说明为空", k)
+		}
+		if k != KindFiring && strings.Contains(f, "同类告警") {
+			t.Errorf("kind %q 用了 firing 的默认底部文案 %q —— 它会把这条通知说成另一回事", k, f)
+		}
+		if ef := emailFooter(m); strings.TrimSpace(ef) == "" {
+			t.Errorf("kind %q 的邮件底部说明为空", k)
+		}
+	}
+
+	// ⑤ Dispatch 必须认得每一个 kind。用真 Dispatch 而不是读 switch：
+	// "未知事件类型"只会在真出事那一刻才暴露，预览页是看不出来的。
+	for _, k := range kinds {
+		ev := Event{RootID: "i-1", RootName: "x", Kind: k, At: time.Now()}
+		recs := []Recipient{{ID: "ops", Role: RoleOncall, Channels: []Channel{ChannelIM}}}
+		d := newDispatcher(&recSender{})
+		if _, err := d.Dispatch(ctxt(), ev, recs); err != nil {
+			t.Errorf("Dispatch 不认得 kind %q：%v（新增 kind 时忘了加 case）", k, err)
+		}
+	}
+}
+
+// Message.Note 必须在**两个富文本渠道**里都真的渲染出来。
+//
+// Note 是"这次事件说明了什么变化"（目前锚点升级的"由 X 升为 Y"），
+// 且它算不出来第二次（merge_decision 会被后续并入覆盖）。所以"字段加了但
+// 模板没接线"的后果是：这条通知最要紧的一句话**静默消失** ——
+// 值班收到一条只说"锚点升级了"却不说是从哪升到哪的卡片。
+func TestNoteIsRenderedInBothChannels(t *testing.T) {
+	m := sampleMsg(KindAnchorUp, "S2")
+	m.Note = "由「服务」升级为「依赖」"
+
+	card, err := json.Marshal(feishuCard(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(card), "由「服务」升级为「依赖」") {
+		t.Errorf("飞书卡片里没有 Note：%s", card)
+	}
+	if !strings.Contains(string(card), "**") {
+		t.Error("Note 应以加粗单列成一块（混进正文长句里会被跳过）")
+	}
+	if html := renderEmailHTML(m); !strings.Contains(html, "由「服务」升级为「依赖」") {
+		t.Errorf("邮件正文里没有 Note：%s", html)
+	}
+	// Note 会被拼进 HTML，尖括号内容同样要转义。
+	m.Note = `由「<script>」升级为「依赖」`
+	if html := renderEmailHTML(m); strings.Contains(html, "<script>") {
+		t.Error("Note 未转义，存在 HTML 注入")
+	}
+}
+
+// 锚点升级是独立的 kind，不能与"影响扩大"共用一套说辞：
+// 前者说的是"根因换了、该找的人换了"，后者说的是"受影响的变多了"。
+// 混用的话值班收到的卡片标题是「影响扩大」，真正要紧的信息一个字都没有。
+func TestAnchorUpIsNotAnUpdate(t *testing.T) {
+	up := sampleMsg(KindAnchorUp, "S2")
+	if feishuTitle(up) == feishuTitle(sampleMsg(KindUpdate, "S2")) {
+		t.Error("锚点升级与影响扩大的标题相同 —— 两者是完全不同的事")
+	}
+	if got := feishuColor(up); got != "orange" {
+		t.Errorf("锚点升级应为 orange（要人动，但不是「系统在烧」），得到 %s", got)
+	}
+	if feishuFooter(up) == feishuFooter(sampleMsg(KindUpdate, "S2")) {
+		t.Error("锚点升级的底部说明不能沿用 update 的「只通知增量」")
+	}
+	if got := feishuButtonText(up); got == feishuButtonText(sampleMsg(KindUpdate, "S2")) {
+		t.Error("锚点升级的按钮该说清「去看新锚点」，不能是泛泛的「查看故障实例」")
+	}
+}
+
+// 锚点升级不该打电话：它不是"系统在烧"，打电话会把最贵的渠道贬值
+// —— 真正 S1 打来的那通就少一分可信度。
+func TestAnchorUpNeverPhones(t *testing.T) {
+	s := &recSender{}
+	d := newDispatcher(s)
+	ev := Event{RootID: "i-1", RootName: "x", Kind: KindAnchorUp, Note: "由「服务」升级为「依赖」",
+		At: time.Now()}
+	recs := []Recipient{{ID: "ops", Role: RoleOncall, Channels: []Channel{ChannelIM, ChannelPhone}}}
+	if _, err := d.Dispatch(ctxt(), ev, recs); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range s.chs {
+		if ch == ChannelPhone {
+			t.Error("锚点升级走了电话：占用紧急渠道会让真 S1 贬值")
+		}
+	}
+	if len(s.chs) == 0 {
+		t.Fatal("锚点升级一条都没发出去")
+	}
+}

@@ -96,6 +96,44 @@ type IncidentEvent struct {
 	Class      string
 	Title      string
 	Severity   string
+	// IsResource 表示这个实例是共享资源实例（父子模型里的"父"）。
+	//
+	// 通知层据此决定谁叫人：共享资源故障只由**父**发一条（PRD 05 §#2 拍板
+	// 「只发父、抑制子」）。没有这一位的话，通知层只能自己查库反推
+	// "这个 id 是不是父" —— 那是把同一份判据写第二遍（PRD 02 §0 #11）。
+	IsResource bool
+	// ParentIDs 是本次挂上的父（非空表示它是某个共享资源故障的症状）。
+	// 通知层用它抑制本条自己的 firing，改为通知父的受影响面扩大。
+	ParentIDs []string
+	// ChildIDs 是本次认领的子（仅资源实例会有）。父的 firing 通知要用它
+	// 拼"影响了谁"，否则共享资源实例自己没有工单，清单会是空的。
+	ChildIDs []string
+
+	// AnchorUp 表示本次并入把锚点上移了（US-103）；From/To 是升级前后的类别。
+	//
+	// US-304 要"锚点升级时通知新老双方"，通知里必须说清"由 X 升为 Y"。
+	// 类别 id 是英文，翻中文是 core 层的事（FaultClassLabel）。
+	AnchorUp   bool
+	AnchorFrom string
+	AnchorTo   string
+}
+
+// IncidentResolved 是归属判定的结果。
+//
+// 用一个结构而不是多个返回值：父子关系要带回来给通知层用，
+// 而 `(id, created, parentIDs, childIDs, isResource, err)` 这种签名
+// 调用方一定会写错顺序（而且加字段就得改所有实现）。
+type IncidentResolved struct {
+	ID      string
+	Created bool
+	// IsResource / ParentIDs / ChildIDs / AnchorUp / AnchorFrom / AnchorTo
+	// 见 IncidentEvent 的同名字段。
+	IsResource bool
+	ParentIDs  []string
+	ChildIDs   []string
+	AnchorUp   bool
+	AnchorFrom string
+	AnchorTo   string
 }
 
 // IncidentResolver 是 ticket 需要的归属于口，由 incident 包实现。
@@ -104,8 +142,8 @@ type IncidentEvent struct {
 // 灰度期间把 WithIncidents 去掉即可回退，不用改这里的一行。
 type IncidentResolver interface {
 	// Resolve 返回这条告警应该挂到哪个 incident；没有合适的会新建。
-	// 第二个返回值是"是否新建"（前端要区分「新故障」与「又一条告警」）。
-	Resolve(ctx context.Context, in IncidentAlert) (id string, created bool, err error)
+	// Created 是"是否新建"（前端要区分「新故障」与「又一条告警」）。
+	Resolve(ctx context.Context, in IncidentAlert) (IncidentResolved, error)
 }
 
 // IncidentAlert 是提交给归属判定的告警信息（与 incident 包解耦的基本字段）。
