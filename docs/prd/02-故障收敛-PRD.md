@@ -224,7 +224,7 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 | US-201 | 作为系统，role=evidence 的告警不再独立建单 | 消除「真实工单里唯一告警是 evidence」的矛盾 | P0 |
 | US-202 | 作为系统，「上游在响」只有一套判定口径 | 抑制边与 role 降级统一到「类别 + 维度」；`hasInfraFiring` 不再只看 cluster | P0 |
 | US-203 | 作为运维，抖动告警有冷却期 | resolved 后 N 分钟内再 firing 不重开单，只更新计数 | P1 |
-| US-204 | 作为运维，重启类告警用计数代替时间线事件 | incident 上有重启次数与时间分布；时间线不刷屏 | P1 |
+| US-204 | 作为运维，重启类告警用计数代替时间线事件 | incident 上有重启次数与时间分布；时间线不刷屏 —— ✅ **2026-12-10 完成**：**单源派生**（用户拍板）：重启次数与时间分布都从 `core_alert_events` 按 fingerprint 派生，**不新建表、不加计数列** —— 引擎边沿触发（每条 firing 就是一次真实的"起来了"，表里已有 `(fingerprint, at DESC)` 索引），另存一列等于把同一件事实存两份，迟早对不上。窗口常量 `faulttree.RestartWindow`（5m）是分档/汇总/页面说明**共用唯一来源**。**`Count` ≠ `MaxValue`**：前者是触发条数（分档口径），后者是窗口内最大触发值（仅量级展示，"累计计数器"类规则里它是 37 而不是 1，当次数用会把一次普通重启判成 S1）。时间线降噪：`ShouldNoteFlap` + `UPDATE ... RETURNING flap_count - 1` —— **只在状态变化时写一条**（首次压制 / 刚跨过抖动阈值），并发下两个 worker 各自决定写的问题由同一条语句取旧值消掉。读接口下发 `restart`（count/oom_count/window_seconds/scope/tier/severity/reason/interval_seconds/last_at/truncated），工单页与实例页共用 `RestartBlock.vue`；**非重启类时字段不出现**（给 0 会被读成"查过了确实没重启"）。 | P1 |
 | US-205 | 作为运维，维度缺失率异常时被告警 | 缺失率统计可查，超阈值告警，不静默失效 | ✅ 2026-12-10：**从"可见"补到"主动告警"**。新增 `core_quality_alert_policy`（阈值/样本门/窗口/冷却期，页面可配，迁移 `0049`）与 `core_quality_alert_state`（运行时状态，**只由扫描写** —— 分表就是为了不让每轮 UPDATE 覆盖运维填的 `updated_by`）。判定收口在纯函数 `Classify`（四态：关闭/无样本/样本不足/已判定）+ `Decide`（none/notify/recover），扫描每 10 分钟一轮、量值**复用 `computeAlertMetrics`**（显示口径 = 触发口径，见 §0 #17）。通知新增 `KindQualityAlert` / `KindQualityRecover`，只发一线值班、不给电话（§0 #18），深度链接指向告警页度量区（这条**没有实例也没有工单**，按钮不能写"查看故障实例"）。样本门与"未判定不改状态"见 §0 #19，轮次去重见 §0 #20 | P1 |
 | US-206 | 作为运维，我能配置跨团队证据吸收 | 现有 `EVIDENCE_CROSS_TEAM` 默认关，改为可配置并有默认策略 | P1 |
 
@@ -281,7 +281,7 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 
 | ID | 用户故事 | 验收要点 |
 |---|---|---|
-| US-501 | 作为系统，无上下游告警按自身属性分档 | 单次已恢复→evidence；CrashLoop→ticket；已损及服务→ticket + S1；大面积→ticket + S1 + 影响面 |
+| US-501 | 作为系统，无上下游告警按自身属性分档 | 单次已恢复→evidence；CrashLoop→ticket；已损及服务→ticket + S1；大面积→ticket + S1 + 影响面。**分档内核已接线**（2026-12-10，随 US-204 一起落地）：`faulttree.RestartNotify(restarts5m, oomStreak)`（1~3→evidence / 4~10→ticket / >10 或 OOM≥3→ticket+S1）已从死代码接进 `Ingest` 分诊路径，三处 severity 一次性套用；**未做**的是「事件型窗口」（US-503，`collectEvents` 的 15~30 分钟窗口未定）——现在靠 US-204 的 5 分钟窗口聚合，够用但不等于事件型窗口 |
 | US-502 | 作为系统，孤立节点锚点取稳定维度 | service → node → namespace；**不用 pod** |
 | US-503 | 作为系统，事件型告警用独立时间窗 | 15~30 分钟，与状态型分开 |
 | US-504 | 作为运维，我能在树上标记「双向节点」 | 既可当根因也可当症状；解决 `layer` 二值化 |

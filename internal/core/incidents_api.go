@@ -17,6 +17,7 @@ import (
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/incident"
+	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
@@ -90,6 +91,13 @@ type incidentView struct {
 	// 都没有（DB 告警建的是资源实例），"影响了几个应用"只能从子实例算。
 	// 不填的话页面上会写"影响 0 个应用"，而实际上是 10 个。
 	ImpactedApps int `json:"impacted_apps,omitempty"`
+
+	// Restart 是该实例下重启类告警的汇总（US-204：incident 上有重启次数与时间分布）。
+	//
+	// 不是重启类故障时**整个字段不出现**（而不是给 0）：页面上渲染"重启 0 次"
+	// 会被读成"查过了、确实没重启"，而真相可能是这个实例压根不是重启类
+	// —— 这两种情况在运维眼里的意义完全不同。
+	Restart *ticket.RestartView `json:"restart,omitempty"`
 }
 
 // linkedIncident 是关联实例的精简视图。
@@ -168,6 +176,13 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		v.FaultClassLabel = FaultClassLabel(v.FaultClass)
 		v.IsResource = incident.IsResourceKey(mergeKey, v.Scope)
 		s.fillIncidentLinks(r.Context(), &v)
+		// 重启汇总（US-204）：从**该实例下所有单**的事件去重统计。
+		// 失败只记日志：少了这块不该让整张实例打不开（同父子关联的处置）。
+		if rv, has, err := s.tickets.IncidentRestartSummary(r.Context(), incID); err != nil {
+			logx.Ctx(r.Context()).Warn("读取实例重启汇总失败，页面将不显示该块", "err", err, "incident", incID)
+		} else if has {
+			v.Restart = &rv
+		}
 
 		v.Tickets = []incidentTicket{}
 		rows, err := s.db.Query(r.Context(), `

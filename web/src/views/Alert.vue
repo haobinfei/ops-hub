@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
+import RestartBlock from '../components/RestartBlock.vue';
 import SubNav from '../components/SubNav.vue';
 import StateBlock from '../components/StateBlock.vue';
 import UiDrawer from '../components/UiDrawer.vue';
@@ -1874,6 +1875,11 @@ watch([tplKind, tplSeverity], loadTemplate);
             这是业务实例：受影响的是它自己，不往下挂实例。
           </div>
         </div>
+
+        <!-- 重启次数与时间分布（US-204）：验收要求就是"incident 上有重启次数
+             与时间分布"，所以这块挂在**实例**上而不是只挂在工单上。
+             不是重启类故障时后端不下发 restart，这里整块不出现。 -->
+        <RestartBlock :restart="incOpen.restart" />
 
         <div class="dsec">
           <h3>合并依据<span class="tiny">并错了这是唯一能复盘的东西</span></h3>

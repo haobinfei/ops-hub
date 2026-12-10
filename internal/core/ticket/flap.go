@@ -52,3 +52,40 @@ func FlapActionFor(resolvedAt *time.Time, at time.Time) FlapAction {
 	}
 	return FlapSuppress
 }
+
+// FlapNote 是「这次压制要不要往时间线写一条」的结论（US-204）。
+//
+// 为什么要专门做一个判据：改造前**每一次**被压制的触发都写一条评论，
+// 一条每 3 分钟抖一次的告警一晚上能刷出几百条 —— 时间线被淹没，
+// 真问题（谁在什么时候动过这张单）反而看不见。
+//
+// 但又不能干脆不写：US-203 已经定下「只压制不标记等于把噪音藏起来」。
+// 所以取中间：**只在状态发生变化时写一条**，次数交给 flap_count 累加。
+type FlapNote int
+
+const (
+	// FlapNoteSilent 不写：计数在涨，但时间线上"这件事"没有新信息。
+	FlapNoteSilent FlapNote = iota
+	// FlapNoteFirst 第一次压制：必须写。否则值班会看到"单子被解决了"之后
+	// 时间线一片空白，而实际上同一告警一直在响 —— 那才是真的藏噪音。
+	FlapNoteFirst
+	// FlapNoteFlapping 刚跨过抖动阈值：必须写。这是"该去调阈值或加 for"的
+	// 唯一提示，漏掉它就没人会去治理。
+	FlapNoteFlapping
+)
+
+// ShouldNoteFlap 决定这次压制要不要留痕。prevCount/prevFlapping 是**压制前**
+// 的值（由 SQL 的 UPDATE ... RETURNING 拿到旧值），nowFlapping 是本次算出的新值。
+//
+// 两个"写"的时机都对应状态变化；其余情况只累加计数。
+// 注意 prevCount==0 与"刚变 flapping"可能同一次发生，此时 First 优先 ——
+// 它信息更基础（"开始被压了"），而 flapping 那条会在下一轮补上。
+func ShouldNoteFlap(prevCount int, prevFlapping, nowFlapping bool) FlapNote {
+	if prevCount == 0 {
+		return FlapNoteFirst
+	}
+	if nowFlapping && !prevFlapping {
+		return FlapNoteFlapping
+	}
+	return FlapNoteSilent
+}

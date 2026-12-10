@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
+import RestartBlock from '../components/RestartBlock.vue';
 import StateBlock from '../components/StateBlock.vue';
 import UiDrawer from '../components/UiDrawer.vue';
 import { api } from '../lib/api';
@@ -37,6 +38,9 @@ const splitReason = ref('');
 const wrongOpen = ref(false);
 const wrongReason = ref('');
 const linkedAlerts = ref([]);
+// restart 是后端下发的重启汇总（US-204）。null = 这条单没有重启类告警，
+// 页面整块不显示，而不是显示"0 次"。
+const restart = ref(null);
 const events = ref([]);
 // 根因分析：enabled=false 表示后端没配模型服务，整块不渲染。
 const rcaEnabled = ref(false);
@@ -259,6 +263,9 @@ async function open(id) {
     loadIncident(detail.value.incident_id);
     loadFeedback(detail.value.id);
     linkedAlerts.value = d.alerts || [];
+    // 重启汇总（US-204）：后端只在"这条单确实有重启类告警"时才下发，
+    // 所以直接取值即可，前端不自己判断"是不是重启类"（那是第二套判据）。
+    restart.value = d.restart || null;
     events.value = (await api.ticketEvents(id)).events || [];
     findings.value = [];   // 先清空，避免上一张单的结果闪一下
     await loadRCA(id);
@@ -754,6 +761,10 @@ watch(
         <div><span class="pill idle">{{ detail.fault_class_label || detail.fault_class || '未判定' }}</span></div>
         <div v-if="detail.fault_runbook" class="tiny">处置建议：{{ detail.fault_runbook }}</div>
       </div>
+
+      <!-- 重启次数与分布（US-204）：与实例页共用同一个组件，
+           措辞与画法不会两页分叉。不是重启类时后端不下发，整块不出现。 -->
+      <RestartBlock :restart="restart" compact />
 
       <div v-if="linkedAlerts.length" class="dsec">
         <h3>关联告警<span class="tiny">{{ linkedAlerts.filter(a => a.status === 'firing').length }}/{{ linkedAlerts.length }} 在响</span></h3>

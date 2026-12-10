@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
@@ -152,11 +153,43 @@ func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		alerts, _ := s.tickets.Alerts(r.Context(), t.ID)
-		writeJSON(w, http.StatusOK, map[string]any{
+		// 重启汇总（US-204）：只有重启类告警才有，不是重启类时该字段不出现
+		// （而不是给一个 0 —— "0 次"会被读成"查过了、确实没重启"）。
+		resp := map[string]any{
 			"ticket": t,
 			"alerts": alerts,
-		})
+		}
+		if fp, rule := restartAlertOf(alerts); rule != "" {
+			restart, hasRestart, rerr := s.tickets.RestartSummary(r.Context(), fp, rule)
+			if rerr != nil {
+				// 拿不到就少一块，不该让整张单打不开（与父子关联同一处置）
+				logx.Ctx(r.Context()).Warn("读取重启汇总失败，页面将不显示该块", "err", rerr, "ticket", t.ID)
+			} else if hasRestart {
+				resp["restart"] = restart
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
 	})(w, r)
+}
+
+// restartAlertOf 在该单的告警里找一条「重启类」，返回它的指纹与规则名。
+//
+// 为什么要找而不是用单上的 rule_name：一张单可能牵涉多条告警
+// （linkAlert 会把后续并入的告警都挂上），而 t.RuleName 只记**第一条**建单的规则。
+// 若建单那条不是重启类、后并入的才是（或反过来），拿 t.RuleName 判就会
+// 整块漏掉 —— 而页面上什么都不显示，看起来与"这条规则不是重启类"一模一样。
+//
+// 指纹也必须用**命中那条告警**的：事件统计是按 fingerprint 数的，
+// 拿别的告警的指纹去数，数出来的是另一条告警的重启次数。
+//
+// 判据来自 faulttree.IsRestartRule（单一实现），这里只负责"在已有数据里找一条"。
+func restartAlertOf(alerts []ticket.TicketAlert) (fingerprint, ruleName string) {
+	for _, a := range alerts {
+		if faulttree.IsRestartRule(a.RuleName) {
+			return a.Fingerprint, a.RuleName
+		}
+	}
+	return "", ""
 }
 
 func atoiDefault(s string, def int) int {

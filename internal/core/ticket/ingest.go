@@ -100,6 +100,20 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 	}
 
 	dec := s.route(ctx, ev)
+	// 平台建议的严重度（重启分档，US-501）**在这里一次性套用**，
+	// 而不是在各自的 INSERT 里再加一次判断：同一张单会出现在三处
+	// （incident 通知的 severity、core_tickets.severity、core_ticket_alerts.severity），
+	// 漏掉任何一处就会出现"单子是 S1、通知说 S2"。
+	//
+	// 只在平台**升**严重度时覆盖：分档说 S1 而规则写的是 S1 时值相同；
+	// 若规则写了更严重的级别（如 S1）、分档说按原级别，也不能把 S1 降下来。
+	if dec.severity != "" && severityRank(dec.severity) < severityRank(ev.Severity) {
+		ev.Severity = dec.severity
+	}
+	if dec.tierWhy != "" {
+		logx.Info("重启类告警按平台分档", "rule", ev.RuleName, "fingerprint", ev.Fingerprint,
+			"notify", string(dec.notify), "severity", ev.Severity, "why", dec.tierWhy)
+	}
 	var incID string
 	var incCreated bool
 	var incResolved IncidentResolved
@@ -207,10 +221,28 @@ type routeDecision struct {
 	class    string
 	notify   faulttree.Notify
 	declared bool // 规则是否在 fault_rule_map 里显式配过
+	// severity 是**平台建议覆盖**的严重度（US-501 重启分档）。
+	// 空 = 用告警自己的严重度。有值时必须覆盖到建单/通知/关联告警三处，
+	// 否则会出现"单子是 S2、通知说 S1"这种自相矛盾。
+	severity string
+	// tierWhy 是分档理由，写进时间线：值班在页面上要能看到
+	// "为什么这次是 evidence、为什么这次直接 S1"，而不是只能猜。
+	tierWhy string
 }
 
-// route 查规则的分诊级别。未配过的规则按 page 处理——行为与改造前一致，
+// route 查规则的分诊级别。未配过的规则按 ticket 处理——行为与改造前一致，
 // 漏配不会丢告警。
+//
+// 重启类自动分档（US-501 / PRD 05 §六.3）在**规则没显式配 evidence 时**生效：
+//
+//	规则配了 evidence → 尊重规则（作者最清楚这条规则是不是纯证据）
+//	其余            → 平台按「同一实例窗口内的重启次数」分档
+//
+// 为什么这样切：PRD 拍板的是"平台分档为主、规则 notify 作为显式覆盖"。
+// 但 `fault_rule_map.notify` 是 NOT NULL DEFAULT 'ticket'，**没法区分**
+// "作者显式填了 ticket"和"作者没填、取默认" —— 拿 `declared` 判会变成
+// "所有已配规则都不分档"，分档等于没接线。所以只在 evidence 这一个方向上
+// 让规则覆盖（那是有确切语义的、且作者一定有意的），ticket 默认交给平台。
 func (s *Store) route(ctx context.Context, ev AlertEvent) routeDecision {
 	if s.faultTree == nil {
 		return routeDecision{notify: faulttree.NotifyTicket}
@@ -219,7 +251,41 @@ func (s *Store) route(ctx context.Context, ev AlertEvent) routeDecision {
 	if !notify.Valid() {
 		notify = faulttree.NotifyTicket
 	}
-	return routeDecision{class: class, notify: notify, declared: declared}
+	dec := routeDecision{class: class, notify: notify, declared: declared}
+	if notify.IsEvidence() {
+		// 规则显式判为证据：这就是作者的意图，不做平台分档
+		return dec
+	}
+	if !faulttree.IsRestartRule(ev.RuleName) {
+		return dec
+	}
+	return s.applyRestartTier(ctx, ev, dec)
+}
+
+// applyRestartTier 按窗口内的重启次数给重启类告警分档（US-204 / US-501）。
+//
+// 统计口径：从 core_alert_events 数同一 fingerprint 在 RestartWindow 内的
+// firing 条数。**不新增计数列** —— 引擎是边沿触发的（每条 firing 对应一次
+// 真实的"起来了"，见 firingCountLastHour 的注释），事件表本来就是这件事的
+// 唯一事实来源。另存一列等于把同一件事实存两份，迟早对不上。
+//
+// 事件读失败时不改分档（保持规则原级别）：分档是**增益**，
+// 为了它把一条正常告警降级或吞掉，代价远大于收益。
+func (s *Store) applyRestartTier(ctx context.Context, ev AlertEvent, dec routeDecision) routeDecision {
+	st, err := s.restartEventsSince(ctx, ev.Fingerprint)
+	if err != nil {
+		logx.Error("重启分档统计失败，按规则原级别处理", "err", err,
+			"rule", ev.RuleName, "fingerprint", ev.Fingerprint)
+		return dec
+	}
+	d := faulttree.RestartNotify(st.Count, st.OOMStreak())
+	dec.notify = d.Notify
+	dec.severity = d.Severity
+	// 理由带上实际数出来的次数：只写"反复重启"等于没给依据，
+	// 值班看到 evidence 会以为是漏配。
+	dec.tierWhy = fmt.Sprintf("%s（%d 分钟内 %d 次触发）",
+		d.Reason, int(faulttree.RestartWindow.Minutes()), st.Count)
+	return dec
 }
 
 // firingCountLastHour 数同一告警近一小时内"从未响到响"的次数，用于判定 flapping。
@@ -276,7 +342,7 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		}
 		if host != "" {
 			if err := s.attachEvidence(ctx, tx, host, ev, dec.class, appID, appService, labels,
-				"证据告警并入（分诊为 evidence）"); err != nil {
+				evidenceWhy(dec, "证据告警并入（分诊为 evidence）")); err != nil {
 				return "", false, err
 			}
 			if err := tx.Commit(ctx); err != nil {
@@ -364,21 +430,39 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 			flapping := ShouldMarkFlapping(n)
 			// 只压制不标记等于把噪音藏起来：flap_count 与 flapping 让值班看到
 			// "这条一直在抖"，才有依据去调阈值或给规则加 for。
-			if _, err := tx.Exec(ctx, `
+			//
+			// RETURNING 旧值是为了让"要不要写时间线"由**同一条语句**看到的状态决定：
+			// 先 SELECT 再 UPDATE 的话，两个 worker 同时判就会各自读到同样的旧值、
+			// 同时决定写，于是又变成两条。留痕次数在并发下也必须确定。
+			var prevCount int
+			var prevFlapping bool
+			if err := tx.QueryRow(ctx, `
 				UPDATE core_tickets
 				SET flap_count = flap_count + 1, flapping = $2, updated_at = now(),
 				    alert_value = $3, alert_labels = $4,
 				    incident_id = COALESCE(incident_id, $5::uuid)
-				WHERE id = $1`, id, flapping, ev.Value, labels, nullableUUID(incidentID)); err != nil {
+				WHERE id = $1
+				RETURNING flap_count - 1, COALESCE(flapping, false)`,
+				id, flapping, ev.Value, labels, nullableUUID(incidentID)).
+				Scan(&prevCount, &prevFlapping); err != nil {
 				return "", false, err
 			}
-			body := fmt.Sprintf("冷却期内再次触发（%d 分钟内），未重开；已压下 %d 次。",
-				int(FlapCooldown.Minutes()), n)
-			if flapping {
-				body += " 该告警一小时内已反复抖动 3 次以上，建议调整规则阈值或补 for 抑制。"
-			}
-			if err := addEvent(ctx, tx, id, "comment", "", "告警系统", body, "resolved", "resolved"); err != nil {
-				return "", false, err
+			// 时间线降噪（US-204）：只在状态变化时写一条（第一次压制 / 刚判为抖动），
+			// 其余只累加计数。改造前每次压制都写，一条抖动告警一晚上能刷几百条，
+			// 把"谁什么时候动过这张单"淹掉；而完全不写又会把噪音藏起来（US-203）。
+			if ShouldNoteFlap(prevCount, prevFlapping, flapping) != FlapNoteSilent {
+				// 「已压下 N 次」用 flap_count（本单累计），**不是**上一条语句里的 n
+				// （近一小时触发次数）。两个数都叫"次数"，改造前这句话用的是 n，
+				// 与页面上读 flap_count 显示的那句对不上 —— 同一句话两个数字，
+				// 值班会以为其中一处坏了。统一到 flap_count。
+				body := fmt.Sprintf("冷却期内再次触发（%d 分钟内），未重开；已压下 %d 次。",
+					int(FlapCooldown.Minutes()), prevCount+1)
+				if flapping && !prevFlapping {
+					body += " 该告警一小时内已反复抖动 3 次以上，建议调整规则阈值或补 for 抑制。"
+				}
+				if err := addEvent(ctx, tx, id, "comment", "", "告警系统", body, "resolved", "resolved"); err != nil {
+					return "", false, err
+				}
 			}
 		} else {
 			// 人工已解决的单又被触发（且已过冷却）→ 重开，但记一笔，让人知道是「复发」。
@@ -555,7 +639,7 @@ func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEve
 		        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
 		        $1, $2, 'open', $3, 'alert_evidence', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, now())
 		RETURNING id::text`,
-		ev.Title, "证据暂存：未找到宿主工单，等宿主出现后并入", ev.Severity, ev.TeamName, "告警系统",
+		ev.Title, evidenceWhy(dec, "证据暂存：未找到宿主工单，等宿主出现后并入"), ev.Severity, ev.TeamName, "告警系统",
 		ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier,
 		dec.class).Scan(&id)
 	if err != nil {
@@ -573,12 +657,56 @@ func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEve
 	return id, true, nil
 }
 
+// evidenceWhy 拼出"这条告警为什么没建单"的原因文案。
+//
+// 分档为 evidence 时**必须带上理由**：页面只显示"已并为本单证据，不单独建单"
+// 的话，值班无法区分"规则本来就这么配"和"平台按重启次数降级的" ——
+// 后者才是需要有人去看一眼阈值有没有配错的那种。
+func evidenceWhy(dec routeDecision, base string) string {
+	if dec.tierWhy == "" {
+		return base
+	}
+	return base + "；平台分档：" + dec.tierWhy
+}
+
 // nullableUUID：空串要写成 NULL，否则 $n::uuid 会报 invalid input syntax。
 func nullableUUID(s string) any {
 	if strings.TrimSpace(s) == "" {
 		return nil
 	}
 	return s
+}
+
+// severityRank 把 S1~S5 排成可比大小的等级（小 = 更严重）。用于
+// 「平台分档能不能覆盖规则严重度」——只有**更严重**才覆盖，绝不降级。
+//
+// ⚠️ rca 包里也有一张同样的表（rca.severityRank，未导出）。这里不共用是因为
+// 跨包共用要把"严重度等级"变成一个公共概念，而两处用途不同：
+// rca 那张是"够不够格进模型"的门槛，这里这张是覆盖比较。
+// 真正要小心的是**取值范围必须一致**（S1~S5），否则两个包对"严重"的排序会分叉。
+//
+// 三个边界值刻意分开处理，因为「缺失」和「写错」的处置必须不同：
+//
+//	""        → 99   规则**没写**严重度 = 没定过级，平台该覆盖（否则 >10 次也升不到 S1）
+//	未知非空  → 0    拼错/字典外的值（如 P0）：当作最严重**不覆盖** ——
+//	                 悄悄把一个我们不认识的级别改掉，等于替作者改了他的意图
+//	S1~S5     → 1~5
+func severityRank(sev string) int {
+	switch s := strings.ToUpper(strings.TrimSpace(sev)); s {
+	case "":
+		return 99
+	case "S1":
+		return 1
+	case "S2":
+		return 2
+	case "S3":
+		return 3
+	case "S4":
+		return 4
+	case "S5":
+		return 5
+	}
+	return 0
 }
 
 func firstNonEmpty(vals ...string) string {
