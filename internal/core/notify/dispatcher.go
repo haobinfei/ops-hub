@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,6 +49,23 @@ const (
 	// 通知。没有它，「申请接手」按钮就只是个安慰剂 —— 研发以为申请了，
 	// 当班运维从来没被通知过（时间线要人主动去刷才会看到）。
 	KindClaimRequest Kind = "claim_request"
+	// KindQualityAlert 是数据质量阈值告警（US-205）的**越界**通知。
+	//
+	// 为什么单独一个 kind 而不是复用 firing：它**没有 incident**。
+	// firing 的语义是"某次故障实例开出来了"，去重键的第一段是实例 id；
+	// 而这条说的是"整个窗口的缺失率超阈值了" —— 你没法为它建实例，
+	// 也没人该去"处置"它。混用的话，去重键的 RootID 段就只能填指标名，
+	// 而那会让"某个实例叫 missing_dim_rate"这种事在日志里看起来是合法的。
+	KindQualityAlert Kind = "quality_alert"
+	// KindQualityRecover 是对应的恢复通知。
+	//
+	// 为什么是真需要的一条：运维看到页面从红变绿时，无法区分
+	// 「有人修了」和「平台不再判定了」（比如样本掉到门槛以下）。
+	// 没有恢复通知，这两种情况在行为上一模一样 —— 而它们是相反的事实。
+	//
+	// 与 KindResolved 分开：resolved 说的是"这次故障实例结束了"，
+	// 这条说的是"这个指标回到阈值以内了"，没有实例可言。
+	KindQualityRecover Kind = "quality_recover"
 )
 
 // Role 决定"这条消息发给谁"：一线值班还是研发。
@@ -92,6 +110,13 @@ type Event struct {
 	// 消息里必须带名字，否则运维收到的是一条"有人申请接手了"——
 	// 还得回页面上翻是谁，等于没通知。
 	Actor string
+	// Round 是本条告警的**轮次**，进去重键（目前只有 KindQualityAlert 用）。
+	//
+	// 为什么需要它：数据质量告警没有 incident，它的"同一件事"不是靠
+	// 实例 id 区分的，而是靠"第几轮"。没有轮次的话只有两种结果 ——
+	// 要么每轮扫描都发（轰炸），要么键固定不变、发过一次就**永远不再发**
+	// （冷却期形同虚设）。Round=0 表示不带轮次，行为与旧键完全一致。
+	Round int
 }
 
 // Message 是发给某个接收者的内容。
@@ -115,6 +140,8 @@ type Message struct {
 	Channels []Channel
 	// Actor 见 Event.Actor（谁发起的这次事件）。
 	Actor string
+	// Round 见 Event.Round（数据质量告警的轮次）。
+	Round int
 }
 
 // Dedup 记录"谁已经收到过什么"。实现可以是 PG 表，也可以是内存（测试）。
@@ -180,6 +207,22 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 		title = fmt.Sprintf("研发申请接手：%s", ev.RootName)
 		body = fmt.Sprintf("%s 申请接手（%s）。申请不改状态、不停升级倒计时，是否转给他由你定。",
 			actorName(ev), ev.RootName)
+	case KindQualityAlert:
+		// 数据质量越界：叫一线值班，**不给电话** —— 缺失率超阈值是"该安排人
+		// 修标签"的信号，不是"系统在烧"。用电话叫它会把电话贬值。
+		allowPhone = false
+		title = fmt.Sprintf("数据质量告警：%s", ev.RootName)
+		body = fmt.Sprintf("%s。这类问题不会自己好，也不会有人被在线告警叫来处理 —— 需要安排人补齐标签或调整阈值。",
+			ev.RootName)
+	case KindQualityRecover:
+		// ⚠️ 恢复也**不给电话** —— 与告警同一条理由：电话是这套系统里
+		// 最贵的渠道，被非紧急的事占用一次，真正 S1 打来的那通就少一分可信度。
+		// （少了这一行，同一件事先给你一条 IM、再给你一通电话；而
+		// TestQualityAlertNeverPhones 就是为它加的。）
+		allowPhone = false
+		title = fmt.Sprintf("数据质量恢复：%s", ev.RootName)
+		body = fmt.Sprintf("%s。如仍与实际不符，可能是这一轮样本不足、根本没做判定。",
+			ev.RootName)
 	default:
 		return res, fmt.Errorf("未知事件类型 %q", ev.Kind)
 	}
@@ -203,7 +246,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 				Title: title, Body: body, Channels: r.Channels,
 				Severity: ev.Severity, Category: ev.Category,
 				Affected: ev.Affected, NewAff: ev.NewAffected,
-				At: ev.At, URL: ev.URL, Actor: ev.Actor,
+				At: ev.At, URL: ev.URL, Actor: ev.Actor, Round: ev.Round,
 			}); err != nil {
 				return res, err
 			}
@@ -238,18 +281,30 @@ func effectiveChannels(chs []Channel, allowPhone, phoneOnlyOncall bool) []Channe
 	return out
 }
 
-// dedupKey 的粒度是 (根因 incident, 接收者, 渠道, 事件类型)。
+// dedupKey 的粒度是 (根因, 接收者, 渠道, 事件类型)，按需再带上"是谁 / 第几轮"。
 // 不含受影响应用集合：影响面变化走 KindUpdate 单独去重，否则一次故障会随
 // 每个新症状重复叫人。
 //
 // Actor 只在非空时进键（目前只有 claim_request 会带）：不带的话，
 // 张三申请接手之后李四再申请，第二次会被判成"同一条"而**静默丢掉** ——
 // 运维只看到一个人申请过。同一个人的重复申请仍然被幂等挡住。
+//
+// Round 只在 > 0 时进键（目前只有数据质量告警会带）：
+//   - 不带：冷却期到点后的再提醒键不变，会被当成"发过了"而永久丢弃，
+//     表现是"再也没响过"；
+//   - 恒定带：第一轮的键变成 `...|0`，与升级前的历史记录对不上，
+//     升级后同一条告警会重发一次。
+//
+// **Round 是"同一轮内重试幂等"与"跨轮必发"之间唯一的旋钮**，别顺手去掉。
 func dedupKey(ev Event, recipientID string, ch Channel) string {
-	if ev.Actor == "" {
-		return strings.Join([]string{ev.RootID, recipientID, string(ch), string(ev.Kind)}, "|")
+	parts := []string{ev.RootID, recipientID, string(ch), string(ev.Kind)}
+	if ev.Actor != "" {
+		parts = append(parts, ev.Actor)
 	}
-	return strings.Join([]string{ev.RootID, recipientID, string(ch), string(ev.Kind), ev.Actor}, "|")
+	if ev.Round > 0 {
+		parts = append(parts, strconv.Itoa(ev.Round))
+	}
+	return strings.Join(parts, "|")
 }
 
 // Policy 是一个严重级别的升级策略（来自 core_escalation_policy，页面可配）。

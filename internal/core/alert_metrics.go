@@ -124,8 +124,31 @@ func (s *Server) handleAlertMetrics(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "度量查询失败")
 			return
 		}
-		writeJSON(w, http.StatusOK, m)
+		// 派生结论（US-205）：**是否超阈值由后端给出**，前端只显示。
+		//
+		// 这里把结论挂在度量响应上而不是让前端再拉一次配置接口：
+		// 数值与判定必须是同一时刻的同一份数据，否则会出现
+		// "页面值 25%、阈值 20%，却显示正常"（因为两次请求落在 sweep 前后）。
+		//
+		// ⚠️ 不能直接往缓存里的 m 上挂 Quality —— 缓存能活 2 分钟，
+		// 而状态表在这期间可能已经翻转（比如刚发了恢复通知）。
+		// 用一层包装，让缓存只承载纯数值。
+		writeJSON(w, http.StatusOK, alertMetricsResponse{
+			AlertMetrics: m,
+			Quality:      s.qualityStatusOrEmpty(r),
+		})
 	})(w, r)
+}
+
+// alertMetricsResponse 在度量结果上补一个派生结论字段。
+//
+// 用嵌入而不是改 AlertMetrics 结构：后者会被缓存持有，
+// 往里塞"随状态表变化"的字段就会出现缓存与事实不一致。
+type alertMetricsResponse struct {
+	*AlertMetrics
+	// Quality 是各条数据质量阈值规则的当前判定（可能为空：未配置/库读不到）。
+	// 为空时前端必须显示"未配置阈值告警"，而不是当成"一切正常"。
+	Quality []QualityStatus `json:"quality"`
 }
 
 func (s *Server) alertMetrics(ctx context.Context, days int) (*AlertMetrics, error) {

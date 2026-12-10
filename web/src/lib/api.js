@@ -128,6 +128,11 @@ export const api = {
   alertPolicies: () => request('/api/v1/alert-policies'),
   saveAlertPolicies: (policies) =>
     request('/api/v1/alert-policies', { method: 'PUT', body: JSON.stringify({ policies }) }),
+  // 数据质量阈值告警（US-205）：阈值/样本门/冷却期可配，另带当前判定结论。
+  // ⚠️ 页面**不要**自己去比 value 与 threshold —— 结论读 metrics.quality[].breaching。
+  qualityAlerts: () => request('/api/v1/quality-alerts'),
+  saveQualityAlerts: (policies) =>
+    request('/api/v1/quality-alerts', { method: 'PUT', body: JSON.stringify({ policies }) }),
   // 值班表：谁在 now、什么时候交接。时间一律 RFC3339，服务端负责算 active_now。
   oncallShifts: () => request('/api/v1/oncall-shifts'),
   createOncallShift: (payload) =>

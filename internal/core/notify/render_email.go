@@ -45,7 +45,11 @@ func renderEmailHTML(msg Message) string {
 		rows = append(rows, [2]string{"发生时间", msg.At.Format("2006-01-02 15:04:05")})
 	}
 	if msg.RootID != "" {
-		rows = append(rows, [2]string{"故障实例", msg.RootID})
+		// 这一行的标签必须跟着 kind 走。原来一律写"故障实例"，
+		// 结果申请接手邮件里显示「故障实例 t-1」（其实是工单号）、
+		// 数据质量邮件里显示「故障实例 missing_dim_rate」（其实是指标名）——
+		// 邮件是隔几小时复盘时才看的，标签错了就会把人引到错误的表里去查。
+		rows = append(rows, [2]string{rootIDLabel(msg.Kind), msg.RootID})
 	}
 	for _, r := range rows {
 		b.WriteString(`<tr>`)
@@ -101,7 +105,7 @@ func renderEmailHTML(msg Message) string {
 // emailAccent 与飞书卡片同一口径，只是换成十六进制色值。
 func emailAccent(msg Message) string {
 	switch msg.Kind {
-	case KindResolved:
+	case KindResolved, KindQualityRecover:
 		return "#1d9e75" // green
 	case KindEscalated:
 		return "#d85a30" // orange
@@ -109,6 +113,8 @@ func emailAccent(msg Message) string {
 		return "#ba7517" // amber
 	case KindClaimRequest:
 		return "#378add" // blue，同飞书：请求不是火警
+	case KindQualityAlert:
+		return "#ba7517" // amber，同飞书：要人动，但不是"系统在烧"
 	}
 	switch msg.Severity {
 	case "S1", "S2":
@@ -132,6 +138,10 @@ func emailKicker(msg Message) string {
 		return "恢复通知"
 	case KindClaimRequest:
 		return "申请接手"
+	case KindQualityAlert:
+		return "数据质量告警 · 非故障实例"
+	case KindQualityRecover:
+		return "数据质量恢复"
 	}
 	return "通知"
 }
@@ -146,9 +156,28 @@ func emailFooter(msg Message) string {
 		return "只通知增量，同一故障不会重复打扰。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	case KindClaimRequest:
 		return "申请≠接手：工单状态未变、升级倒计时仍在跑，转不转由值班决定。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
+	case KindQualityAlert:
+		return "这不是一次故障实例，没有可认领的工单：需要安排人补齐标签，或者把阈值调到与实际相符。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
+	case KindQualityRecover:
+		return "指标已回到阈值以内。若与实际不符，请确认这一轮样本是否够——样本不足时不做判定，也不该被当成已恢复。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	default:
 		return "同类告警已并入同一故障实例，处置入口见平台。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	}
+}
+
+// rootIDLabel 是邮件里 RootID 那一栏该叫什么。
+//
+// 三种情况的目标是不同的表：实例 id / 工单号 / 指标名。一律写"故障实例"
+// 会把人引到错误的表里去查 —— 邮件恰恰是隔几小时复盘时才看的，
+// 那时候没人会回头怀疑这一栏的标签。
+func rootIDLabel(k Kind) string {
+	switch k {
+	case KindClaimRequest:
+		return "工单"
+	case KindQualityAlert, KindQualityRecover:
+		return "指标"
+	}
+	return "故障实例"
 }
 
 // EmailPreviewHTML 返回渲染好的邮件 HTML（不含 MIME 包装），

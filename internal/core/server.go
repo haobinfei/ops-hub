@@ -190,6 +190,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startIncidentExpire(ctx)
 	s.startDepCollect(ctx)
 	s.startEscalationSweep(ctx)
+	s.startQualityAlertSweep(ctx)
 	s.startOrphanAbsorb(ctx)
 }
 
@@ -225,6 +226,10 @@ func (s *Server) routes() {
 	// 分诊与升级策略：页面可配（升级时长/渠道），重启分档与冷却期只读
 	s.mux.HandleFunc("GET /api/v1/alert-policies", s.handleGetAlertPolicies)
 	s.mux.HandleFunc("PUT /api/v1/alert-policies", s.handlePutAlertPolicies)
+	// 数据质量阈值告警（US-205）：阈值/样本门/冷却期可配，另附当前判定结论。
+	// 与升级策略分开的理由见 quality_alert_api.go 的头注释。
+	s.mux.HandleFunc("GET /api/v1/quality-alerts", s.handleGetQualityPolicies)
+	s.mux.HandleFunc("PUT /api/v1/quality-alerts", s.handlePutQualityPolicies)
 	// 值班表（PRD 02 · E3 / #7）：谁在 now 值班、按班次维护
 	s.mux.HandleFunc("GET /api/v1/oncall-shifts", s.handleListOncallShifts)
 	s.mux.HandleFunc("POST /api/v1/oncall-shifts", s.handleCreateOncallShift)

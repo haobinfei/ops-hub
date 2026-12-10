@@ -114,11 +114,13 @@ func feishuField(label, value string) map[string]any {
 // feishuTitle 是卡片标题。要让值班在通知列表里就能判断"要不要现在看"。
 func feishuTitle(msg Message) string {
 	prefix := map[Kind]string{
-		KindFiring:       "故障",
-		KindUpdate:       "影响扩大",
-		KindEscalated:    "研发介入",
-		KindResolved:     "已恢复",
-		KindClaimRequest: "申请接手",
+		KindFiring:         "故障",
+		KindUpdate:         "影响扩大",
+		KindEscalated:      "研发介入",
+		KindResolved:       "已恢复",
+		KindClaimRequest:   "申请接手",
+		KindQualityAlert:   "数据质量",
+		KindQualityRecover: "数据质量恢复",
 	}[msg.Kind]
 	if prefix == "" {
 		prefix = "通知"
@@ -135,9 +137,15 @@ func feishuTitle(msg Message) string {
 // 不能一律写"查看故障实例"：申请接手通知指向的是**工单**不是实例，
 // 按钮说"查看故障实例"会让人以为点进去是实例页。按钮文案与实际目标不符，
 // 是那种"每次都有人点错、但没人报 bug"的问题。
+//
+// 数据质量告警同理：它指向告警页的度量区，那里既没有实例也没有工单，
+// 说"查看故障实例"会让人在实例列表里白找一圈。
 func feishuButtonText(msg Message) string {
-	if msg.Kind == KindClaimRequest {
+	switch msg.Kind {
+	case KindClaimRequest:
 		return "去处理这张工单"
+	case KindQualityAlert, KindQualityRecover:
+		return "查看降噪度量"
 	}
 	return "查看故障实例"
 }
@@ -145,7 +153,7 @@ func feishuButtonText(msg Message) string {
 // feishuColor 决定卡片头部颜色。这是整个模板里最有信息量的一处。
 func feishuColor(msg Message) string {
 	switch msg.Kind {
-	case KindResolved:
+	case KindResolved, KindQualityRecover:
 		return "green"
 	case KindEscalated:
 		return "orange"
@@ -155,6 +163,10 @@ func feishuColor(msg Message) string {
 		// 蓝：是一条"请求"，不是"系统在烧"。用红色会跟 S1 告警撞色，
 		// 值班会开始在真告警里找"这条要不要马上看"。
 		return "blue"
+	case KindQualityAlert:
+		// 橙：要人动（去补标签或调阈值），但不是"系统在烧"。
+		// 不能用蓝 —— 蓝是"请求/知会"，而这条是要被安排的活。
+		return "orange"
 	}
 	switch msg.Severity {
 	case "S1", "S2":
@@ -200,6 +212,12 @@ func feishuFooter(msg Message) string {
 		// 必须说清"申请 ≠ 接手"。否则运维会以为这单已经归研发了，
 		// 而实际上状态没变、升级倒计时还在跑。
 		return "申请≠接手：状态未变、升级倒计时仍在跑，转不转由你定 · " + time.Now().Format("01-02 15:04")
+	case KindQualityAlert:
+		// 必须说清"这条不是给人处置的故障"。运维收到告警的第一反应是去
+		// 找实例和工单；这条两者都没有，不说清就会白找一圈。
+		return "这不是一次故障实例，没有工单可认领：要么安排人补齐标签，要么把阈值调上去 · " + time.Now().Format("01-02 15:04")
+	case KindQualityRecover:
+		return "指标已回到阈值以内；如仍与实际不符，检查是否样本不足未做判定 · " + time.Now().Format("01-02 15:04")
 	default:
 		return "处置入口见按钮；同类告警已并入同一故障实例 · " + time.Now().Format("01-02 15:04")
 	}

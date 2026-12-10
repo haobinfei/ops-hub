@@ -38,7 +38,7 @@ func (s *Server) handleNotifyPreview(w http.ResponseWriter, r *http.Request) {
 			"email":    notify.EmailPreviewHTML(msg),
 			"title":    msg.Title,
 			"body":     msg.Body,
-			"kinds":    []string{"firing", "update", "escalated", "resolved", "claim_request"},
+			"kinds":    []string{"firing", "update", "escalated", "resolved", "claim_request", "quality_alert", "quality_recover"},
 		})
 	})(w, r)
 }
@@ -83,6 +83,23 @@ func sampleNotifyMessage(kind notify.Kind, severity string) notify.Message {
 		m.Title = "申请接手 · T-20261210-001 pg-prod-01 连接打满"
 		m.Body = "张伟 申请接手（T-20261210-001 pg-prod-01 连接打满）。申请不改状态、不停升级倒计时，是否转给他由你定。"
 		m.Affected = nil // 申请针对的是单，不列受影响应用清单
+	case notify.KindQualityAlert:
+		// 数据质量告警**没有实例、没有工单**：RootID 是指标名，
+		// RootName 是判定结论，URL 指向告警页的度量区。
+		// 样例按真实下发的字段来，这样按钮文案/标签对不对能一眼看出来。
+		m.RootID = "missing_dim_rate"
+		m.RootName = "缺 cluster 的触发事件占 43.2%，超过阈值 20.0%"
+		m.URL = "https://ops.example.com/#/alert/active"
+		m.Title = "数据质量 · 缺 cluster 的触发事件占 43.2%，超过阈值 20.0%"
+		m.Body = m.RootName + "。这类问题不会自己好，也不会有人被在线告警叫来处理 —— 需要安排人补齐标签或调整阈值。"
+		m.Affected = nil
+	case notify.KindQualityRecover:
+		m.RootID = "missing_dim_rate"
+		m.RootName = "缺 cluster 的触发事件占 8.0%，未超阈值 20.0%"
+		m.URL = "https://ops.example.com/#/alert/active"
+		m.Title = "数据质量恢复 · 缺 cluster 的触发事件占 8.0%，未超阈值 20.0%"
+		m.Body = m.RootName + "。如仍与实际不符，可能是这一轮样本不足、根本没做判定。"
+		m.Affected = nil
 	}
 	return m
 }

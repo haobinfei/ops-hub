@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -257,5 +258,112 @@ func TestClaimRequestDedupPerActor(t *testing.T) {
 	byLi := Event{RootID: "t-1", RootName: "T-001", Kind: KindClaimRequest, Actor: "李四", At: time.Now()}
 	if r, _ := d.Dispatch(ctx, byLi, recs); r.Sent != 1 {
 		t.Errorf("换人申请必须能发出去（否则运维只看到一个人申请过），实际 %d 条", r.Sent)
+	}
+}
+
+// ---------- 去重键的形状（US-205 的数据质量告警依赖它）----------
+
+// dedupKey 的三种形态必须**各自钉住**。它是"同一轮重试幂等"与
+// "跨轮必发 / 换人必发"之间唯一的旋钮，而它的错误方式全都是静默的：
+//
+//	丢掉 Round   → 冷却到点后的再提醒被永久挡掉（再也不会响）
+//	恒定带 Round → 第一轮的键变成 `...|0`，与升级前历史记录对不上，
+//	               升级后同一条告警会重发一次
+//	丢掉 Actor   → 张三申请之后李四再申请被当成重复
+//
+// 这三种都不会让任何"功能"报错 —— 只会让通知多一条或少一条。
+// 所以必须直接断言键的字符串形态，而不是只测端到端的 Sent 次数
+// （Sent 次数在"错的键恰好也不冲突"时会是绿的）。
+func TestDedupKeyShape(t *testing.T) {
+	base := Event{RootID: "i-1", Kind: KindFiring}
+
+	// ① 不带 Actor、不带 Round：键里只有四段，**不能出现 `|0`**。
+	got := dedupKey(base, "ops", ChannelIM)
+	if want := "i-1|ops|im|firing"; got != want {
+		t.Errorf("基础键 = %q，期望 %q（Round=0 时不该把 0 拼进去：\n"+
+			"那会让升级后同一条告警因为键变了而重发一次）", got, want)
+	}
+
+	// ② 带 Round：轮次进键，且**跨轮不同键**。
+	e1 := base
+	e1.Kind, e1.Round = KindQualityAlert, 1
+	e2 := base
+	e2.Kind, e2.Round = KindQualityAlert, 2
+	k1, k2 := dedupKey(e1, "ops", ChannelIM), dedupKey(e2, "ops", ChannelIM)
+	if k1 == k2 {
+		t.Fatalf("第 1 轮与第 2 轮的键相同（%q）—— 冷却到点后的再提醒会被去重表永久挡掉", k1)
+	}
+	if !strings.Contains(k1, "|1") {
+		t.Errorf("轮次没进键：%q", k1)
+	}
+	// ③ 同一轮重复调用：键必须稳定（这是"重试幂等"的前提）。
+	if dedupKey(e1, "ops", ChannelIM) != k1 {
+		t.Error("同一轮的键不稳定 —— 重试会重复发送")
+	}
+
+	// ④ 带 Actor 时也进键（与既有 claim_request 行为一致，别被本轮改动带坏）。
+	ca := base
+	ca.Kind, ca.Actor = KindClaimRequest, "张伟"
+	cb := base
+	cb.Kind, cb.Actor = KindClaimRequest, "李四"
+	if dedupKey(ca, "ops", ChannelIM) == dedupKey(cb, "ops", ChannelIM) {
+		t.Error("不同申请人的键相同 —— 李四的申请会被张三那条挡掉")
+	}
+}
+
+// TestQualityAlertReAlertsAcrossRounds 是去重键与轮次的**端到端**联测：
+// 同一个指标、冷却到点后的第 2 轮，必须真的发出去。
+//
+// 单测里 Decide 已经断言了"再提醒要递增轮次"，但那只证明 round 变了；
+// 若 dedupKey 不把 round 拼进去，Dispatch 依然会把它当成重复而跳过 ——
+// 症状是"日志里 Sent=0、Skipped=1"，即"看着在跑、其实没发"。
+func TestQualityAlertReAlertsAcrossRounds(t *testing.T) {
+	s := &recSender{}
+	d := newDispatcher(s)
+	ctx := context.Background()
+	recs := []Recipient{{ID: "ops-oncall", Role: RoleOncall, Channels: []Channel{ChannelIM}}}
+
+	first := Event{RootID: "missing_dim_rate", RootName: "缺 cluster 占 43%",
+		Kind: KindQualityAlert, Round: 1, At: time.Now()}
+	if r, _ := d.Dispatch(ctx, first, recs); r.Sent != 1 {
+		t.Fatalf("第 1 轮应发出 1 条，得到 %d", r.Sent)
+	}
+	// 同一轮重试：幂等（宁可少发，不可重复打扰）
+	if r, _ := d.Dispatch(ctx, first, recs); r.Sent != 0 {
+		t.Errorf("同一轮重试应被去重，实际又发了 %d 条", r.Sent)
+	}
+	// 第 2 轮（冷却到点后的再提醒）：必须发得出去
+	second := Event{RootID: "missing_dim_rate", RootName: "缺 cluster 占 43%",
+		Kind: KindQualityAlert, Round: 2, At: time.Now()}
+	if r, _ := d.Dispatch(ctx, second, recs); r.Sent != 1 {
+		t.Errorf("第 2 轮必须发得出去（否则冷却期形同虚设，问题再也不会被提醒），实际 %d 条", r.Sent)
+	}
+	// 恢复通知：与告警不是同一个键（kind 不同），必须发得出去
+	rec := Event{RootID: "missing_dim_rate", RootName: "缺 cluster 占 8%",
+		Kind: KindQualityRecover, Round: 1, At: time.Now()}
+	if r, _ := d.Dispatch(ctx, rec, recs); r.Sent != 1 {
+		t.Errorf("恢复通知必须发得出去，实际 %d 条", r.Sent)
+	}
+}
+
+// TestQualityAlertNeverPhones 钉住"数据质量告警不给电话"。
+//
+// 这条不是美观问题：电话是这套系统里最贵的渠道，被非紧急的事占用一次，
+// 真正 S1 打来的那通就少一分可信度。缺失率超阈值是"该安排人修"，
+// 不是"系统在烧"。
+func TestQualityAlertNeverPhones(t *testing.T) {
+	for _, kind := range []Kind{KindQualityAlert, KindQualityRecover} {
+		s := &recSender{}
+		d := newDispatcher(s)
+		ev := Event{RootID: "missing_dim_rate", RootName: "x", Kind: kind, At: time.Now()}
+		recs := []Recipient{{ID: "ops", Role: RoleOncall, Channels: []Channel{ChannelIM, ChannelPhone}}}
+		if _, err := d.Dispatch(context.Background(), ev, recs); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		for _, ch := range s.chs {
+			if ch == ChannelPhone {
+				t.Errorf("%s 不该走电话：它不紧急，用电话会把这个渠道贬值", kind)
+			}
+		}
 	}
 }

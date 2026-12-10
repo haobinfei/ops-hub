@@ -98,6 +98,11 @@ async function loadMetrics() {
         },
       };
     }
+    // 数据质量阈值告警（US-205）的派生结论。
+    //
+    // **空数组不等于"一切正常"**：老后端不返回这个字段、或配置读不到时都是空。
+    // 所以下面刻意区分"没有配置"与"判定为正常"两种显示 ——
+    // 把空当成正常，就等于页面在替后端说一句它没说过的话。
     metrics.value = d;
   } catch (e) {
     mErr.value = e.message || '度量接口不可用';
@@ -106,6 +111,19 @@ async function loadMetrics() {
     mLoading.value = false;
   }
 }
+
+// qualityRows 是后端算好的判定结论（PRD 02 §0 #11：后端算、前端只显示）。
+//
+// 前端**绝不**自己拿 missing_dim_rate 与某个阈值比：那个阈值已经可以在
+// 「阈值告警」卡片里改，前端再写一份就会出现"页面标红、通知没发"——
+// 而且改完阈值后页面不会跟着变。原来这里的 `> 0.2` 就是这个 bug 的种子。
+const qualityRows = computed(() => {
+  const q = metrics.value?.quality;
+  return Array.isArray(q) ? q : [];
+});
+const qualityConfigured = computed(() => qualityRows.value.length > 0);
+// 有任一指标处于告警中（后端判的）
+const qualityAlerting = computed(() => qualityRows.value.some((r) => r.state === 'alerting'));
 
 const funnel = computed(() => {
   const f = metrics.value?.funnel;
@@ -346,6 +364,97 @@ async function savePolicies() {
   } finally {
     pSaving.value = false;
   }
+}
+
+// ---------- 数据质量阈值告警（US-205）----------
+//
+// 与上面的升级策略同页但**是另一张表**（core_quality_alert_policy），
+// 刻意不合并：升级策略决定"研发什么时候被叫"，这里决定"数据质量问题
+// 什么时候报"。两者的读者、调参依据、默认值都不同。
+const qPolicies = ref([]);
+const qStatus = ref([]);
+const qNotes = ref([]);
+const qOptions = ref([]);
+const qLoading = ref(true);
+const qErr = ref('');
+const qSaving = ref(false);
+
+async function loadQuality() {
+  qLoading.value = true;
+  qErr.value = '';
+  try {
+    const d = await api.qualityAlerts();
+    // percent 是**给输入框用的**（人填 20，不是 0.2）。后端存比例，
+    // 转换只在这一处做 —— 散在多处早晚有人漏乘 100。
+    qPolicies.value = (d.policies || []).map((p) => ({
+      ...p,
+      percent: +(p.threshold * 100).toFixed(2),
+      cooldown_minutes: Math.round(p.cooldown_seconds / 60),
+    }));
+    qStatus.value = d.status || [];
+    qNotes.value = d.metric_notes || [];
+    qOptions.value = d.metric_options || [];
+  } catch (e) {
+    qErr.value = e.message || '阈值配置加载失败';
+  } finally {
+    qLoading.value = false;
+  }
+}
+
+async function saveQuality() {
+  qSaving.value = true;
+  try {
+    const body = qPolicies.value.map((p) => {
+      // 空值必须挡在这里：Number('') = 0，直接提交会把阈值悄悄改成 0，
+      // 之后所有指标都"超阈值" —— 而用户以为自己只是没填。
+      const pct = p.percent === '' || p.percent === null ? NaN : Number(p.percent);
+      const cd = p.cooldown_minutes === '' || p.cooldown_minutes === null ? NaN : Number(p.cooldown_minutes);
+      if (!Number.isFinite(pct)) throw new Error('阈值不能为空');
+      if (!Number.isFinite(cd)) throw new Error('冷却期不能为空');
+      return {
+        metric: p.metric,
+        enabled: !!p.enabled,
+        threshold: pct / 100,
+        min_events: Number(p.min_events) || 0,
+        window_days: Number(p.window_days) || 7,
+        cooldown_seconds: Math.round(cd * 60),
+        note: p.note,
+      };
+    });
+    const d = await api.saveQualityAlerts(body);
+    qPolicies.value = (d.policies || []).map((p) => ({
+      ...p,
+      percent: +(p.threshold * 100).toFixed(2),
+      cooldown_minutes: Math.round(p.cooldown_seconds / 60),
+    }));
+    toast('阈值告警配置已保存');
+    // 判定结论随配置变化（阈值改了，同一个数可能从"正常"变"超阈值"），
+    // 所以重取一次 —— 不重取的话页面会留着上一次的结论，与输入框里的新阈值矛盾。
+    loadMetrics();
+    loadQuality();
+  } catch (e) {
+    toast(e.message || '保存失败', 'bad');
+  } finally {
+    qSaving.value = false;
+  }
+}
+
+// qStatusOf 取某个指标的当前判定（后端算的结论，前端只显示）。
+function qStatusOf(metric) {
+  return qStatus.value.find((s) => s.metric === metric) || null;
+}
+
+// qStatusText 把后端的状态翻译成人话。
+//
+// **未判定 ≠ 正常**：这是这一整块最要紧的区分。样本不足时平台根本没在判，
+// 显示成"正常"等于替后端说了一句它没说过的话 —— 然后运维就会以为
+// "这个数已经被看着了"，实际上它没有。没有结论时也要说清是没有结论。
+function qStatusText(s) {
+  if (!s) return '无结论';
+  if (s.state === 'alerting') return '超阈值 · 已告警';
+  if (s.state === 'disabled') return '规则已关闭';
+  if (!s.decided) return '未判定';
+  return '正常';
 }
 
 // ---------- 静默 ----------
@@ -726,8 +835,12 @@ watch(
 );
 
 onMounted(() => {
+  // 阈值配置只在进「分诊与升级」子页时才需要，但这里一并加载：
+  // 活跃告警页的「维度健康度」要读 metrics.quality 才能决定标不标红，
+  // 而那个字段随度量接口一起回来 —— 所以 qPolicies 的加载是给配置卡片用的，
+  // 不是给健康度行用的（健康度行读的是 metrics.quality，不读 qPolicies）。
   load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies();
-  loadTemplate(); loadShifts();
+  loadTemplate(); loadShifts(); loadQuality();
 });
 // 切事件/严重度立刻重取，不用手动刷新
 watch([tplKind, tplSeverity], loadTemplate);
@@ -800,11 +913,34 @@ watch([tplKind, tplSeverity], loadTemplate);
                不给这些数字，值班就不知道合并其实一直在降级。 -->
           <p v-if="metrics?.health" class="tiny funnelnote">
             维度健康度：缺 cluster 的触发事件占
-            <b :class="metrics.health.missing_dim_rate > 0.2 ? 'c-warn' : ''">{{ (metrics.health.missing_dim_rate * 100).toFixed(0) }}%</b>
+            <!-- 是否标红由**后端**的 breaching 决定（US-205）。
+                 原来这里写 `missing_dim_rate > 0.2` —— 阈值可以在下面那张卡片里改，
+                 改完之后这行不会跟着变，于是页面说"没超"、通知却在发。 -->
+            <b :class="qualityAlerting ? 'c-warn' : ''">{{ (metrics.health.missing_dim_rate * 100).toFixed(1) }}%</b>
             （cluster 是合并硬边界，缺失时引擎静默回退或不合并）
             · 低置信合并（按 namespace 兜底）<b>{{ metrics.health.low_confidence }}</b> 个活实例
             · 窗口内锚点升级 <b>{{ metrics.health.anchor_up_count }}</b> 次
             · 拆出实例 <b>{{ metrics.health.split_count }}</b> 张。
+          </p>
+          <!-- 阈值告警的判定结论（US-205）。三种显示必须能区分开：
+               ① 没有配置 → 说明这件事**没人管**，不是"没问题"；
+               ② 未判定（样本不足 / 规则关闭）→ 说明这一轮**没在判**；
+               ③ 已判定 → 显示后端给的结论。 -->
+          <p v-if="metrics && !qualityConfigured" class="tiny funnelnote">
+            <span class="c-warn">阈值告警未配置</span>：上面这个百分比只是数字，
+            没人在它越界时被告警。到下面「数据质量阈值告警」里配一条。
+          </p>
+          <p v-for="q in qualityRows" :key="q.metric" class="tiny funnelnote">
+            <span class="pill" :class="q.state === 'alerting' ? 'warn' : 'idle'">
+              {{ q.state === 'alerting' ? '超阈值' : q.state === 'disabled' ? '已关闭' : q.decided ? '正常' : '未判定' }}
+            </span>
+            {{ q.label }}：{{ q.reason }}
+            <template v-if="q.alerted_ever">
+              · 第 {{ q.round }} 轮告警<template v-if="q.notified_at">，最近一次 {{ q.notified_at }}</template>
+            </template>
+            <template v-if="q.state === 'alerting' && q.cooldown_seconds === 0">
+              · 规则为「只在首次越界时告警」，持续超阈值不会再提醒
+            </template>
           </p>
           <!-- 准确率（US-702）：靠人工标记算出来。**没有标记时显示「暂无标记」**
                而不是 0% / 100% —— 没人标记不等于没问题，这个区别是这组数字
@@ -1236,9 +1372,10 @@ watch([tplKind, tplSeverity], loadTemplate);
 
     <!-- ============ 分诊与升级 ============ -->
     <template v-else-if="tab === 'policy'">
-      <PageHead title="分诊与升级" sub="一线多久没确认就把研发叫起来；重启分档与冷却期是只读口径">
-        <button class="btn ghost sm" @click="loadPolicies">刷新</button>
-        <button class="btn sm" :disabled="pSaving || pLoading" @click="savePolicies">保存</button>
+      <PageHead title="分诊与升级" sub="一线多久没确认就把研发叫起来；数据质量阈值超了也会主动告警">
+        <button class="btn ghost sm" @click="loadPolicies(); loadQuality()">刷新</button>
+        <button class="btn sm" :disabled="pSaving || pLoading" @click="savePolicies">保存升级策略</button>
+        <button class="btn sm" :disabled="qSaving || qLoading" @click="saveQuality">保存阈值告警</button>
       </PageHead>
 
       <div v-if="pErr" class="card">
@@ -1303,6 +1440,77 @@ watch([tplKind, tplSeverity], loadTemplate);
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <div class="card mb-3">
+          <div class="sec">
+            <h2>数据质量阈值告警</h2>
+            <span class="tiny">超阈值会主动通知一线值班；不是故障实例，没有工单可认领</span>
+          </div>
+
+          <div v-if="qErr" class="pad">
+            <StateBlock kind="error" title="阈值配置加载失败" :desc="qErr">
+              <button class="btn ghost sm" @click="loadQuality">重试</button>
+            </StateBlock>
+          </div>
+          <div v-else-if="qLoading" class="pad"><StateBlock kind="loading" :rows="2" /></div>
+          <template v-else>
+            <div class="tablewrap">
+              <table class="policytbl">
+                <thead>
+                  <tr>
+                    <th style="width:76px">启用</th>
+                    <th style="width:190px">指标</th>
+                    <th style="width:130px">阈值（%）</th>
+                    <th style="width:150px">样本门槛（条）</th>
+                    <th style="width:130px">窗口（天）</th>
+                    <th style="width:170px">再提醒间隔（分钟）</th>
+                    <th style="width:140px">最后修改</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="p in qPolicies" :key="p.metric">
+                    <td><label class="check inlinecheck"><input type="checkbox" v-model="p.enabled" /></label></td>
+                    <td>{{ p.label || p.metric }}</td>
+                    <td><input v-model.number="p.percent" type="number" min="0" max="100" step="0.1" class="input minw90" /></td>
+                    <td><input v-model.number="p.min_events" type="number" min="0" class="input minw90" /></td>
+                    <td><input v-model.number="p.window_days" type="number" min="1" max="90" class="input minw90" /></td>
+                    <td>
+                      <input v-model.number="p.cooldown_minutes" type="number" min="0" class="input minw90" />
+                      <!-- 0 是个特殊值（只在首次越界时告警），必须显式说清 ——
+                           不然运维看到 0 会以为"不提醒"，实际是"只提醒一次"。 -->
+                      <div v-if="p.cooldown_minutes === 0" class="tiny dim">只在首次越界时告警</div>
+                    </td>
+                    <td class="mono tiny dim">{{ p.updated_at || '默认值' }}<template v-if="p.updated_by"> · {{ p.updated_by }}</template></td>
+                  </tr>
+                  <tr v-if="!qPolicies.length">
+                    <td colspan="7"><StateBlock kind="empty" title="还没有阈值规则" desc="core_quality_alert_policy 表为空；迁移 0049 会写入 missing_dim_rate 的默认值。" /></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 当前判定：**由后端给出**（PRD 02 §0 #11）。页面不自己比阈值。 -->
+            <div v-for="p in qPolicies" :key="'st-' + p.metric" class="qstatus">
+              <span class="pill" :class="qStatusOf(p.metric)?.state === 'alerting' ? 'warn' : 'idle'">
+                {{ qStatusText(qStatusOf(p.metric)) }}
+              </span>
+              <span class="tiny">{{ qStatusOf(p.metric)?.reason || '尚无判定结论' }}</span>
+              <span v-if="qStatusOf(p.metric)?.state_since" class="tiny dim">
+                · 状态自 {{ qStatusOf(p.metric).state_since }}
+              </span>
+              <span v-if="qStatusOf(p.metric)?.alerted_ever" class="tiny dim">
+                · 已告警 {{ qStatusOf(p.metric).round }} 轮<template v-if="qStatusOf(p.metric).notified_at">，最近 {{ qStatusOf(p.metric).notified_at }}</template>
+              </span>
+            </div>
+
+            <p class="tiny policy-note">
+              <template v-for="(n, i) in qNotes" :key="i">{{ n }}<br /></template>
+              这一项<b>不是故障实例</b>：没有工单可以认领。收到通知的正确动作是
+              补齐 cluster 标签，或者把阈值调到与本环境实际相符。
+              通知只发一线值班、不走电话 —— 缺失率超阈值是"该安排人修"的信号，不是"系统在烧"。
+            </p>
+          </template>
         </div>
 
         <div class="card">
@@ -1674,6 +1882,12 @@ watch([tplKind, tplSeverity], loadTemplate);
 .minw90 { width: 90px; }
 /* 窄屏不压列，改为卡片内横向滚动 */
 .policytbl { min-width: 720px; }
+/* 阈值告警：卡片内的状态行与加载/错误态的内边距 */
+.pad { padding: 14px 18px; }
+.qstatus {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 18px 0;
+}
 @media (max-width: 1279px) {
   .farrow { display: none; }
 }
