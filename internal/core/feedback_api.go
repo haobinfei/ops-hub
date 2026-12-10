@@ -148,7 +148,7 @@ var errConflict = errors.New("已存在")
 
 // looksLikeUUID 粗校验 id 形态。
 //
-// 为什么需要它：这些 id 直接进 `NULLIF($2,”)::uuid`，格式不对时
+// 为什么需要它：这些 id 直接进 `NULLIF($2,空串)::uuid` 的转换，格式不对时
 // Postgres 抛的是 22P02（invalid input syntax），当前代码会翻成
 // **500** —— 而这是用户传错了参数，应当是 400。前端拿 500 会显示
 // "服务异常"，运维就会来查平台而不是查自己传了什么。

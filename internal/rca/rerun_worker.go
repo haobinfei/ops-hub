@@ -314,7 +314,7 @@ func (s *Service) budget() Budget {
 	return b
 }
 
-// nullableUUID 空串转 NULL：rerun_of 是 uuid 外键，插 '' 会报错。
+// nullableUUID 空串转 NULL：rerun_of 是 uuid 外键，插空串会报错。
 func nullableUUID(s string) any {
 	if s == "" {
 		return nil
