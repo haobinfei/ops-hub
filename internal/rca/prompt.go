@@ -62,6 +62,8 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 		b.WriteString("  晚触发好几轮，但它才是原因。\n")
 		b.WriteString("  标了「指标异常始于」的已按规则表达式反推过，直接拿它做时间线，不要再重复查；\n")
 		b.WriteString("  只标了「规则 for」的表示反推失败，按「触发时间 - for」估算，必要时用 delta/rate 确认。\n")
+		b.WriteString("  ⚠️ 反推自**区间函数**（increase/delta/rate 这类）的起点只是上界：单个标注里会写明那段\n")
+		b.WriteString("  不确定性，别把一个上界当精确时刻去卡因果边界（真实起点可能更早一个窗口长度）。\n")
 		b.WriteString("  ⚠️ 级别是「影响面」不是「因果」：S1 往往是被用户看见的结果（5xx、不可用），\n")
 		b.WriteString("  真正的原因常常藏在 S2/S3 里（磁盘、连接数、CPU、慢查询）。\n")
 		b.WriteString("  几条时间完全相同说明是批量投递到达。\n")
@@ -94,13 +96,31 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 				if a.RuleForSeconds > 0 {
 					fmt.Fprintf(&b, "（规则 for %s，已反推）", humanizeSeconds(a.RuleForSeconds))
 				}
+				// US-505：区间函数（increase/delta/rate 这类）的值是"一段窗口内
+				// 的变化量"，所以"第一个越界样本点"只是**上界** —— 指标真正开始
+				// 变化的时刻可能更早（最多早一个区间窗口长度）。
+				//
+				// 必须写在 SymptomStartedAt != nil 这个分支**里面**：区间函数
+				// 反推成功时 SymptomStartedAt 是有值的，如果把它写成平级的
+				// else if，就永远走不到（被上面的分支吃掉）—— 而"提示没出现"
+				// 与"这条不是区间函数"在页面上长得一样。
+				if a.SymptomSource == "range_expr" {
+					fmt.Fprintf(&b, "；⚠️ 该时刻由区间函数（increase/delta/rate 这类）反推，"+
+						"是**窗口内第一个越界点**，真实起点可能更早（最多早一个区间窗口长度）——"+
+						"判断因果顺序时把这段不确定性算进去，别把它当精确值")
+				}
 			} else if a.SymptomSource == "persistent" {
-				// 反推扫到了越界样本，但起点早于可信下限：指标一直在越界。
+				// 反推扫到的越界点贴着回看窗起点：这一整段指标都在越界。
 				// 这是「这条告警本身可能不该报」的最强证据，必须显式写出来——
 				// 留空的话模型只会看到「起点未反推」，然后硬找一个根因。
-				fmt.Fprintf(&b, "，**指标在 6 小时前就已越界**（规则 for %s）：本轮没有新的故障起点，"+
+				//
+				// ⚠️ 只能说"至少最近 N 分钟"（N = 回看窗），不能说"6 小时前就已越界"：
+				// 我们只回看了 symptomLookback 那么远，更早的情况没有查过。
+				// 原实现写的是"6 小时"（等于 symptomMaxAge），而那个判据在
+				// 30 分钟的回看窗里恒不成立 —— 整段话从未真正出现过（见 findOnset）。
+				fmt.Fprintf(&b, "，**指标至少在最近 %s 内一直越界**（规则 for %s）：本轮没有新的故障起点，"+
 					"先怀疑阈值配错或长期状态（如 exporter 的 CPU limit 一直偏小），不要把它当成本次变更的后果",
-					humanizeSeconds(a.RuleForSeconds))
+					humanizeDuration(symptomLookback), humanizeSeconds(a.RuleForSeconds))
 			} else if a.RuleForSeconds > 0 {
 				fmt.Fprintf(&b, "（规则 for %s，起点未反推）", humanizeSeconds(a.RuleForSeconds))
 			}

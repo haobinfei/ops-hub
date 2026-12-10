@@ -1,9 +1,9 @@
 package faulttree
 
-// 重启类告警的分档（PRD 02 · E5 / US-501）。
+// 重启类告警的分档（PRD 02 · E5 / US-501），以及事件型告警的规则判据（US-503）。
 //
 // 为什么不在规则里配：漏配就只能靠默认值，又回到"每个 Pod 重启都建单"。
-// 所以平台按「同一实例 5 分钟内的重启次数」自动分档。
+// 所以平台按「同一实例在事件窗内的重启次数」自动分档。
 //
 // 阈值（2026-12-09 拍板）：
 //
@@ -21,15 +21,30 @@ import (
 	"time"
 )
 
-// RestartWindow 是分档与计数**共用的唯一窗口**（US-204 / US-501）。
+// EventWindow 是**事件型告警唯一的窗口**（US-204 / US-501 / US-503）。
 //
-// 为什么必须共用一个常量：分档说"5 分钟内重启 >10 次 → S1"，
-// 而页面上写"最近 5 分钟重启 7 次"。两处各写一个 5 分钟，
-// 迟早出现"页面显示 7 次（按 10 分钟数的），却判了 S1"——
-// 而两处代码单看都对。窗口只能有一处定义（PRD 05 §六.3 的阈值也是按它写的）。
+// 一个常量承担两件事，是因为它们本来就是同一件事：
 //
-// 它同时是"重启时间分布"的默认展示窗口：超过这个窗口的"分布"对分档没有意义。
-const RestartWindow = 5 * time.Minute
+//	① 重启分档的计数窗：窗口内触发 N 次 → 判 evidence / ticket / ticket+S1
+//	② 事件型告警的实例聚合窗：点事件没有持续状态，"这条重启与那条重启算不算
+//	   同一次故障"只能靠一个时间窗回答（US-503）
+//
+// 2026-12-10 用户拍板「合并为一个窗口」：分档与聚合**不各给一个值**。
+// 分开写必然出现"实例把两次重启聚成一件事，分档只数到其中一次"（或反过来），
+// 而两处代码单看都对 —— 这正是本项目反复踩的那类缺陷。
+//
+// 取值 20 分钟（PRD 05 §六.4 建议区间 15~30 的中位）。两端都会出问题：
+//
+//	5 分钟   一次滚动发布引起的连续重启被拆成几十个实例
+//	60 分钟  上午的抖动和下午的真故障混成一个实例（US-503 要解决的就是它）
+//
+// ⚠️ 它同时是"重启时间分布"的默认展示窗口：超过这个窗口的"分布"对分档没有
+// 意义。所以 RestartView.WindowSeconds 与只读说明页也引用它 —— 页面上的数字
+// 与判定用的数字必须由同一个常量派生，否则会出现"页面写 5 分钟、实际按 20 分钟判"。
+//
+// 2026-12-10 之前它叫 RestartWindow（5 分钟），只用于重启分档；改名与改值
+// 是因为它同时管上了事件型实例聚合（US-503）。
+const EventWindow = 20 * time.Minute
 
 // RestartDecision 是重启类的分诊结论。
 type RestartDecision struct {
@@ -38,8 +53,13 @@ type RestartDecision struct {
 	Reason   string
 }
 
-// RestartNotify 按重启次数与 OOM 连续次数给出分诊级别。
-func RestartNotify(restarts5m int, oomStreak int) RestartDecision {
+// RestartNotify 按事件窗内的重启次数与 OOM 连续次数给出分诊级别。
+//
+// ⚠️ 这里**不写窗口时长**（不说"5 分钟内"而说"事件窗内"）：窗口是
+// EventWindow 一个常量的事，把它的值抄进文案就是第二处定义 ——
+// 改窗口时漏改文案，页面会写"5 分钟内超过 10 次被判 S1"而实际按 20 分钟数。
+// 调用方（ticket.applyRestartTier）负责把真实窗口拼进理由。
+func RestartNotify(restarts int, oomStreak int) RestartDecision {
 	switch {
 	case oomStreak >= 3:
 		return RestartDecision{
@@ -47,18 +67,18 @@ func RestartNotify(restarts5m int, oomStreak int) RestartDecision {
 			Severity: "S1",
 			Reason:   "连续 3 次 OOMKilled：多半是内存上限配错或泄漏，立刻叫人",
 		}
-	case restarts5m > 10:
+	case restarts > 10:
 		return RestartDecision{
 			Notify:   NotifyTicket,
 			Severity: "S1",
-			Reason:   "5 分钟内重启超过 10 次：不是抖动，立刻叫人",
+			Reason:   "事件窗内重启超过 10 次：不是抖动，立刻叫人",
 		}
-	case restarts5m >= 4:
+	case restarts >= 4:
 		return RestartDecision{
 			Notify: NotifyTicket,
 			Reason: "反复重启：建单，按规则严重度叫不叫人",
 		}
-	case restarts5m >= 1:
+	case restarts >= 1:
 		return RestartDecision{
 			Notify: NotifyEvidence,
 			Reason: "偶发重启：并入宿主做证据，不建单",
@@ -74,12 +94,43 @@ func RestartNotify(restarts5m int, oomStreak int) RestartDecision {
 
 // IsRestartRule 判断一条规则名是不是重启类。仅按名字粗判：
 // 规则作者的命名习惯是唯一可用信号，误判的代价只是分档不生效。
+//
+// ⚠️ 这个判据**只用于分档**（"1~3 次算偶发重启"）。它不用于实例聚合 ——
+// 聚合用的是 IsEventRule（见下），两者是包含关系而不是同一件事。
 func IsRestartRule(rule string) bool {
 	switch {
 	case containsAny(rule, "重启", "Restart", "restart", "OOM", "oom"):
 		return true
 	}
 	return false
+}
+
+// IsEventRule 判断一条规则名是不是**事件型**（点事件，没有持续状态）。
+//
+// US-503 的落点：事件型告警在实例聚合时要用 EventWindow（20 分钟），
+// 而不是状态型那套 2 小时的 DefaultWindow。后者对点事件太宽 ——
+// 上午一次抖动与下午一次真故障会被聚成同一个实例（US-503 的原话）。
+//
+// 判据仍然只能按规则名，因为 **AlertEvent 里没有规则表达式**
+// （只有 Fingerprint/RuleName/RuleID/... 见 ticket.AlertEvent），
+// 分诊路径拿不到 `increase(...)` 这类表达式，无从按表达式判。
+//
+// ⚠️ **必须包含 IsRestartRule 的整个集合**，再加点事件的其他形态。
+// 分开维护两份名单会出现"这条算重启类（要分档）但不算事件型（按 2 小时聚合）"，
+// 于是同一批重启告警在分档与聚合上用了两个窗口 —— 而 EventWindow 存在的
+// 全部意义就是它们必须一致。下面的实现**直接复用 IsRestartRule**，
+// 而不是把关键词再抄一遍：抄一遍就等于留了一处会漂移的第二实现。
+func IsEventRule(rule string) bool {
+	if IsRestartRule(rule) {
+		return true
+	}
+	// 其余点事件：容器反复退出、探针失败、节点 NotReady 这类"一下就过去"的形态。
+	// 它们同样没有持续状态，用 2 小时窗聚合会把不相干的多次事件串成一件。
+	return containsAny(rule,
+		"CrashLoop", "crashloop", "CrashLoopBackOff",
+		"探针", "Probe", "probe",
+		"OOMKilled", "Evicted", "evicted",
+	)
 }
 
 // IsOOMRule 判断一条规则名是不是 OOM 类。分档里"连续 3 次 OOMKilled"要单独认，
@@ -136,9 +187,9 @@ func (s RestartStats) OOMStreak() int { return s.OOMCount }
 
 // SummarizeRestarts 汇总 [from, to) 内的重启类触发事件。
 //
-// 窗口过滤放在这个纯函数里而不是 SQL：分档（RestartWindow）与页面展示
-// （整次故障的生命周期）用的是**两个不同的窗口**，而"怎么算一个窗口"
-// 只应该有一处实现 —— 各写一遍必然出现"页面显示 7 次、却按别的窗口判了 S1"。
+// 窗口端点由调用方给（分档与展示都传 EventWindow 派生的区间），但
+// **"怎么算落在窗口内"只在这里实现一次** —— 各写一遍必然出现
+// "页面显示 7 次、却按别的口径判了 S1"，而两处代码单看都对。
 //
 // maxEvents<=0 表示不过滤 Events 条数（只在调用方已 LIMIT 时使用）。
 func SummarizeRestarts(events []RestartEvent, from, to time.Time, maxEvents int) RestartStats {

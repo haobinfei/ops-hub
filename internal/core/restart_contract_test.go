@@ -47,9 +47,9 @@ func TestRestartTierUsesThePureFunction(t *testing.T) {
 		t.Error("applyRestartTier 必须调用 faulttree.RestartNotify —— " +
 			"分档阈值只能有一处实现（PRD 05 §六.3 的落点就是它）")
 	}
-	if !strings.Contains(body, "faulttree.RestartWindow") {
-		t.Error("分档理由里必须带上 faulttree.RestartWindow 的窗口：" +
-			"页面要写\"近 N 分钟\"，两处各写一个 5 分钟迟早分叉")
+	if !strings.Contains(body, "faulttree.EventWindow") {
+		t.Error("分档理由里必须带上 faulttree.EventWindow 的窗口：" +
+			"页面要写\"近 N 分钟\"，两处各写一个窗口迟早分叉")
 	}
 }
 
@@ -111,9 +111,9 @@ func TestRestartSummaryComesFromEventStream(t *testing.T) {
 		t.Error("Count 必须用 count(*) 独立查：明细有 LIMIT，" +
 			"拿明细长度当次数会把\"已截断\"静默变成\"只有这么多次\" —— 而次数决定分档")
 	}
-	if !strings.Contains(src, "faulttree.RestartWindow") {
-		t.Error("窗口必须用 faulttree.RestartWindow：与分档同一个常量，" +
-			"两处各写一个 5 分钟会出现\"页面 7 次、却按 10 次判了 S1\"")
+	if !strings.Contains(src, "faulttree.EventWindow") {
+		t.Error("窗口必须用 faulttree.EventWindow：与分档同一个常量，" +
+			"两处各写一个窗口会出现\"页面 7 次、却按 10 次判了 S1\"")
 	}
 }
 

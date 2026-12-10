@@ -158,6 +158,12 @@ type IncidentAlert struct {
 	Labels map[string]string
 	// Fingerprint 只用于排斥表：拆分过的单，同指纹不再并回原实例（US-105）。
 	Fingerprint string
+	// Event 表示这是事件型告警（点事件：重启 / OOM / CrashLoop / 探针失败），
+	// 合并侧据此用更短的时间窗（US-503）。
+	//
+	// 判据由 Ingest 用 faulttree.IsEventRule 算出后填入 —— 引擎不认识规则名，
+	// 只看这个结论；而"哪些规则算事件型"只应该有一处实现。
+	Event bool
 }
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }

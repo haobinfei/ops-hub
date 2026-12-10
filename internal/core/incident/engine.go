@@ -29,6 +29,15 @@ type Alert struct {
 	// Fingerprint 是告警指纹。只用于排斥表匹配（US-105 拆分后"别再并回来"）：
 	// 判定发生在建单之前，那时还没有工单 id，指纹是唯一的两端共同标识。
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// Event 表示这是**事件型**告警（点事件：重启 / OOM / CrashLoop / 探针失败）。
+	//
+	// US-503 的全部依据：点事件没有持续状态，"两次算不算同一次故障"只能靠
+	// 时间窗回答，而点事件该用更短的窗（EventWindow）—— 用状态型的 2 小时窗
+	// 会把上午一次抖动与下午一次真故障聚成同一个实例。
+	//
+	// 由调用方（ticket 包）按规则名判定后填入，引擎不认识规则名：
+	// 判据在 faulttree.IsEventRule 一处实现，引擎只消费结论。
+	Event bool `json:"event,omitempty"`
 }
 
 // Incident 是已存在的故障实例（引擎只读它需要的字段）。
@@ -119,17 +128,38 @@ const (
 // levels 是回退链的顺序：越靠前越强。
 var levels = []string{"cluster", "node", "service", "namespace"}
 
-// DefaultWindow 是「多久没动静的实例就不再吸收新告警」。
+// DefaultWindow 是「多久没动静的实例就不再吸收新告警」（**状态型**告警用）。
 //
 // 时间窗是防「巧合同时故障被并成一次」的第一道闸：两天前那张同类单不该
 // 把今天的告警吞进去。PRD 02 把具体时长列为待确认项，先给一个保守值，
 // 通过 Engine.Window 可调。
 const DefaultWindow = 2 * time.Hour
 
+// DefaultEventWindow 是**事件型**告警的时间窗回退值（US-503）。
+//
+// 为什么事件型要单独一个更短的窗：点事件（重启 / OOM / 探针失败）没有持续
+// 状态，靠"两次之间隔多久"聚合。2 小时窗对状态型是对的（故障确实可能持续
+// 那么久），对点事件就太宽 —— 上午一次抖动与下午一次真故障会被聚成同一个
+// 实例，而页面上看不出这是两次独立的事。
+//
+// ⚠️ 这个值**必须与 faulttree.EventWindow 一致**，真正的来源是那里
+// （窗口只能有一处定义）。这里给的是"调用方没注入时的回退值"，不是第二套
+// 口径：产线在 core 的组合根（server.go）把 faulttree.EventWindow 注进来，
+// 所以线上跑的一定是同一个数。若哪天两边不一致，回退值只在单测里生效。
+//
+// 之所以不 import faulttree 直接引用：incident 包对 faulttree **零依赖**
+// 是既有设计（它要能脱离故障树单独测、能回放），Tree 接口就是这个边界的产物。
+// 为了一个常量破坏它，会把"合并策略"和"故障树数据结构"焊在一起。
+const DefaultEventWindow = 20 * time.Minute
+
 // Engine 是有状态的（tree + 时间窗 + 证据门 + 排斥门），并发安全：字段只读。
 type Engine struct {
-	tree   Tree
+	tree Tree
+	// Window 是状态型告警的时间窗。
 	Window time.Duration
+	// EventWindow 是事件型告警（Alert.Event=true）的时间窗，通常调小。
+	// <=0 时回退 DefaultEventWindow。
+	EventWindow time.Duration
 	// gate 判断"共享资源是否真的服务了某个 app"。nil 时不做证据校验
 	// （等价于改造前行为）—— 这是有意的：没有依赖表不该让合并完全停摆。
 	gate *Gate
@@ -138,7 +168,18 @@ type Engine struct {
 	repel *Repel
 }
 
-func NewEngine(tree Tree) *Engine { return &Engine{tree: tree, Window: DefaultWindow} }
+func NewEngine(tree Tree) *Engine {
+	return &Engine{tree: tree, Window: DefaultWindow, EventWindow: DefaultEventWindow}
+}
+
+// WithEventWindow 注入事件型告警的时间窗（产线传 faulttree.EventWindow）。
+//
+// 用注入而不是让 incident 自己写一个 20 分钟：窗口是"唯一常量"那条纪律的
+// 直接产物，两处各写一个 20 分钟同样是第二定义（改一处漏一处就漂移）。
+func (e *Engine) WithEventWindow(d time.Duration) *Engine {
+	e.EventWindow = d
+	return e
+}
 
 // WithGate 注入依赖证据门。
 func (e *Engine) WithGate(g *Gate) *Engine {
@@ -341,12 +382,19 @@ type linkHit struct {
 //
 // 它只回答"能不能关联"；"关联之后是并进去还是挂父子"由调用方决定。
 func (e *Engine) linkable(ctx context.Context, in Alert, inc Incident) (linkHit, bool) {
-	// 时间窗：太久没活动的实例不再吸收 —— 否则「同类」会把不同时间的事串起来
+	// 时间窗：太久没活动的实例不再吸收 —— 否则「同类」会把不同时间的事串起来。
+	//
+	// US-503：窗口按**传入告警的类型**取。事件型（重启/OOM/探针失败）用事件窗
+	// （默认 20 分钟），状态型用 2 小时 —— 用 2 小时聚合点事件，会把上午一次
+	// 抖动与下午一次真故障聚成同一个实例，而页面上看不出这是两次独立的事。
+	//
+	// 取的是 in.At 与实例最近活动时刻的差，所以是一个**滑动窗**：不停有事件进来
+	// 的实例会一直吸收，隔了超过一个窗口没动静才断开（PRD 05 §六.4 的"滑动窗"）。
 	last := inc.UpdatedAt
 	if last.IsZero() {
 		last = inc.OpenedAt
 	}
-	if !last.IsZero() && in.At.Sub(last) > e.window() {
+	if !last.IsZero() && in.At.Sub(last) > e.windowFor(in) {
 		return linkHit{}, false
 	}
 	edge, related, crossScope := e.related(ctx, in, inc)
@@ -589,6 +637,37 @@ func (e *Engine) window() time.Duration {
 		return DefaultWindow
 	}
 	return e.Window
+}
+
+func (e *Engine) eventWindow() time.Duration {
+	if e.EventWindow <= 0 {
+		return DefaultEventWindow
+	}
+	return e.EventWindow
+}
+
+// windowFor 按告警类型选时间窗（US-503）。
+//
+// 只按**传入告警**的类型取，不看实例那侧 —— 这是本轮的边界，也是刻意的：
+//
+//	实例表里没有"这是不是事件型实例"这个字段。要按实例侧取，得先给
+//	core_incidents 加一列并在建实例时写入（属 US-504 那一轮的表结构改动）。
+//
+// 只按告警侧取会产生一个**已知的**不对称：
+//
+//	事件告警 → 状态实例：用事件窗（短），可能不入——正确，点事件不该把
+//	                      两小时前开的状态实例再激活一次
+//	状态告警 → 事件实例：用状态窗（长），可能入——这是**遗留**方向
+//
+// 后一个方向本轮不改，且它的风险很小：状态告警本身有持续状态，与事件实例
+// 落在同一 merge_key 上时，多半确实是同一次故障的延续（比如重启之后 5xx 起来了）。
+// 把它显式写在这里，是为了让"为什么只判一边"有据可查 ——
+// 而不是让后人以为漏了接线，再补一个和 US-504 冲突的判据。
+func (e *Engine) windowFor(in Alert) time.Duration {
+	if in.Event {
+		return e.eventWindow()
+	}
+	return e.window()
 }
 
 // ⚠️ 这里原本有一个 allZeroOverlap（「所有候选与告警都没有共享维度 → 留人工」），

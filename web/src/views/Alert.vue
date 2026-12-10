@@ -320,7 +320,12 @@ const pErr = ref('');
 const pSaving = ref(false);
 const restartTiers = ref([]);
 const flapSec = ref(900);
-const restartWinSec = ref(300);
+// restartWinText 是后端给的中文说法（"20 分钟"），渲染只用它。**不给兜底数字**：
+// 后端是唯一知道真实窗口的地方（faulttree.EventWindow），前端写一个 300 会在
+// 加载失败时显示"5 分钟"而实际按 20 分钟判 —— 那正是本项目最忌的"文案静默撒谎"。
+// 也不自己拿秒数除 60：除第二次就是同一个窗口的第二处换算，窗口不是整分钟时
+// 两边还会说法不一（后端"90 秒"、前端"1.5 分钟"）。空串表示还没拿到。
+const restartWinText = ref('');
 
 async function loadPolicies() {
   pLoading.value = true;
@@ -335,7 +340,9 @@ async function loadPolicies() {
     }));
     restartTiers.value = d.restart_tiers || [];
     flapSec.value = d.flap_cooldown_seconds || 900;
-    restartWinSec.value = d.restart_window_seconds || 300;
+    // 窗口只用后端下发的值；不写 `|| '5 分钟'` 之类的兜底 —— 那会在后端字段
+    // 缺失时显示一个与真实判定不符的窗口。保持空串让页面显式说"事件窗"。
+    restartWinText.value = d.restart_window_text || '';
   } catch (e) {
     pErr.value = e.message || '策略加载失败';
   } finally {
@@ -1445,7 +1452,7 @@ watch([tplKind, tplSeverity], loadTemplate);
         <div class="card mb-3">
           <div class="sec">
             <h2>重启类告警分档</h2>
-            <span class="tiny">只读 · 阈值按「同一实例 {{ restartWinSec / 60 }} 分钟内的重启次数」，规则里显式配了 notify 则以规则为准</span>
+            <span class="tiny">只读 · 阈值按「同一实例 <template v-if="restartWinText">{{ restartWinText }}</template><template v-else>事件窗</template>内的重启次数」，规则里显式配了 notify 则以规则为准</span>
           </div>
           <table>
             <thead><tr><th style="width:230px">重启次数</th><th style="width:150px">分诊</th><th>含义</th></tr></thead>

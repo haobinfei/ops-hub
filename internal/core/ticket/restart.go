@@ -91,7 +91,7 @@ func (s *Store) IncidentRestartSummary(ctx context.Context, incidentID string) (
 	if incidentID == "" {
 		return RestartView{}, false, nil
 	}
-	since := time.Now().Add(-faulttree.RestartWindow)
+	since := time.Now().Add(-faulttree.EventWindow)
 	// DISTINCT e.id：同一 fingerprint 可能同时挂在多张单上（历史单 + 当前单），
 	// 不去重会把同一次重启数成两次 —— 次数直接翻倍，而页面看不出哪里错了。
 	rows, err := s.pool.Query(ctx, `
@@ -135,10 +135,10 @@ func (s *Store) IncidentRestartSummary(ctx context.Context, incidentID string) (
 // 一条疯狂抖动的告警一小时能有上万条，全量拉回来只为了数个数不值得；
 // 但 Count 又必须准（它决定分档），所以不能用明细的长度代替。
 //
-// ⚠️ 这里 `at >= now() - RestartWindow` 与分档用的是**同一个常量**。
-// 两处各写一个 5 分钟，就会出现"页面 7 次、分档按 10 次判"。
+// ⚠️ 这里 `at >= now() - EventWindow` 与分档用的是**同一个常量**。
+// 两处各写一个窗口（比如 5 分钟 / 20 分钟），就会出现"页面 7 次、分档按 10 次判"。
 func (s *Store) restartEventsSince(ctx context.Context, fingerprint string) (faulttree.RestartStats, error) {
-	since := time.Now().Add(-faulttree.RestartWindow)
+	since := time.Now().Add(-faulttree.EventWindow)
 	var n int
 	if err := s.pool.QueryRow(ctx, `
 		SELECT count(*)::int FROM core_alert_events
@@ -185,7 +185,7 @@ func restartView(st faulttree.RestartStats, scope string) RestartView {
 	v := RestartView{
 		Count:         st.Count,
 		OOMCount:      st.OOMCount,
-		WindowSeconds: int(faulttree.RestartWindow.Seconds()),
+		WindowSeconds: int(faulttree.EventWindow.Seconds()),
 		Scope:         scope,
 		MaxValue:      st.MaxValue,
 		Truncated:     st.Truncated,

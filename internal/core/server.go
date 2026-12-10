@@ -115,7 +115,13 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	ft := faulttree.NewResolver(pool)
 	// 归属判定（方案 B）：默认开启；INCIDENTS_ENABLED=false 时回到旧的
 	// findHost 路径 —— 灰度期间发现合并有问题，改环境变量重启即可回退。
-	incStore := incident.NewStore(pool, ft)
+	//
+	// 事件窗从 faulttree 注入（US-503）：窗口只能有一处定义，incident 包
+	// 对 faulttree 零依赖（要保持可单测、可回放），所以由这里把常量喂过去。
+	// 漏了这一行的话，事件型告警会退回 DefaultEventWindow 那个回退值 ——
+	// 数值当前恰好相同，但两边改一处就会静默分叉。
+	incStore := incident.NewStore(pool, ft).
+		WithEventWindow(faulttree.EventWindow)
 	tsBuilder := ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool))
 	if envOr("INCIDENTS_ENABLED", "true") != "false" {
 		tsBuilder = tsBuilder.WithIncidents(incidentAdapter{incStore})

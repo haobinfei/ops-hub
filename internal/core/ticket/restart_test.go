@@ -37,9 +37,9 @@ func TestRestartViewIntervals(t *testing.T) {
 		t.Errorf("scope 必须如实下发，得到 %q", v.Scope)
 	}
 	// 窗口必须下发：页面要写"近 N 分钟"，不写会被读成"整个故障期间"。
-	if v.WindowSeconds != int(faulttree.RestartWindow.Seconds()) {
+	if v.WindowSeconds != int(faulttree.EventWindow.Seconds()) {
 		t.Errorf("窗口应是 %d 秒（与分档同一个常量），得到 %d",
-			int(faulttree.RestartWindow.Seconds()), v.WindowSeconds)
+			int(faulttree.EventWindow.Seconds()), v.WindowSeconds)
 	}
 	if v.LastAt == nil {
 		t.Error("LastAt 应下发（页面要显示「最后一次多久前」）")

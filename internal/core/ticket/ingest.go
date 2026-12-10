@@ -130,6 +130,9 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 			Team:        ev.TeamName,
 			Labels:      ev.Labels,
 			Fingerprint: ev.Fingerprint,
+			// US-503：事件型告警在合并侧用更短的时间窗。判据在 faulttree
+			// 一处实现（与分档同源），这里只把结论传下去。
+			Event: faulttree.IsEventRule(ev.RuleName),
 		})
 		if err != nil {
 			// 归属失败不能阻断建单：宁可这张单暂时没 incident，
@@ -264,7 +267,7 @@ func (s *Store) route(ctx context.Context, ev AlertEvent) routeDecision {
 
 // applyRestartTier 按窗口内的重启次数给重启类告警分档（US-204 / US-501）。
 //
-// 统计口径：从 core_alert_events 数同一 fingerprint 在 RestartWindow 内的
+// 统计口径：从 core_alert_events 数同一 fingerprint 在 EventWindow 内的
 // firing 条数。**不新增计数列** —— 引擎是边沿触发的（每条 firing 对应一次
 // 真实的"起来了"，见 firingCountLastHour 的注释），事件表本来就是这件事的
 // 唯一事实来源。另存一列等于把同一件事实存两份，迟早对不上。
@@ -284,7 +287,7 @@ func (s *Store) applyRestartTier(ctx context.Context, ev AlertEvent, dec routeDe
 	// 理由带上实际数出来的次数：只写"反复重启"等于没给依据，
 	// 值班看到 evidence 会以为是漏配。
 	dec.tierWhy = fmt.Sprintf("%s（%d 分钟内 %d 次触发）",
-		d.Reason, int(faulttree.RestartWindow.Minutes()), st.Count)
+		d.Reason, int(faulttree.EventWindow.Minutes()), st.Count)
 	return dec
 }
 

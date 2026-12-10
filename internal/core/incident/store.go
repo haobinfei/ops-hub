@@ -43,6 +43,15 @@ func (s *Store) WithRepel(l RepelLookup) *Store {
 	return s
 }
 
+// WithEventWindow 注入事件型告警的时间窗（US-503，产线传 faulttree.EventWindow）。
+//
+// 与 WithGate / WithRepel 同形态：Store 只做转发，判据与常量都留在 Engine 那侧，
+// 避免出现"Store 有一套窗口、Engine 有另一套"。
+func (s *Store) WithEventWindow(d time.Duration) *Store {
+	s.engine = s.engine.WithEventWindow(d)
+	return s
+}
+
 func (s *Store) Engine() *Engine { return s.engine }
 
 // Resolved 是一次归属判定的结果。
@@ -72,7 +81,7 @@ type Resolved struct {
 // 才能执行「只发父、抑制子」。让它自己查库反推等于把判据写第二遍。
 func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (Resolved, error) {
 	alert := Alert{Class: in.Class, Dims: in.Dims, Scope: in.Scope, Dep: in.Dep,
-		Rule: in.Rule, At: in.At, Fingerprint: in.Fingerprint}
+		Rule: in.Rule, At: in.At, Fingerprint: in.Fingerprint, Event: in.Event}
 	d, err := s.Decide(ctx, alert)
 	if err != nil {
 		return Resolved{}, err
@@ -115,6 +124,8 @@ type ResolveAlert struct {
 	At    time.Time
 	// Fingerprint 只给排斥表用（拆分后的"别再并回来"）。
 	Fingerprint string
+	// Event 表示事件型告警（US-503），合并侧据此取更短的时间窗。
+	Event bool
 }
 
 // Decide 查活实例并给出归并判断。

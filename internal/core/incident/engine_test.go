@@ -269,3 +269,77 @@ func TestAnchorNeverDowngrades(t *testing.T) {
 	// 资源实例自身必须在这次判定里**一个字都没被改** —— 它没被并入，
 	// 调用方也就无从改它。上面断言 Action=create 已经保证这一点。
 }
+
+// 事件型告警用更短的窗（US-503）。
+//
+// 场景来自 PRD 05 §六.4 的原话：「上午的抖动和下午的真故障混成一个实例」。
+// 用状态型的 2 小时窗，两个相隔 40 分钟的点事件会被聚成同一次故障 ——
+// 而它们其实是两次独立的事，页面上看不出区别。
+func TestEventWindowIsShorter(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	open := []Incident{{
+		ID: "a", Class: "gateway",
+		Dims:      map[string]string{"cluster": "c1", "service": "api"},
+		Status:    "open",
+		OpenedAt:  t0,
+		UpdatedAt: t0,
+	}}
+	// 40 分钟前开的实例：状态型窗（2h）内，事件型窗（20m）外
+	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
+		At: t0.Add(40 * time.Minute), Rule: "Pod 重启次数异常", Event: true}
+
+	e := NewEngine(newTree()).WithEventWindow(20 * time.Minute)
+	if d := e.Decide(context.Background(), in, open); d.Action != ActionCreate {
+		t.Fatalf("事件型告警超出事件窗（20 分钟）应新建，得到 %s（%s）", d.Action, d.Reason)
+	}
+
+	// 同样的输入，非事件型（状态型）在 2 小时窗内 → 并入。
+	// 这一半是关键：不能把窗口一刀切成短的，状态型该照旧用 2 小时。
+	in.Event = false
+	if d := e.Decide(context.Background(), in, open); d.Action != ActionMerge {
+		t.Fatalf("状态型告警在 2 小时窗内应并入，得到 %s（把窗口一刀切短了？）", d.Action)
+	}
+}
+
+// 事件窗内的点事件仍要能聚（改短不等于不聚）。
+//
+// 少了这条，把窗口写成 0 或极短也能让上面那条测试通过 ——
+// 而症状正是"一次滚动发布引起的连续重启被拆成几十个实例"（PRD 05 §六.4 的另一端）。
+func TestEventWindowStillMergesWithinWindow(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	open := []Incident{{
+		ID: "a", Class: "gateway",
+		Dims:      map[string]string{"cluster": "c1", "service": "api"},
+		Status:    "open",
+		OpenedAt:  t0,
+		UpdatedAt: t0,
+	}}
+	e := NewEngine(newTree()).WithEventWindow(20 * time.Minute)
+	for _, delta := range []time.Duration{time.Second, 5 * time.Minute, 19 * time.Minute} {
+		in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
+			At: t0.Add(delta), Rule: "Pod 重启次数异常", Event: true}
+		if d := e.Decide(context.Background(), in, open); d.Action != ActionMerge {
+			t.Errorf("事件窗内（+%v）的同类事件应收进同一实例，得到 %s", delta, d.Action)
+		}
+	}
+}
+
+// 事件窗与状态窗必须**各自可调且互不影响**：注入事件窗不能改到状态窗。
+//
+// 一份判据两处实现的典型翻车方式就是这个：windowFor 里若写成"永远返回
+// eventWindow()"，上面两条都还能过，但状态型的 2 小时闸门被悄悄关掉了。
+func TestWindowForKeepsStateWindowIntact(t *testing.T) {
+	e := NewEngine(newTree()).WithEventWindow(time.Minute)
+	if got := e.windowFor(Alert{Event: true}); got != time.Minute {
+		t.Errorf("事件型应取事件窗，得到 %v", got)
+	}
+	if got := e.windowFor(Alert{}); got != DefaultWindow {
+		t.Errorf("状态型应取 DefaultWindow（%v），得到 %v —— "+
+			"注入事件窗把状态窗也改了的话，跨小时的真故障续报会被拆开", DefaultWindow, got)
+	}
+	// 没注入时的回退值必须与 faulttree.EventWindow 同值（20 分钟），
+	// 见 DefaultEventWindow 的注释：产线会注入，这里只是兜底。
+	if got := NewEngine(newTree()).windowFor(Alert{Event: true}); got != 20*time.Minute {
+		t.Errorf("未注入时事件窗回退值应为 20 分钟（与 faulttree.EventWindow 同值），得到 %v", got)
+	}
+}

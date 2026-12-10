@@ -182,11 +182,13 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 
 | | 状态型（5xx、延迟、磁盘水位） | 事件型（pod 重启、OOM） |
 |---|---|---|
-| 时间窗 | 现有 30 分钟（`findHost`）/ 6 小时（`absorbHosts`） | **15~30 分钟**（待确认） |
+| 时间窗 | **2 小时**（`incident.DefaultWindow`，实例聚合用，滑动：实例超过一个窗口没动静才断开）；旧的 `findHost`/`absorbHosts` 仍有 30 分钟 / 6 小时两口径，只服务于建单前的证据挂靠 | **20 分钟**（`faulttree.EventWindow`，**已定并落地**，见 US-503。与 US-204 的分档计数窗合并为同一常量） |
 | 恢复语义 | 指标恢复 ≈ 问题缓解 | resolved ≠ 解决，需看 `waiting_reason` |
-| 抖动 | 较少 | 常态，需冷却期 + 计数 |
-| 症状起点反推 | 可靠 | `increase`/`delta` 类表达式语义偏弱，降可信度或用 `fired_at` |
-| 树位置 | 有上下游 | 孤立节点，可能「双向」 |
+| 抖动 | 较少 | 常态，需冷却期 + 计数（`FlapCooldown` 已落地） |
+| 症状起点反推 | 可靠 | `increase`/`delta` 类表达式语义偏弱 ⇒ 起点只是上界（US-505 已落地，落 `symptom_source='range_expr'` 并在 prompt 里说明不确定性） |
+| 树位置 | 有上下游 | 孤立节点，可能「双向」（US-504 未做） |
+| 合并维度 | cluster / node / service / namespace | **同上，没有区别** —— `dimsOf` 只取这四个键，**`pod` 不在其中**（pod 是易变维度，滚动发布一换名就断，按它聚合会把同一次故障拆成一串）。所以"事件型必须同 pod"这个设想**不成立**，事件型靠的是更短的窗而不是更细的维度 |
+| 树位置 | 有上下游 | 孤立节点，可能「双向」（US-504 未做） |
 
 ### 2.6 RCA 重跑策略
 
@@ -224,7 +226,7 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 | US-201 | 作为系统，role=evidence 的告警不再独立建单 | 消除「真实工单里唯一告警是 evidence」的矛盾 | P0 |
 | US-202 | 作为系统，「上游在响」只有一套判定口径 | 抑制边与 role 降级统一到「类别 + 维度」；`hasInfraFiring` 不再只看 cluster | P0 |
 | US-203 | 作为运维，抖动告警有冷却期 | resolved 后 N 分钟内再 firing 不重开单，只更新计数 | P1 |
-| US-204 | 作为运维，重启类告警用计数代替时间线事件 | incident 上有重启次数与时间分布；时间线不刷屏 —— ✅ **2026-12-10 完成**：**单源派生**（用户拍板）：重启次数与时间分布都从 `core_alert_events` 按 fingerprint 派生，**不新建表、不加计数列** —— 引擎边沿触发（每条 firing 就是一次真实的"起来了"，表里已有 `(fingerprint, at DESC)` 索引），另存一列等于把同一件事实存两份，迟早对不上。窗口常量 `faulttree.RestartWindow`（5m）是分档/汇总/页面说明**共用唯一来源**。**`Count` ≠ `MaxValue`**：前者是触发条数（分档口径），后者是窗口内最大触发值（仅量级展示，"累计计数器"类规则里它是 37 而不是 1，当次数用会把一次普通重启判成 S1）。时间线降噪：`ShouldNoteFlap` + `UPDATE ... RETURNING flap_count - 1` —— **只在状态变化时写一条**（首次压制 / 刚跨过抖动阈值），并发下两个 worker 各自决定写的问题由同一条语句取旧值消掉。读接口下发 `restart`（count/oom_count/window_seconds/scope/tier/severity/reason/interval_seconds/last_at/truncated），工单页与实例页共用 `RestartBlock.vue`；**非重启类时字段不出现**（给 0 会被读成"查过了确实没重启"）。 | P1 |
+| US-204 | 作为运维，重启类告警用计数代替时间线事件 | incident 上有重启次数与时间分布；时间线不刷屏 —— ✅ **2026-12-10 完成**：**单源派生**（用户拍板）：重启次数与时间分布都从 `core_alert_events` 按 fingerprint 派生，**不新建表、不加计数列** —— 引擎边沿触发（每条 firing 就是一次真实的"起来了"，表里已有 `(fingerprint, at DESC)` 索引），另存一列等于把同一件事实存两份，迟早对不上。窗口常量 `faulttree.EventWindow`（20m，本轮由 `RestartWindow`/5m 改名改值，见 US-503）是分档/汇总/页面说明**共用唯一来源**。**`Count` ≠ `MaxValue`**：前者是触发条数（分档口径），后者是窗口内最大触发值（仅量级展示，"累计计数器"类规则里它是 37 而不是 1，当次数用会把一次普通重启判成 S1）。时间线降噪：`ShouldNoteFlap` + `UPDATE ... RETURNING flap_count - 1` —— **只在状态变化时写一条**（首次压制 / 刚跨过抖动阈值），并发下两个 worker 各自决定写的问题由同一条语句取旧值消掉。读接口下发 `restart`（count/oom_count/window_seconds/scope/tier/severity/reason/interval_seconds/last_at/truncated），工单页与实例页共用 `RestartBlock.vue`；**非重启类时字段不出现**（给 0 会被读成"查过了确实没重启"）。 | P1 |
 | US-205 | 作为运维，维度缺失率异常时被告警 | 缺失率统计可查，超阈值告警，不静默失效 | ✅ 2026-12-10：**从"可见"补到"主动告警"**。新增 `core_quality_alert_policy`（阈值/样本门/窗口/冷却期，页面可配，迁移 `0049`）与 `core_quality_alert_state`（运行时状态，**只由扫描写** —— 分表就是为了不让每轮 UPDATE 覆盖运维填的 `updated_by`）。判定收口在纯函数 `Classify`（四态：关闭/无样本/样本不足/已判定）+ `Decide`（none/notify/recover），扫描每 10 分钟一轮、量值**复用 `computeAlertMetrics`**（显示口径 = 触发口径，见 §0 #17）。通知新增 `KindQualityAlert` / `KindQualityRecover`，只发一线值班、不给电话（§0 #18），深度链接指向告警页度量区（这条**没有实例也没有工单**，按钮不能写"查看故障实例"）。样本门与"未判定不改状态"见 §0 #19，轮次去重见 §0 #20 | P1 |
 | US-206 | 作为运维，我能配置跨团队证据吸收 | 现有 `EVIDENCE_CROSS_TEAM` 默认关，改为可配置并有默认策略 | P1 |
 
@@ -281,11 +283,11 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 
 | ID | 用户故事 | 验收要点 |
 |---|---|---|
-| US-501 | 作为系统，无上下游告警按自身属性分档 | 单次已恢复→evidence；CrashLoop→ticket；已损及服务→ticket + S1；大面积→ticket + S1 + 影响面。**分档内核已接线**（2026-12-10，随 US-204 一起落地）：`faulttree.RestartNotify(restarts5m, oomStreak)`（1~3→evidence / 4~10→ticket / >10 或 OOM≥3→ticket+S1）已从死代码接进 `Ingest` 分诊路径，三处 severity 一次性套用；**未做**的是「事件型窗口」（US-503，`collectEvents` 的 15~30 分钟窗口未定）——现在靠 US-204 的 5 分钟窗口聚合，够用但不等于事件型窗口 |
+| US-501 | 作为系统，无上下游告警按自身属性分档 | 单次已恢复→evidence；CrashLoop→ticket；已损及服务→ticket + S1；大面积→ticket + S1 + 影响面。✅ **2026-12-10 全部完成**（分档内核随 US-204 落地、事件型窗口随 US-503 落地）：`faulttree.RestartNotify(restarts, oomStreak)`（1~3→evidence / 4~10→ticket / >10 或 OOM≥3→ticket+S1）已接进 `Ingest` 分诊路径，三处 severity 一次性套用；窗口口径见 US-503（`faulttree.EventWindow`，分档计数与事件聚合共用一个常量，调用方负责拼真实窗口时长 —— 函数本身不写死"5 分钟内"这类文案）。**注**：本条此前记的 `collectEvents` 在代码里从不存在（当时按计划名写进了文档），实际实现是 `ticket/restart.go` 的 `restartEventsSince` + `faulttree.SummarizeRestarts` |
 | US-502 | 作为系统，孤立节点锚点取稳定维度 | service → node → namespace；**不用 pod** |
-| US-503 | 作为系统，事件型告警用独立时间窗 | 15~30 分钟，与状态型分开 |
-| US-504 | 作为运维，我能在树上标记「双向节点」 | 既可当根因也可当症状；解决 `layer` 二值化 |
-| US-505 | 作为系统，`increase`/`delta` 类表达式的症状起点降可信度 | 标记 `symptom_source` 并在 prompt 中说明 |
+| US-503 | 作为系统，事件型告警用独立时间窗 | ✅ **2026-12-10 完成**：窗口取 **20 分钟**（PRD 建议区间 15~30 的中位，用户拍板「与 US-204 的分档计数窗合并为同一个窗口」）。单常量 `faulttree.EventWindow` 承担两件事（分档计数窗 + 事件型聚合窗）；`faulttree.IsEventRule`（重启类 **超集**：另含 CrashLoop / 探针 / OOMKilled / Evicted）在 `Ingest` 判出 `Event` 标记 → `incident.Alert.Event` → `windowFor` 取短窗，**事件型点事件不再吃状态型的 `DefaultWindow = 2h`**（改造前"上午抖动与下午真故障混成一个实例"）。**边界（如实记录）**：`windowFor` 只按**传入告警**的类型取窗 —— 事件→状态实例走短窗（对），状态→事件实例仍走长窗（遗留方向，属 US-504 的双向节点，本轮不改）；窗口权威值在 faulttree，`incident.DefaultEventWindow` 只是未注入时的回退 |
+| US-504 | 作为运维，我能在树上标记「双向节点」 | 既可当根因也可当症状；解决 `layer` 二值化。**本轮（2026-12-10）刻意不做** —— 用户拍板「加独立布尔列」但需配置页承载，与 US-503 拆成两轮。**已知遗留**：`windowFor` 只按传入告警取窗，导致「状态告警 → 事件实例」仍走长窗，要按实例侧取窗得先给 `core_incidents` 加"这是不是事件型实例"一列 —— 正是本轮留下的表结构改动 |
+| US-505 | 作为系统，`increase`/`delta` 类表达式的症状起点降可信度 | ✅ **2026-12-10 完成**：`rca/symptom.go` 新增 `isRangeExpr` / `rangeWindowOf` / `parsePromDuration` / `rangeWindowText` 纯函数（识别 `increase`/`delta`/`idelta`/`irate`/`rate`/`deriv`/`changes`/`resets`，**带词边界**，故 `rate_limit_exceeded`、`derivative_metric` 不误判）；落库 `symptom_source='range_expr'`（**无需迁移**：`0030_rca.sql` 对该列只 `text NOT NULL DEFAULT ''`，本就没有 CHECK 值域）。prompt 在「有起点」分支**内部**加一句「真实起点可能更早（最多早一个区间窗口长度）」，窗口长度由 `rangeWindowText` 从表达式里取、**取不到就写"一个区间窗口"而不编数字**；`holmes` 系统提示同步。**顺带修掉一个真实缺陷**：`persistent` 分支原判据 `>6h` 而回看窗只有 30m，恒 false ⇒ 那段 SQL / 两处文案全是死代码 —— 见 `03-故障树逻辑评审.md` 第 13 条修订 |
 
 ### E6 配置管理（P1）
 

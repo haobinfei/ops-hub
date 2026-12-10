@@ -30,6 +30,10 @@ func (a incidentAdapter) Resolve(ctx context.Context, in ticket.IncidentAlert) (
 		Rule:        in.Rule,
 		At:          in.At,
 		Fingerprint: in.Fingerprint,
+		// 事件型标记（US-503）必须原样透传：漏了这一行，合并侧永远按
+		// 状态型的 2 小时窗聚合点事件，而"没有事件窗"与"这次故障确实
+		// 只发生了一次重启"在页面上长得一样 —— 静默失效。
+		Event: in.Event,
 	})
 	if err != nil {
 		return ticket.IncidentResolved{}, err

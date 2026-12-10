@@ -12,12 +12,28 @@ package core
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
+
+// windowText 把事件窗念成人话（整数分钟就说"N 分钟"，否则退回秒）。
+//
+// 为什么不让前端自己算：窗口的秒数已经作为 restart_window_seconds 下发，
+// 前端再除一次 60 就又是一处换算；换算写错时页面会显示"1 分钟窗口"而
+// 判定按 20 分钟 —— 这类"数字对不上"在本项目属于最优先要避免的缺陷。
+// 由后端给出与判定同源的说法，前端只负责渲染。
+func windowText() string {
+	if faulttree.EventWindow%time.Minute == 0 {
+		return strconv.Itoa(int(faulttree.EventWindow.Minutes())) + " 分钟"
+	}
+	return strconv.Itoa(int(faulttree.EventWindow.Seconds())) + " 秒"
+}
 
 // EscalationPolicyRow 是 core_escalation_policy 的一行。
 type EscalationPolicyRow struct {
@@ -54,15 +70,27 @@ func (s *Server) handleGetAlertPolicies(w http.ResponseWriter, r *http.Request) 
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"policies": rows,
-			// 只读：让页面能显示完整口径，而不是让运维去翻代码
+			// 只读：让页面能显示完整口径，而不是让运维去翻代码。
+			//
+			// ⚠️ 窗口与阈值**全部由常量派生**，不在这里写死数字：
+			// 这张表是"只读说明"，但它与真实判定必须是同一个数 ——
+			// 抄一份"5 分钟"进来说明里，改窗口时漏改这里，页面就会
+			// 拿旧窗口解释新行为（运维会照着它调规则，越调越偏）。
 			"restart_tiers": []RestartTier{
-				{Range: "1~3 次 / 5 分钟", Notify: "evidence", Why: "并入宿主，不建单"},
+				{Range: "1~3 次 / " + windowText(), Notify: "evidence", Why: "并入宿主，不建单"},
 				{Range: "4~10 次", Notify: "ticket", Why: "建单，按规则严重度"},
 				{Range: ">10 次 或 连续 3 次 OOMKilled", Notify: "ticket", Severity: "S1",
 					Why: "建 S1 单：升级时长 5 分钟，等价于立刻叫人"},
 			},
-			"flap_cooldown_seconds":  900,
-			"restart_window_seconds": 300,
+			"flap_cooldown_seconds":  int(ticket.FlapCooldown.Seconds()),
+			"restart_window_seconds": int(faulttree.EventWindow.Seconds()),
+			// restart_window_text 是同一件事的**中文说法**，一并下发。
+			//
+			// 只给秒数会让前端自己除 60（页面那一行原先就是 `restartWinSec / 60`），
+			// 于是同一个窗口有两处换算：窗口改成 90 秒时，后端说明写"90 秒"、
+			// 前端渲染写"1.5 分钟"，而且前端那处是四舍五入还是截断还没人管。
+			// 由产生数据的这一侧给出说法，只能对一次。
+			"restart_window_text": windowText(),
 		})
 	})(w, r)
 }
