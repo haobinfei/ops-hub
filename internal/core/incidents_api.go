@@ -10,8 +10,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"time"
 
+	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
@@ -34,6 +36,31 @@ type incidentView struct {
 	// 合并错的时候，这是唯一能复盘"凭什么并的"的东西。
 	MergeDecision json.RawMessage  `json:"merge_decision"`
 	Tickets       []incidentTicket `json:"tickets"`
+
+	// 以下字段只有列表接口填（详情页从 tickets 数组自己算）。
+	// 列表页最需要的就是"这个实例严不严重、要不要现在管"，
+	// 所以把工单数/在响数/最严重级别一次查完 —— 否则前端要为每行
+	// 再打一次详情，100 行就是 100 个请求。
+	TicketCount int    `json:"ticket_count,omitempty"`
+	FiringCount int    `json:"firing_count,omitempty"`
+	Severity    string `json:"severity,omitempty"`
+	// SplitCount 是被拆走的单数（US-105）：列表上能看出"这个实例被人工
+	// 否定过几次"，同样是"引擎在这里并错了"的信号。
+	SplitCount int `json:"split_count,omitempty"`
+	// AnchorUpCount 是锚点升级次数（US-703）：太多说明分诊不准。
+	AnchorUpCount int `json:"anchor_up_count,omitempty"`
+	// AnchorLabel / AnchorWeak 与 AnchorUpCount 一起由后端下发，理由同 Urgent：
+	// 前端自己维护一张"哪些锚点是弱兜底"的表，迟早与后端的大写字母表漂移
+	// （后端把未知层级如 pod 也算弱兜底，前端那张表不会认）。
+	AnchorLabel string `json:"anchor_label,omitempty"`
+	AnchorWeak  bool   `json:"anchor_weak,omitempty"`
+	// Urgent 是"现在就该看这个实例"的结论，由 IncidentRow.Urgent() 算出。
+	//
+	// **刻意由后端下发**：判据牵涉升级策略（该级别是否升级、倒计时、是否 ack），
+	// 前端自己再推一遍必然与后端漂移 —— 这次收尾就抓到一次：后端只看
+	// remaining<=0 而没看"该级别是否升级"，把永不升级的 S3 判成"需处理"。
+	// 一份判据只能有一处实现。
+	Urgent bool `json:"urgent"`
 }
 
 // escalationView 让值班在页面上就能看出"还有多久会被升级"，
@@ -87,6 +114,9 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(dims, &v.Dims)
 		v.MergeDecision = json.RawMessage(decision)
 		v.Escalation = s.escalationView(r.Context(), severity, ackedAt, v.EscalatedAt, v.OpenedAt, elapsed)
+		// 锚点标签也要下发：详情页与列表页对"同一个锚点层级"的说法必须一致，
+		// 否则同一张实例在两个页面上一个标"弱兜底"一个不标。
+		v.AnchorLabel, v.AnchorWeak = AnchorLabel(v.AnchorLevel)
 
 		v.Tickets = []incidentTicket{}
 		rows, err := s.db.Query(r.Context(), `
@@ -110,42 +140,131 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
-// handleListIncidents GET /api/v1/incidents?status=open&limit=50
+// handleListIncidents GET /api/v1/incidents?status=open&limit=100
+//
+// 列表页专用：一次查完每行需要的全部信息（工单数 / 在响数 / 最严重级别 /
+// 是否已确认 / 升级倒计时），前端不再为每行补一次请求。
+//
+// status 非法值 → 400 而不是静默不过滤（见 IncidentStatusFilter 的注释）。
 func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		if !id.Can("alert:read") {
+		if !id.Can(authz.AlertRead) {
 			writeErr(w, http.StatusForbidden, "需要 alert:read")
 			return
 		}
-		status := r.URL.Query().Get("status")
+		status, ok := IncidentStatusFilter(r.URL.Query().Get("status"))
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "status 只能是 open / resolved / closed")
+			return
+		}
+		limit := IncidentLimit(r.URL.Query().Get("limit"))
+
+		// 权限矩阵里没有"按团队管故障实例"这一层（告警层已去团队，见 PRD 02 §0 #9），
+		// 所以这里不做团队过滤 —— 但**必须记下这件事**，别让后来人以为漏了。
 		rows, err := s.db.Query(r.Context(), `
-			SELECT id::text, fault_class, anchor_level, dims, scope, status, alert_count,
-			       opened_at, updated_at, escalated_at,
-			       (SELECT count(*) FROM core_tickets t WHERE t.incident_id = core_incidents.id)::int
-			FROM core_incidents
-			WHERE ($1 = '' OR status = $1)
-			ORDER BY updated_at DESC LIMIT 100`, status)
+			SELECT i.id::text, i.fault_class, i.anchor_level, i.dims, i.scope, i.status,
+			       i.alert_count, i.opened_at, i.updated_at, i.resolved_at, i.merge_decision,
+			       i.escalated_at, i.split_count, i.anchor_up_count,
+			       COALESCE(t.ticket_count, 0), COALESCE(t.firing_count, 0),
+			       COALESCE(t.severity, ''), COALESCE(t.acked, false),
+			       GREATEST(0, EXTRACT(EPOCH FROM (now() - i.opened_at))::int),
+			       (SELECT MAX(t2.acknowledged_at) FROM core_tickets t2
+			        WHERE t2.incident_id = i.id AND t2.status IN ('open','in_progress'))
+			FROM core_incidents i
+			LEFT JOIN LATERAL (
+			    SELECT count(*)::int AS ticket_count,
+			           count(*) FILTER (WHERE status IN ('open','in_progress'))::int AS firing_count,
+			           MIN(severity) FILTER (WHERE status IN ('open','in_progress')) AS severity,
+			           bool_or(acknowledged_at IS NOT NULL) AS acked
+			    FROM core_tickets
+			    WHERE incident_id = i.id
+			) t ON true
+			WHERE ($1 = '' OR i.status = $1)
+			ORDER BY i.updated_at DESC LIMIT $2`, status, limit)
 		if err != nil {
 			logx.Ctx(r.Context()).Error("查询故障实例失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
 		defer rows.Close()
+
 		out := make([]incidentView, 0, 16)
+		// 排序用的纯函数输入：与返回的切片一一对应（同序追加）。
+		order := make([]IncidentRow, 0, 16)
 		for rows.Next() {
 			var v incidentView
-			var dims []byte
-			var ticketCount int
+			var dims, decision []byte
+			var ackedAt *time.Time
+			var acked bool
+			var elapsed int
 			if err := rows.Scan(&v.ID, &v.FaultClass, &v.AnchorLevel, &dims, &v.Scope,
-				&v.Status, &v.AlertCount, &v.OpenedAt, &v.UpdatedAt, &v.EscalatedAt, &ticketCount); err != nil {
+				&v.Status, &v.AlertCount, &v.OpenedAt, &v.UpdatedAt, &v.ResolvedAt, &decision,
+				&v.EscalatedAt, &v.SplitCount, &v.AnchorUpCount,
+				&v.TicketCount, &v.FiringCount, &v.Severity, &acked, &elapsed, &ackedAt); err != nil {
+				logx.Ctx(r.Context()).Error("扫故障实例失败", "err", err)
 				break
 			}
 			_ = json.Unmarshal(dims, &v.Dims)
-			v.Tickets = make([]incidentTicket, 0, ticketCount) // 只给数量，列表不展开
+			v.MergeDecision = json.RawMessage(decision)
+			// 升级判定与详情页走**同一个函数** —— 两处各写一遍的话，
+			// 列表显示"还有 3 分钟"、点进去说"已升级"这种事迟早发生。
+			v.Escalation = s.escalationView(r.Context(), v.Severity, ackedAt, v.EscalatedAt, v.OpenedAt, elapsed)
+			row := IncidentRow{
+				ID: v.ID, AnchorLevel: v.AnchorLevel, AlertCount: v.AlertCount,
+				TicketCount: v.TicketCount, FiringCount: v.FiringCount,
+				Severity: v.Severity, Acked: acked, Escalated: v.EscalatedAt != nil,
+				Remaining:          remOf(v.Escalation),
+				EscalationAfterMin: afterMinOf(v.Escalation),
+			}
+			// 把判急的**结论**下发，而不是让前端照着 escalation 再推一遍。
+			v.Urgent = row.Urgent()
+			v.AnchorLabel, v.AnchorWeak = AnchorLabel(v.AnchorLevel)
 			out = append(out, v)
+			order = append(order, row)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"incidents": out})
+		if err := rows.Err(); err != nil {
+			logx.Ctx(r.Context()).Error("遍历故障实例失败", "err", err)
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+
+		// 按"该先看哪个"重排（急的在前）。纯函数在 incident_list.go，
+		// 有测试钉住"已升级的必须排在告警最多的前面"。
+		SortIncidents(order)
+		rank := make(map[string]int, len(order))
+		for i, o := range order {
+			rank[o.ID] = i
+		}
+		sort.SliceStable(out, func(i, j int) bool { return rank[out[i].ID] < rank[out[j].ID] })
+
+		statuses := make(map[string]string, len(out))
+		for _, v := range out {
+			statuses[v.ID] = v.Status
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"incidents": out,
+			"summary":   SummarizeIncidents(order, statuses),
+		})
 	})(w, r)
+}
+
+// remOf 从升级视图里取剩余秒数（nil 安全）。
+func remOf(e *escalationView) int {
+	if e == nil {
+		return 0
+	}
+	return e.RemainingSecs
+}
+
+// afterMinOf 从升级视图里取"该级别多久没确认就升级"（nil 安全）。
+//
+// 与 remOf 一起用：只看 RemainingSecs 无法区分"倒计时跑完"和"该级别不升级"，
+// 两者的 RemainingSecs 都是 0（见 IncidentRow.Remaining 的注释）。
+func afterMinOf(e *escalationView) int {
+	if e == nil {
+		return 0
+	}
+	return e.AfterMinutes
 }
 
 // escalationView 把"会不会/什么时候升级"算成一个页面能直接显示的结论。

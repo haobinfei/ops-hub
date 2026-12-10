@@ -62,6 +62,11 @@ export const PEOPLE = [
 export const PAGES = {
   alert: [
     { k: 'active', n: '活跃告警', done: true },
+    { k: 'incidents', n: '故障实例', done: true, d: [
+      '一次故障一个实例：告警并进来、工单挂在下面（方案 B）',
+      '按「该先看哪个」排序：已升级 / 升级倒计时到了 / 没人确认的排前面',
+      '点开看合并依据、同实例下的工单，并可拆单 / 标「并错了」',
+    ]},
     { k: 'rules', n: '规则', done: true, d: [
       '规则清单：PromQL、for、阈值、所属团队（只读，源在 alerting/rules/*.yaml）',
       '改动一律跳 Git / MR，这里不提供编辑入口',

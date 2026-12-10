@@ -69,7 +69,8 @@ export const api = {
   getTicket: (id) => request(`/api/v1/tickets/${id}`),
   // 故障实例（方案 B）：工单详情里显示"这次故障还有哪些单"、合并依据、升级倒计时
   getIncident: (id) => request(`/api/v1/incidents/${id}`),
-  listIncidents: (status = 'open') => request(`/api/v1/incidents?status=${status}`),
+  listIncidents: (status = 'open', limit = 100) =>
+    request(`/api/v1/incidents?status=${encodeURIComponent(status)}&limit=${limit}`),
   // 人工反馈与拆分（US-702 / US-105）：标记「并错了 / 不该抑制」、把单拆出实例
   listFeedback: (params = {}) => {
     const q = new URLSearchParams();

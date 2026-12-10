@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import SubNav from '../components/SubNav.vue';
 import StateBlock from '../components/StateBlock.vue';
+import UiDrawer from '../components/UiDrawer.vue';
 import { api } from '../lib/api';
 import { toast } from '../lib/store';
 import { byKey, pageOf } from '../domains';
@@ -11,6 +12,7 @@ import { PAGES } from '../data/mock';
 import { useEsc } from '../lib/useEsc';
 
 const route = useRoute();
+const router = useRouter();
 const domain = byKey('alert');
 
 // 二级导航走路由（/alert/rules、/alert/silence…）：刷新不丢位置，深链可达。
@@ -580,6 +582,129 @@ function silenceHits(sn) {
   return active.value.filter((x) => silenceMatch(sn, x)).length;
 }
 
+// ---------- 故障实例列表（PRD 02 · E1 / US-105 可视化）----------
+// 之前只有详情接口、列表接口没人用（返回的信息看不出"该先管哪个"）。
+// 这里补上：排序由后端按"急的在前"给，前端只负责展示与筛选。
+const incList = ref([]);
+const incSummary = ref(null);
+const incStatus = ref('open');
+const incLoading = ref(false);
+const incErr = ref('');
+const incOpen = ref(null);      // 抽屉里正在看的实例
+const incOpenLoading = ref(false);
+
+async function loadIncidents() {
+  incLoading.value = true;
+  incErr.value = '';
+  try {
+    const d = await api.listIncidents(incStatus.value);
+    incList.value = d.incidents || [];
+    incSummary.value = d.summary || null;
+  } catch (e) {
+    incErr.value = e.message || '故障实例加载失败';
+    incList.value = [];
+    incSummary.value = null;
+  } finally {
+    incLoading.value = false;
+  }
+}
+
+// openIncident 点行 → 拉详情（列表不展开工单，详情才有）
+async function openIncident(id) {
+  incOpen.value = null;
+  incOpenLoading.value = true;
+  try {
+    const d = await api.getIncident(id);
+    incOpen.value = d.incident || null;
+  } catch (e) {
+    toast(e.message || '实例详情加载失败', 'bad');
+  } finally {
+    incOpenLoading.value = false;
+  }
+}
+
+// ANCHOR_LABEL 与后端 AnchorLabel 同一份口径：namespace 与空锚点是**弱兜底**，
+// 列表上必须看出来 —— 那两种最容易"同 namespace 就当同故障"。
+const ANCHOR_LABEL = {
+  cluster: '集群', node: '节点', service: '服务',
+  namespace: '命名空间', dep: '共享依赖',
+};
+const ANCHOR_WEAK = new Set(['namespace', '']);
+
+// FAULT_CLASS 与工单页同一份中文名（两处不一致的话，同一个类别两个页面叫法不同）
+const FAULT_CLASS = {
+  node: '节点', k8s: '控制面', dependency: '依赖', service: '服务', traffic: '流量与容量',
+};
+
+// fmtRemaining 把升级倒计时说成人话（与工单详情同口径）
+function fmtRemaining(sec) {
+  if (!sec || sec <= 0) return '即将';
+  if (sec < 60) return sec + ' 秒';
+  const m = Math.floor(sec / 60);
+  if (m < 60) return m + ' 分钟';
+  return Math.floor(m / 60) + ' 小时';
+}
+
+// anchorName / anchorWeak 优先用后端下发的 anchor_label / anchor_weak，
+// 本地那张表只作旧接口/兜底用 —— **不再作为判据来源**。
+// 理由同 incUrgent：后端 AnchorLabel 把未知层级（如 pod）也按弱兜底处理，
+// 前端本地表不会认，两份实现迟早显示不一致。
+function anchorName(inc) {
+  if (inc && inc.anchor_label) return inc.anchor_label;
+  const lv = inc && inc.anchor_level;
+  if (!lv) return '无锚点';
+  return ANCHOR_LABEL[lv] || lv;
+}
+function anchorWeak(inc) {
+  if (inc && typeof inc.anchor_weak === 'boolean') return inc.anchor_weak;
+  const lv = (inc && inc.anchor_level) || '';
+  return ANCHOR_WEAK.has(lv);
+}
+
+// incUrgent 直接用后端下发的 urgent 结论，**不再自己推一遍**。
+// 判据牵涉升级策略（该级别是否升级、倒计时、是否已 ack），前端重推必然漂移 ——
+// 收尾时后端那版就漏了"该级别不升级时倒计时恒为 0"，把永不升级的 S3 判成了需处理。
+// 一份判据只能有一处实现。
+function incUrgent(inc) {
+  return !!(inc && inc.urgent);
+}
+
+function incStatusLabel(s) {
+  return { open: '进行中', resolved: '已恢复', closed: '已关闭' }[s] || s;
+}
+
+// gotoTicket 跳到工单详情（工单页的操作都在那边，这里只做导航）
+function gotoTicket(id) {
+  incOpen.value = null;
+  router.push(`/ticket/${id}`);
+}
+
+// fmtAgo 把时间说成"多久以前"（列表上比绝对时间好读）
+function fmtAgo(t) {
+  if (!t) return '—';
+  const sec = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
+  if (sec < 60) return '刚刚';
+  if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前';
+  if (sec < 86400) return Math.floor(sec / 3600) + ' 小时前';
+  return Math.floor(sec / 86400) + ' 天前';
+}
+
+// 实例详情里的合并依据复用详情页那套说明（同一份 merge_decision 结构）
+function incMergeReason(d) {
+  if (!d || typeof d !== 'object') return '';
+  const parts = [];
+  if (d.action) parts.push({ create: '新建实例', merge: '并入已有实例', ambiguous: '平局，留人工消歧' }[d.action] || d.action);
+  if (d.edge) parts.push('依据因果边：' + d.edge);
+  if (d.anchor_up) parts.push('本次把锚点上移到更靠根因的类别');
+  if (d.reason) parts.push(d.reason);
+  return parts.join(' · ');
+}
+
+// 切筛选立刻重取
+watch(incStatus, () => { if (tab.value === 'incidents') loadIncidents(); });
+// 进入该子页时加载（避免首屏为没人看的页付一次请求）
+watch(tab, (t) => { if (t === 'incidents' && !incList.value.length && !incLoading.value) loadIncidents(); });
+
 onMounted(() => {
   load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies();
   loadTemplate(); loadShifts();
@@ -833,6 +958,104 @@ watch([tplKind, tplSeverity], loadTemplate);
           </table>
         </div>
         <StateBlock v-if="!recent.length" kind="empty" title="还没有任何告警事件" />
+      </div>
+    </template>
+
+    <!-- ============ 故障实例 ============ -->
+    <!-- 一次故障一个实例：告警并进来、工单挂在下面（方案 B）。
+         排序由后端给（急的在前），这里只展示 —— 前端再排一遍就是两套口径。 -->
+    <template v-else-if="tab === 'incidents'">
+      <PageHead title="故障实例" sub="一次故障一个实例：同类告警并进来、工单挂在下面 —— 点开看合并依据与同实例工单">
+        <span class="tiny">
+          <template v-if="incSummary">
+            共 {{ incSummary.total }} 个<template v-if="incSummary.open"> · 进行中 {{ incSummary.open }}</template>
+            <template v-if="incSummary.escalated"> · <b class="c-bad">已升级 {{ incSummary.escalated }}</b></template>
+            <template v-if="incSummary.unacked"> · 未确认 {{ incSummary.unacked }}</template>
+            <template v-if="incSummary.low_confidence"> · 弱兜底 {{ incSummary.low_confidence }}</template>
+          </template>
+        </span>
+      </PageHead>
+
+      <div class="filterbar">
+        <select v-model="incStatus" aria-label="按状态筛选">
+          <option value="open">进行中</option>
+          <option value="resolved">已恢复</option>
+          <option value="closed">已关闭</option>
+          <option value="">全部状态</option>
+        </select>
+        <button class="btn ghost sm" :disabled="incLoading" @click="loadIncidents">刷新</button>
+        <span class="cnt">{{ incList.length }} 个</span>
+      </div>
+
+      <div v-if="incErr" class="card mb-3">
+        <StateBlock kind="error" title="故障实例加载失败" :desc="incErr">
+          <button class="btn ghost sm" @click="loadIncidents">重试</button>
+        </StateBlock>
+      </div>
+      <template v-else-if="incLoading && !incList.length">
+        <StateBlock kind="loading" variant="card" :rows="4" />
+      </template>
+      <StateBlock v-else-if="!incList.length" kind="empty"
+                  :title="incStatus ? '这个状态下没有故障实例' : '还没有任何故障实例'"
+                  desc="实例由告警自动归并产生；同类告警会并进同一个实例" />
+      <div v-else class="card inc-table">
+        <table>
+          <thead>
+            <tr>
+              <th>状态</th>
+              <th>故障类别</th>
+              <th>锚点</th>
+              <th class="num">告警</th>
+              <th class="num">工单</th>
+              <th>升级</th>
+              <th>最近活动</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="inc in incList" :key="inc.id" class="clickable" @click="openIncident(inc.id)">
+              <td>
+                <span v-if="incUrgent(inc)" class="pill bad">需处理</span>
+                <span v-else class="pill" :class="inc.status === 'open' ? 'run' : 'idle'">
+                  {{ incStatusLabel(inc.status) }}
+                </span>
+                <div v-if="inc.split_count" class="tiny c-warn" :title="`被人工拆走 ${inc.split_count} 张单`">
+                  拆过 {{ inc.split_count }}
+                </div>
+              </td>
+              <td>
+                <span class="cell-main">{{ FAULT_CLASS[inc.fault_class] || inc.fault_class || '未判定' }}</span>
+                <div v-if="inc.scope" class="tiny">{{ inc.scope }}</div>
+              </td>
+              <td>
+                <!-- 锚点越弱越要看得见：namespace 与空锚点是"同 namespace 就当同故障"的来源 -->
+                <span class="pill" :class="anchorWeak(inc) ? 'warn' : 'idle'"
+                      :title="anchorWeak(inc) ? '弱兜底：这类合并最容易误判' : '硬边界锚点'">
+                  {{ anchorName(inc) }}
+                </span>
+                <div v-if="inc.anchor_up_count" class="tiny">升过 {{ inc.anchor_up_count }} 次</div>
+              </td>
+              <td class="num">{{ inc.alert_count }}</td>
+              <td class="num">
+                {{ inc.ticket_count || 0 }}<template v-if="inc.firing_count"> / {{ inc.firing_count }} 在响</template>
+              </td>
+              <td>
+                <template v-if="inc.escalation">
+                  <span v-if="inc.escalation.escalated" class="pill bad">已升级研发</span>
+                  <span v-else-if="inc.escalation.acked" class="pill ok">已确认</span>
+                  <span v-else-if="inc.escalation.after_minutes === 0" class="tiny dim">该级别不升级</span>
+                  <span v-else class="pill warn">约 {{ fmtRemaining(inc.escalation.remaining_seconds) }}后</span>
+                </template>
+                <span v-else class="tiny dim">—</span>
+              </td>
+              <td class="tiny">{{ fmtAgo(inc.updated_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="incSummary" class="tiny funnelnote">
+          排序规则：已升级 → 升级倒计时已到（未确认）→ 告警数多的在前。
+          刻意<b>不按告警数打头</b> —— 那个数字大可能只是同一探针刷得勤，值班应先看"有没有人管"。
+          「弱兜底」= 靠命名空间或没拿到维度合并的，最容易误并（US-703 的低置信）。
+        </p>
       </div>
     </template>
 
@@ -1306,6 +1529,76 @@ watch([tplKind, tplSeverity], loadTemplate);
         </div>
       </div>
     </Transition>
+
+    <!-- 实例详情抽屉：合并依据 + 同实例工单。
+         工单用路由跳过去（不在这里改状态）—— 工单的操作都在工单页，
+         两个地方都能改状态的话，权限与「谁改的」很快就说不清了。 -->
+    <UiDrawer :open="!!incOpen || incOpenLoading" @close="incOpen = null; incOpenLoading = false">
+      <template v-if="incOpenLoading">
+        <StateBlock kind="loading" variant="card" :rows="3" />
+      </template>
+      <template v-else-if="incOpen">
+        <h3 class="mb-2">故障实例</h3>
+        <div class="inline mb-2">
+          <span class="pill" :class="incOpen.status === 'open' ? 'run' : 'idle'">{{ incStatusLabel(incOpen.status) }}</span>
+          <span class="pill" :class="anchorWeak(incOpen) ? 'warn' : 'idle'">{{ anchorName(incOpen) }}</span>
+          <span class="pill idle">{{ FAULT_CLASS[incOpen.fault_class] || incOpen.fault_class || '未判定' }}</span>
+          <span class="pill idle">{{ incOpen.alert_count }} 条告警</span>
+          <span v-if="incOpen.split_count" class="pill warn">被拆走过 {{ incOpen.split_count }} 张</span>
+          <span v-if="incOpen.anchor_up_count" class="pill idle">锚点升过 {{ incOpen.anchor_up_count }} 次</span>
+        </div>
+
+        <div class="dsec">
+          <h3>锚点维度<span class="tiny">合并靠这些维度定位；缺失的那几级引擎会静默回退</span></h3>
+          <div v-if="Object.keys(incOpen.dims || {}).length" class="inline">
+            <span v-for="(v, k) in incOpen.dims" :key="k" class="pill idle">{{ k }}: {{ v }}</span>
+          </div>
+          <div v-else class="tiny c-warn">没有拿到任何维度 —— 这类实例的合并依据最弱，请重点核对</div>
+          <div v-if="incOpen.scope" class="tiny">作用域：{{ incOpen.scope }}</div>
+        </div>
+
+        <div class="dsec">
+          <h3>升级</h3>
+          <div v-if="incOpen.escalation" class="escbox" :class="incOpen.escalation.escalated ? 'bad' : incOpen.escalation.acked ? 'ok' : 'warn'">
+            <div class="escline">
+              <span v-if="incOpen.escalation.escalated" class="pill bad">已升级研发</span>
+              <span v-else-if="incOpen.escalation.acked" class="pill ok">已确认接手，不会升级</span>
+              <span v-else-if="incOpen.escalation.after_minutes === 0" class="pill idle">该级别不升级</span>
+              <span v-else class="pill warn">未确认 · 约 {{ fmtRemaining(incOpen.escalation.remaining_seconds) }}后升级研发</span>
+            </div>
+          </div>
+          <div v-else class="tiny dim">暂无升级策略信息</div>
+        </div>
+
+        <div class="dsec">
+          <h3>合并依据<span class="tiny">并错了这是唯一能复盘的东西</span></h3>
+          <div v-if="incMergeReason(incOpen.merge_decision)" class="mergebody tiny">
+            {{ incMergeReason(incOpen.merge_decision) }}
+            <div v-if="incOpen.merge_decision && incOpen.merge_decision.candidates" class="dim">
+              候选实例数：{{ incOpen.merge_decision.candidates }}
+            </div>
+          </div>
+          <div v-else class="tiny dim">没有合并决策记录</div>
+        </div>
+
+        <div class="dsec">
+          <h3>实例下的工单<span class="tiny">{{ (incOpen.tickets || []).length }} 张</span></h3>
+          <div v-if="(incOpen.tickets || []).length" class="inc_tickets">
+            <div v-for="t in incOpen.tickets" :key="t.id" class="incrow">
+              <span class="mono tiny">{{ t.code }}</span>
+              <span class="incrow-title">{{ t.title }}</span>
+              <span class="pill" :class="t.severity === 'S1' ? 'bad' : t.severity === 'S2' ? 'warn' : 'idle'">{{ t.severity }}</span>
+              <button class="btn ghost sm" @click="gotoTicket(t.id)">打开</button>
+            </div>
+          </div>
+          <div v-else class="tiny dim">这个实例下还没有工单</div>
+          <p class="tiny">
+            告警先归并成实例，工单挂在实例下面。要拆单 / 标「并错了」请在工单详情里操作 ——
+            那是跟着具体某张单的判断，不是对整个实例的。
+          </p>
+        </div>
+      </template>
+    </UiDrawer>
   </div>
 </template>
 
@@ -1331,6 +1624,12 @@ watch([tplKind, tplSeverity], loadTemplate);
 .acclabel { font-size: 12px; color: var(--dim, #6b7280); }
 .accval { font-size: 22px; font-weight: 600; line-height: 1.4; }
 .accsub { font-size: 11px; color: var(--dim, #6b7280); line-height: 1.5; margin-top: 2px; }
+/* 故障实例列表（US-105 可视化）：行可点（进详情抽屉），数字列右对齐便于竖着比。
+   锚点列特意留出第二行放"升过 N 次"/"拆过 N 张" —— 这两个是"引擎在这儿
+   出过问题"的信号，塞进 pill 里会太长，单独一行才看得见。 */
+.inc-table table td:first-child { min-width: 92px; }
+.inc-table table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.inc-table table tbody tr:hover { background: var(--surface-2); }
 /* 规则页的映射说明：正常态低调，读不到映射时才显眼 */
 .maphint { margin: -6px 0 12px; line-height: 1.6; }
 .mapwarn { margin: -6px 0 12px; color: var(--warn); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
