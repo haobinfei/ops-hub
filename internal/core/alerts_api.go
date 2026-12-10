@@ -88,6 +88,15 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 			"recent":   recent,
 			"groups":   allowed,
 			"teamless": s.cfg.TeamlessAlerts,
+			// global_view：这个人的告警视图是否**真的**没被团队收窄。
+			//
+			// PRD 05 #13 把前端的团队筛选去掉了（团队不再是路由单位），但
+			// 「去掉筛选 UI」不等于「看到的就是全部」：没有全局 alert:read 的人
+			// 仍然只按可见团队过滤。前端若一律写「单值班面 · 不看团队」，
+			// 对他就是一句谎 —— 他以为在看全部，实际只看了一个团队。
+			//
+			// 所以把服务端的结论直接下发，前端照着显示，别自己猜。
+			"global_view": global,
 		})
 	})(w, r)
 }

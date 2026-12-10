@@ -85,8 +85,27 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		// 故障实例徽标（#13）：让列表上能看出"这几张单是同一次故障"。
+		// 一次查询查完全部实例，绝不按行逐个查（50 行就是 50 个请求）。
+		incIDs := make([]string, 0, len(list))
+		for _, t := range list {
+			if t.IncidentID != "" {
+				incIDs = append(incIDs, t.IncidentID)
+			}
+		}
+		badges := map[string]IncidentBadge{}
+		if len(incIDs) > 0 {
+			if b, err := s.fetchIncidentBadges(r.Context(), incIDs); err != nil {
+				// 徽标是附加信息：查不到不该让整个工单列表 500。
+				// 但必须记日志 —— 静默降级成"没有徽标"看起来与"本来就没有实例"一样。
+				logx.Ctx(r.Context()).Warn("批量读取故障实例失败，列表将不带实例徽标", "err", err)
+			} else {
+				badges = b
+			}
+		}
+
 		writeJSON(w, http.StatusOK, map[string]any{
-			"tickets":    list,
+			"tickets":    withIncidentBadges(list, badges),
 			"groups":     allowed,    // 当前筛选后可见的团队
 			"all_groups": allAllowed, // 全部可见团队（新建工单下拉）
 			"my_teams":   id.Groups,  // 我所属的团队（默认值给前端）

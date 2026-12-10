@@ -18,16 +18,21 @@ import (
 )
 
 type incidentView struct {
-	ID          string            `json:"id"`
-	FaultClass  string            `json:"fault_class"`
-	AnchorLevel string            `json:"anchor_level"`
-	Dims        map[string]string `json:"dims"`
-	Scope       string            `json:"scope"`
-	Status      string            `json:"status"`
-	AlertCount  int               `json:"alert_count"`
-	OpenedAt    time.Time         `json:"opened_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
-	ResolvedAt  *time.Time        `json:"resolved_at,omitempty"`
+	ID         string `json:"id"`
+	FaultClass string `json:"fault_class"`
+	// FaultClassLabel 是类别中文名，由 FaultClassLabel() 下发。
+	//
+	// 前端此前在 Alert.vue 与 Tickets.vue 各自硬编码了一张表 —— 同一个类别
+	// 两个页面叫法不同，只是时间问题（PRD 02 §0 #11）。
+	FaultClassLabel string            `json:"fault_class_label,omitempty"`
+	AnchorLevel     string            `json:"anchor_level"`
+	Dims            map[string]string `json:"dims"`
+	Scope           string            `json:"scope"`
+	Status          string            `json:"status"`
+	AlertCount      int               `json:"alert_count"`
+	OpenedAt        time.Time         `json:"opened_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	ResolvedAt      *time.Time        `json:"resolved_at,omitempty"`
 	// EscalatedAt 非空 = 已升级给研发（只升一次）。
 	EscalatedAt *time.Time `json:"escalated_at,omitempty"`
 	// Escalation 是"这单会不会/已经被升级"的说明，给值班看的。
@@ -117,6 +122,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		// 锚点标签也要下发：详情页与列表页对"同一个锚点层级"的说法必须一致，
 		// 否则同一张实例在两个页面上一个标"弱兜底"一个不标。
 		v.AnchorLabel, v.AnchorWeak = AnchorLabel(v.AnchorLevel)
+		v.FaultClassLabel = FaultClassLabel(v.FaultClass)
 
 		v.Tickets = []incidentTicket{}
 		rows, err := s.db.Query(r.Context(), `
@@ -219,6 +225,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 			// 把判急的**结论**下发，而不是让前端照着 escalation 再推一遍。
 			v.Urgent = row.Urgent()
 			v.AnchorLabel, v.AnchorWeak = AnchorLabel(v.AnchorLevel)
+			v.FaultClassLabel = FaultClassLabel(v.FaultClass)
 			out = append(out, v)
 			order = append(order, row)
 		}

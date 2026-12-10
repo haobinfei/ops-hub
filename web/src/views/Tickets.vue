@@ -62,8 +62,11 @@ const STATUS_OPTIONS = [
   ['resolved', '已解决'], ['closed', '已关闭'],
 ];
 const SEVERITY_CLS = { S1: 'bad', S2: 'warn', S3: 'idle', S4: 'idle' };
-// 故障树的类别 id → 中文名（页面只展示，编辑在故障树页）
-const FAULT_CLASS = { node: '节点', k8s: '控制面', dependency: '依赖', service: '服务', traffic: '流量与容量' };
+// 实例状态 → 胶囊配色。open 用 warn 而不是 bad：实例"开着"本身不是错误，
+// 真正要抢眼的是"还在响"（那个由 label 里的级别 + 告警列表达）。
+const INCIDENT_CLS = { open: 'warn', resolved: 'ok', closed: 'idle' };
+// 故障树的类别中文名不再由前端维护：后端 FaultClassLabel 下发 fault_class_label，
+// 列表徽标与详情块都直接读它（PRD 02 §0 #11：一份判据只留一处实现）。
 
 const statusOf = (s) => STATUS[s] || { label: s, cls: 'idle' };
 
@@ -557,7 +560,7 @@ watch(
             <tr>
               <th style="width:140px">编号</th><th>标题</th><th style="width:70px">级别</th>
               <th style="width:92px">状态</th><th style="width:160px">应用</th><th style="width:74px">告警</th>
-              <th style="width:110px">团队</th><th style="width:100px">创建人</th><th style="width:140px">创建时间</th>
+              <th style="width:150px">故障实例</th><th style="width:110px">团队</th><th style="width:100px">创建人</th><th style="width:140px">创建时间</th>
             </tr>
           </thead>
           <tbody>
@@ -576,6 +579,19 @@ watch(
                   {{ t.alert_firing }}/{{ t.alert_total }}
                 </span>
                 <span v-else class="tiny">—</span>
+              </td>
+              <!-- 故障实例（#13）：列表上要能看出"这几张单是同一次故障"。
+                   结论（类别中文名 / 标题 / "另有 N 张单"）全部由后端下发，
+                   前端不做二次判断 —— 一份判据只留一处实现（PRD 02 §0 #11）。 -->
+              <td class="nowrap">
+                <template v-if="t.incident">
+                  <span class="pill" :class="INCIDENT_CLS[t.incident.status] || 'idle'"
+                        :title="t.incident.title">
+                    {{ t.incident.class_label || '未判定类别' }}
+                  </span>
+                  <div v-if="t.incident.label" class="cell-sub">{{ t.incident.label }}</div>
+                </template>
+                <span v-else class="tiny" title="人工建的单、迁移过来的历史单没有故障归属">—</span>
               </td>
               <td class="dim mono nowrap">{{ t.team_name }}</td>
               <td class="dim nowrap">{{ t.creator_name || t.creator_email || '—' }}</td>
@@ -724,7 +740,7 @@ watch(
 
       <div v-if="detail.fault_class" class="dsec">
         <h3>故障类别<span class="tiny">规则树按整单求值</span></h3>
-        <div><span class="pill idle">{{ FAULT_CLASS[detail.fault_class] || detail.fault_class }}</span></div>
+        <div><span class="pill idle">{{ detail.fault_class_label || detail.fault_class || '未判定' }}</span></div>
         <div v-if="detail.fault_runbook" class="tiny">处置建议：{{ detail.fault_runbook }}</div>
       </div>
 

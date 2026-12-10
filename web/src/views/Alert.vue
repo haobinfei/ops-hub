@@ -29,10 +29,12 @@ const loading = ref(true);
 const err = ref('');
 const expanded = ref('');
 
-const teamFilter = ref('');
-// teamless：后端开了「告警层无团队」。这时前端不该再给团队筛选 ——
-// 后端已经不过滤了，前端还筛会让值班以为"我们团队只有这些告警"。
-const teamless = ref(false);
+// globalView：这个人的告警视图是否**真的**没被团队收窄（后端 global_view）。
+//
+// #13 把团队筛选去掉了（团队不再是路由单位，一线只有一个值班面），
+// 但「去掉筛选」不等于「看到的就是全部」—— 没有全局 alert:read 的人
+// 仍只按可见团队过滤。所以提示文案必须照这个值写，不能一律写"不看团队"。
+const globalView = ref(true);
 const keyword = ref('');
 
 async function load() {
@@ -44,7 +46,7 @@ async function load() {
     active.value = d.active || [];
     recent.value = d.recent || [];
     groups.value = d.groups || [];
-    teamless.value = !!d.teamless;
+    globalView.value = d.global_view !== false;
   } catch (e) {
     err.value = e.message || '加载告警失败';
   } finally {
@@ -55,10 +57,6 @@ async function load() {
 const totalFiring = computed(() => active.value.length);
 const totalApps = computed(() => apps.value.filter((a) => a.app_id).length);
 const unlabeled = computed(() => apps.value.find((a) => !a.app_id)?.firing || 0);
-
-const teamOptions = computed(() =>
-  [...new Set(active.value.map((x) => x.team_name).filter(Boolean))].sort(),
-);
 
 // ---------- 降噪漏斗（PRD 02 · M0 / E7 / US-701）----------
 // 数字来自 core 的 /api/v1/alerts/metrics：窗口内的事件数 / 建单数 / 被抑制 / 被合并。
@@ -143,7 +141,6 @@ function accWarn(rate, threshold, invert = false) {
 const filteredActive = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   return active.value.filter((x) => {
-    if (!teamless.value && teamFilter.value && x.team_name !== teamFilter.value) return false;
     if (!kw) return true;
     const hay = `${x.rule_name || ''} ${x.rule_id || ''} ${x.app_id || ''} ${x.app_service || ''} ${x.target || ''}`;
     return hay.toLowerCase().includes(kw);
@@ -176,7 +173,6 @@ const sevCls = (s) => (s === 'S1' || s === 'P1' ? 'p1' : s === 'S2' || s === 'P2
 
 // ---------- 规则 ----------
 const rules = ref([]);
-const groupFilter = ref('');
 const notifyFilter = ref('');   // page | ticket | evidence，空 = 全部
 const openExpr = ref('');
 const rulesLoading = ref(true);
@@ -195,17 +191,16 @@ async function loadRules() {
   }
 }
 
-// 规则分组：有团队时按团队（那是责任人），无团队时按**类别** ——
-// 告警层去掉团队后，团队不再是路由单位，按它分组只会让人困惑；
+// 规则分组：一律按**类别**（#13）。
+//
+// 团队不再是路由单位（PRD 02 §0 #9），按它分组只会让人困惑 ——
+// 「这条规则归 platform 组」既不代表谁处置，也不代表告警进哪个值班面。
 // 类别才是"这条规则算哪类故障"，与合并口径一致。
 const ruleGroups = computed(() => {
   const m = {};
   for (const r of rules.value) {
-    if (!teamless.value && groupFilter.value && r.team_name !== groupFilter.value) continue;
     if (notifyFilter.value && ruleMapOf(r).notify !== notifyFilter.value) continue;
-    const key = teamless.value
-      ? (classNameOf(ruleMapOf(r).class) || ruleMapOf(r).class || '未分类')
-      : r.team_name;
+    const key = classNameOf(ruleMapOf(r).class) || ruleMapOf(r).class || '未分类';
     (m[key] = m[key] || []).push(r);
   }
   return m;
@@ -631,10 +626,8 @@ const ANCHOR_LABEL = {
 };
 const ANCHOR_WEAK = new Set(['namespace', '']);
 
-// FAULT_CLASS 与工单页同一份中文名（两处不一致的话，同一个类别两个页面叫法不同）
-const FAULT_CLASS = {
-  node: '节点', k8s: '控制面', dependency: '依赖', service: '服务', traffic: '流量与容量',
-};
+// FAULT_CLASS 已删除：类别中文名由后端 incident_badge.go / FaultClassLabel 下发
+// （fault_class_label 字段），前端不再维护第二份表 —— PRD 02 §0 #11。
 
 // fmtRemaining 把升级倒计时说成人话（与工单详情同口径）
 function fmtRemaining(sec) {
@@ -835,11 +828,16 @@ watch([tplKind, tplSeverity], loadTemplate);
       </div>
 
       <div class="filterbar">
-        <select v-if="!teamless" v-model="teamFilter" aria-label="按团队过滤">
-          <option value="">全部团队</option>
-          <option v-for="t in teamOptions" :key="t" :value="t">{{ t }}</option>
-        </select>
-        <span v-else class="pill run" title="告警层已去掉团队，所有告警进同一个运维值班面">单值班面 · 不看团队</span>
+        <!-- #13：不再给团队筛选。团队不是路由单位（PRD 02 §0 #9），
+             一线只有一个值班面；这里筛了会让值班以为别的团队没事。
+             但不能因此就说"看的是全部"：没有全局 alert:read 的人仍被收窄，
+             所以按 global_view 分两种说法，别把收窄说成全量。 -->
+        <span v-if="globalView" class="pill run" title="团队不是路由单位，所有告警进同一个运维值班面">
+          单值班面 · 不看团队
+        </span>
+        <span v-else class="pill warn" title="你没有全局 alert:read，只看得到可见团队内的告警；这里没筛，但不是全部">
+          仅可见团队内 · 不是全部
+        </span>
         <input v-model="keyword" class="input" placeholder="搜索规则 / 应用 / 对象…" aria-label="搜索告警" />
         <span class="cnt">共 {{ filteredActive.length }} 条</span>
       </div>
@@ -1023,7 +1021,7 @@ watch([tplKind, tplSeverity], loadTemplate);
                 </div>
               </td>
               <td>
-                <span class="cell-main">{{ FAULT_CLASS[inc.fault_class] || inc.fault_class || '未判定' }}</span>
+                <span class="cell-main">{{ inc.fault_class_label || inc.fault_class || '未判定' }}</span>
                 <div v-if="inc.scope" class="tiny">{{ inc.scope }}</div>
               </td>
               <td>
@@ -1064,13 +1062,6 @@ watch([tplKind, tplSeverity], loadTemplate);
       <PageHead title="告警规则" sub="来自 gitops 的 alertd-rules ConfigMap；改规则走 PR，alertd 60 秒内热加载" />
 
       <div class="filterbar">
-        <template v-if="!teamless">
-          <span class="lbl">团队</span>
-          <select v-model="groupFilter" aria-label="按团队过滤规则">
-            <option value="">全部团队</option>
-            <option v-for="g in [...new Set(rules.map(r => r.team_name))]" :key="g" :value="g">{{ g }}</option>
-          </select>
-        </template>
         <span class="lbl">响应级别</span>
         <select v-model="notifyFilter" aria-label="按响应级别过滤规则">
           <option value="">全部</option>
@@ -1109,7 +1100,7 @@ watch([tplKind, tplSeverity], loadTemplate);
         <div v-for="g in ruleGroupNames" :key="g" class="card mb-3">
           <div class="sec">
             <h2>{{ g }}</h2>
-            <span class="tiny">{{ ruleGroups[g].length }} 条<template v-if="teamless"> · 按类别分组</template></span>
+            <span class="tiny">{{ ruleGroups[g].length }} 条 · 按类别分组</span>
           </div>
           <div class="tablewrap">
             <table>
@@ -1542,7 +1533,7 @@ watch([tplKind, tplSeverity], loadTemplate);
         <div class="inline mb-2">
           <span class="pill" :class="incOpen.status === 'open' ? 'run' : 'idle'">{{ incStatusLabel(incOpen.status) }}</span>
           <span class="pill" :class="anchorWeak(incOpen) ? 'warn' : 'idle'">{{ anchorName(incOpen) }}</span>
-          <span class="pill idle">{{ FAULT_CLASS[incOpen.fault_class] || incOpen.fault_class || '未判定' }}</span>
+          <span class="pill idle">{{ incOpen.fault_class_label || incOpen.fault_class || '未判定' }}</span>
           <span class="pill idle">{{ incOpen.alert_count }} 条告警</span>
           <span v-if="incOpen.split_count" class="pill warn">被拆走过 {{ incOpen.split_count }} 张</span>
           <span v-if="incOpen.anchor_up_count" class="pill idle">锚点升过 {{ incOpen.anchor_up_count }} 次</span>
