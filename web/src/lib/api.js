@@ -87,6 +87,10 @@ export const api = {
   // 拆分：把单从所属实例拆出，并记排斥（同指纹不再并回该实例）
   splitTicket: (id, reason = '') =>
     request(`/api/v1/tickets/${id}/split`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  // 并回：拆分是可逆的。会把单并回实例**并撤销排斥记录** —— 只设归属
+  // 不撤排斥的话，拒斥门会继续挡住同指纹（排斥门在建单之前查它）。
+  mergeBackTicket: (id, reason = '') =>
+    request(`/api/v1/tickets/${id}/merge-back`, { method: 'POST', body: JSON.stringify({ reason }) }),
   ticketEvents: (id) => request(`/api/v1/tickets/${id}/events`),
   ticketRCA: (id) => request(`/api/v1/tickets/${id}/rca`),
   triggerRCA: (id) => request(`/api/v1/tickets/${id}/rca`, { method: 'POST' }),

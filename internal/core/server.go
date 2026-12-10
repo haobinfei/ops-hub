@@ -246,6 +246,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/merge-feedback", s.handleCreateFeedback)
 	s.mux.HandleFunc("DELETE /api/v1/merge-feedback/{id}", s.handleRevokeFeedback)
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/split", s.handleSplitTicket)
+	// 并回：拆分是可逆的。没有它，拆分是个"点了就没法回头"的按钮，
+	// 人不敢用 —— 而敢随手纠正引擎正是 US-105 的目的（见 PlanMergeBack）。
+	s.mux.HandleFunc("POST /api/v1/tickets/{id}/merge-back", s.handleMergeBackTicket)
 	// 应用依赖：合并证据门的可见化（采集自 pg_stat_activity 等）
 	s.mux.HandleFunc("GET /api/v1/assets/dependencies", s.handleListDependencies)
 	// 通知模板预览：配置阶段就能看到飞书卡片与邮件长什么样

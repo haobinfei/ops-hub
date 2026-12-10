@@ -505,3 +505,261 @@ func (s *Server) splitTicket(ctx context.Context, t *ticket.Ticket, note, by, by
 		Remaining: remaining, CloseIncident: plan.CloseIncident, FeedbackID: fbID,
 	}, nil
 }
+
+// ---- 重新并回（US-105 后半的反向入口）----
+
+// handleMergeBackTicket POST /api/v1/tickets/{id}/merge-back
+//
+// 把一张**拆出去的单**重新并回故障实例（拆分是可逆的）。
+//
+// 为什么必须是一个事务、且必须包含"撤销排斥"这一步：
+//
+// 拆分写了 split_off 排斥记录，而排斥门在**建单之前**（Decide 阶段）查它。
+// 只把 default 的 incident_id 设回去、不撤销那条记录，下一次同指纹告警
+// 仍会被排斥门挡在这个实例外 —— 单看着并回去了，但这个实例从此
+// 再也吸不到这条告警。页面毫无痕迹，且症状（"怎么又建了一张新单"）
+// 离原因（"有个历史排斥记录还在"）隔了两层。
+//
+// 所以"并回"的定义就是**归属 + 撤销排斥一起做**，缺一不可。
+func (s *Server) handleMergeBackTicket(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.AlertSilence) {
+			writeErr(w, http.StatusForbidden, "需要 alert:silence")
+			return
+		}
+		var req struct {
+			Reason string `json:"reason"`
+		}
+		_ = readJSON(r, &req) // 理由可选，但强烈建议写（见下）
+		reason := strings.TrimSpace(req.Reason)
+
+		t, err := s.tickets.Get(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "工单不存在")
+			return
+		}
+		if !s.canWrite(r, id, t.TeamName) {
+			writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write")
+			return
+		}
+
+		res, err := s.mergeBack(r.Context(), t, reason, id.Email, id.Name)
+		switch {
+		case errors.Is(err, errMergeBackRefused):
+			// 拒绝是**用户操作问题**（单已经在实例里 / 没有拆分记录），
+			// 必须回 400 + 具体中文原因，不能翻成 500。
+			writeErr(w, http.StatusBadRequest, mergeBackRefuseMessage(err))
+		case err != nil:
+			logx.Ctx(r.Context()).Error("并回失败", "err", err, "ticket", t.ID)
+			writeErr(w, http.StatusInternalServerError, "并回失败")
+		default:
+			_ = s.audit.Record(r.Context(), id.Email, id.ID, "ticket.merge_back",
+				"ticket", t.ID, map[string]any{
+					"orig_incident_id":   res.OrigIncidentID,
+					"target_incident_id": res.TargetIncidentID,
+					"target_is_orig":     res.TargetIsOrig,
+					"reopened_orig":      res.ReopenedOrig,
+					"revoked_marks":      res.RevokedMarks,
+					"reason":             reason,
+				})
+			writeJSON(w, http.StatusOK, res)
+		}
+	})(w, r)
+}
+
+// errMergeBackRefused 是"这个动作的前提不成立"的哨兵错误。
+// 用哨兵而不是把文案透出去：HTTP 层要把它翻成 400（用户操作问题），
+// 而不是 500（服务故障）。文案由 mergeBackRefuseMessage 统一取。
+var errMergeBackRefused = errors.New("并回被拒绝")
+
+// mergeBackErr 把拒绝理由包成哨兵错误（保留具体文案给用户看）。
+type mergeBackErr struct{ msg string }
+
+func (e mergeBackErr) Error() string { return e.msg }
+func (e mergeBackErr) Unwrap() error { return errMergeBackRefused }
+
+// mergeBackRefuseMessage 从错误里取出给用户看的中文原因。
+func mergeBackRefuseMessage(err error) string {
+	var me mergeBackErr
+	if errors.As(err, &me) {
+		return me.msg
+	}
+	return errMergeBackRefused.Error()
+}
+
+// mergeBackResult 是并回的结果，直接回给前端。
+type mergeBackResult struct {
+	TicketID         string `json:"ticket_id"`
+	OrigIncidentID   string `json:"orig_incident_id"`
+	TargetIncidentID string `json:"target_incident_id"`
+	// TargetIsOrig=false 时必须让页面照实显示"并进了另一个实例" ——
+	// 否则人以为复原了，实际这单进了一个不同的实例（同一个 merge_key
+	// 的新实例），两边的单从此分居。
+	TargetIsOrig bool `json:"target_is_orig"`
+	// ReopenedOrig 原实例被从 resolved/closed 重开为 open。
+	ReopenedOrig bool `json:"reopened_orig"`
+	// RevokedMarks 撤销掉的 split_off 排斥记录条数。0 说明**没有任何排斥被撤**，
+	// 页面要能讲出来（否则"并回了但排斥没撤"这种半成品状态不可见）。
+	RevokedMarks int `json:"revoked_marks"`
+}
+
+func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, note, by, byName string) (*mergeBackResult, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// 行锁 + 以库为准：GET 与本次操作之间可能有人刚并过 / 拆过。
+	// 不锁的话会拿旧 incident_id 去判断"要不要拒绝"，可能重复并回。
+	var curInc string
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(incident_id::text,'') FROM core_tickets WHERE id = $1::uuid FOR UPDATE`,
+		t.ID).Scan(&curInc); err != nil {
+		return nil, err
+	}
+
+	// 取一条未撤销的 split_off 记录（拿原实例 id）。多条时全都撤销，
+	// 但目标实例按**最早那条**定 —— 一次拆分只针对一个实例，
+	// 后续反复拆并之间原实例可能已变，最早那条才是"这张单原来属于谁"。
+	var origInc string
+	var hasRecord bool
+	{
+		rows, err := tx.Query(ctx, `
+			SELECT COALESCE(incident_id::text,'') FROM core_merge_feedback
+			WHERE kind = 'split_off' AND revoked_at IS NULL AND ticket_id = $1::uuid
+			ORDER BY created_at ASC`, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			hasRecord = true
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		// 取第一条**非空**的原实例 id：一次拆分只针对一个实例，而
+		// 记录里的 id 可能因实例被删而被 FK 置空（ON DELETE SET NULL）。
+		for _, id := range ids {
+			if strings.TrimSpace(id) != "" {
+				origInc = id
+				break
+			}
+		}
+		// 有记录但 id 全空 = 原实例已被删除。这与"从没拆过"是两件事，
+		// 文案必须分开 —— 前者用户需要知道"去手工指定目标"，
+		// 后者提示他"这单本来就不属于任何实例"。混成一句会让前一种
+		// 情况的人反复点、始终失败而不知为什么。
+		if hasRecord && origInc == "" {
+			return nil, mergeBackErr{msg: MergeBackRefuseOrigGone}
+		}
+	}
+
+	// 读原实例的状态与 merge_key；再查同键的未关闭实例。
+	origStatus, origKey := "", ""
+	if origInc != "" {
+		err := tx.QueryRow(ctx,
+			`SELECT status, merge_key FROM core_incidents WHERE id = $1::uuid`,
+			origInc).Scan(&origStatus, &origKey)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	var liveID string
+	if origKey != "" {
+		// 同 merge_key 且未关闭的那个实例（部分唯一索引保证最多一个）。
+		err := tx.QueryRow(ctx, `
+			SELECT id::text FROM core_incidents
+			WHERE merge_key = $1 AND status <> 'closed' LIMIT 1`, origKey).Scan(&liveID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+
+	plan := PlanMergeBack(t.ID, curInc, origInc, origStatus, liveID)
+	if !plan.OK {
+		// 拒绝理由直接带给用户 —— 说清楚"为什么不能并回"，
+		// 不要让他对着一个 400 猜。
+		return nil, mergeBackErr{msg: plan.Refuse}
+	}
+
+	// 1) 单并回目标实例。
+	if _, err := tx.Exec(ctx, `
+		UPDATE core_tickets SET incident_id = $2::uuid, updated_at = now()
+		WHERE id = $1::uuid`, t.ID, plan.TargetIncidentID); err != nil {
+		return nil, err
+	}
+
+	// 2) 目标实例：alert_count +1（净量回退，与拆分的 -1 对称）；
+	//    merge_back_count +1（累计事件计数，独立于 split_count —— 见 0052 注释）。
+	if _, err := tx.Exec(ctx, `
+		UPDATE core_incidents
+		SET alert_count = alert_count + 1,
+		    merge_back_count = merge_back_count + 1,
+		    updated_at = now()
+		WHERE id = $1::uuid`, plan.TargetIncidentID); err != nil {
+		return nil, err
+	}
+
+	// 3) 原实例被重开（只有目标是原实例且它不是 open 时才做）。
+	//    status='open' + 清 resolved_at/closed_at，否则"重开"只是改了个状态
+	//    却留着"已于 X 恢复"的时间戳，页面上看着自相矛盾。
+	if plan.ReopenOrig {
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_incidents
+			SET status = 'open', resolved_at = NULL, closed_at = NULL, updated_at = now()
+			WHERE id = $1::uuid`, plan.OrigIncidentID); err != nil {
+			return nil, err
+		}
+	}
+
+	// 4) **撤销排斥记录**（本功能最容易漏、且漏了会静默失效的一步）。
+	//    直接置 revoked_at 而不是 DELETE：与人工标记同一条纪律 ——
+	//    "撤销"本身是信号（说明当初拆错了），硬删会让"拆了又并回"这件事
+	//    在数据里消失。撤的条数要回给前端并留在审计里。
+	tag, err := tx.Exec(ctx, `
+		UPDATE core_merge_feedback SET revoked_at = now(), revoked_by = $2
+		WHERE kind = 'split_off' AND revoked_at IS NULL AND ticket_id = $1::uuid`,
+		t.ID, by)
+	if err != nil {
+		return nil, err
+	}
+	revoked := int(tag.RowsAffected())
+
+	// 5) 时间线：单上说被并回（kind=merge_back，迁移 0052 加的值）。
+	body := MergeBackReason(note)
+	if plan.TargetIsOrig {
+		body += fmt.Sprintf("；并回原实例 id=%s", plan.TargetIncidentID)
+	} else {
+		// 目标是新实例时**必须显式写出来**：人以为并回了原实例，
+		// 时间线不说的话，整件事在事后复盘时是查不出来的。
+		body += fmt.Sprintf("；原实例 %s 已收口，并回同合并键的实例 id=%s",
+			plan.OrigIncidentID, plan.TargetIncidentID)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO core_ticket_events (ticket_id, kind, actor_email, actor_name, body)
+		VALUES ($1::uuid, 'merge_back', $2, $3, $4)`,
+		t.ID, by, byName, body); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &mergeBackResult{
+		TicketID:         t.ID,
+		OrigIncidentID:   plan.OrigIncidentID,
+		TargetIncidentID: plan.TargetIncidentID,
+		TargetIsOrig:     plan.TargetIsOrig,
+		ReopenedOrig:     plan.ReopenOrig,
+		RevokedMarks:     revoked,
+	}, nil
+}

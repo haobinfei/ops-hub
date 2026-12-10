@@ -35,6 +35,10 @@ const feedback = ref([]);
 const fbBusy = ref(false);
 const splitOpen = ref(false);
 const splitReason = ref('');
+// 并回（US-105 反向入口）：拆分后可撤销。同一块里两个方向的动作，
+// 弹层也分开 —— 各自的理由文案不同（"当初为什么拆" vs "为什么改口"）。
+const mergeBackOpen = ref(false);
+const mergeBackReason = ref('');
 const wrongOpen = ref(false);
 const wrongReason = ref('');
 const linkedAlerts = ref([]);
@@ -222,6 +226,34 @@ async function doSplit() {
     ]);
   } catch (e) {
     toast(e.message || '拆分失败', 'bad');
+  } finally {
+    fbBusy.value = false;
+  }
+}
+
+// doMergeBack 把拆出去的单重新并回实例。
+// 与 doSplit 对称：后端会**同时**设归属并撤销排斥记录，所以四处都要刷新。
+// 目标是新实例（原实例已收口）时，toast 必须**照实说** —— 人以为复原了，
+// 实际这单进了一个同合并键的新实例，不说的话这件事无从察觉。
+async function doMergeBack() {
+  fbBusy.value = true;
+  try {
+    const r = await api.mergeBackTicket(detail.value.id, mergeBackReason.value.trim());
+    let msg = r.target_is_orig ? '已并回原实例' : '原实例已收口，已并回同合并键的实例';
+    if (r.reopened_orig) msg += '（原实例已重开）';
+    if (r.revoked_marks) msg += `；已撤销 ${r.revoked_marks} 条拆分排斥`;
+    toast(msg);
+    mergeBackOpen.value = false;
+    mergeBackReason.value = '';
+    const fresh = await api.getTicket(detail.value.id);
+    detail.value = fresh.ticket || fresh;
+    await Promise.all([
+      loadIncident(detail.value.incident_id),
+      loadFeedback(detail.value.id),
+      api.ticketEvents(detail.value.id).then((e) => { events.value = e.events || []; }),
+    ]);
+  } catch (e) {
+    toast(e.message || '并回失败', 'bad');
   } finally {
     fbBusy.value = false;
   }
@@ -497,6 +529,10 @@ const KIND_META = {
   // core_ticket_events 写过（它只落在 core_merge_feedback 表）。加一条
   // 永远走不到的分支，比不加以后更难查。
   split: { label: '拆出实例', cls: 'warn' },
+  // 并回（迁移 0052 的 kind，feedback_api.go 的并回事务真的往时间线写它）。
+  // 与 split 必须用不同的标签与颜色：两者方向相反，
+  // 都显示成「拆」或都显示成中性会让人看不出这张单是刚被拆走还是刚被收回。
+  merge_back: { label: '并回实例', cls: 'ok' },
   rca: { label: 'AI 分析', cls: 'run' },
   rca_failed: { label: 'AI 失败', cls: 'warn' },
   rca_accepted: { label: 'AI 采纳', cls: 'ok' },
@@ -734,7 +770,16 @@ watch(
           <span class="pill bad">{{ f.kind === 'merge_wrong' ? '并错了' : '拆分排斥' }}</span>
           <span class="tiny">{{ f.reason }}</span>
           <span class="tiny dim">{{ f.reported_by }}</span>
-          <button v-if="f.kind !== 'split_off'" class="btn ghost sm" :disabled="fbBusy" @click="revokeMark(f)">撤销</button>
+          <!-- split_off 不能单独撤销（撤了排斥但单还在外面，下一条告警会
+               静默并回去）。唯一的正确撤销方式是**并回实例**：它把
+               归属与排斥一起处理，所以这里给的是「并回」而不是「撤销」。 -->
+          <button v-if="f.kind === 'split_off' && can('alert:silence')" class="btn sm"
+                  :disabled="fbBusy" @click="mergeBackOpen = true">并回实例</button>
+          <button v-else-if="f.kind !== 'split_off'" class="btn ghost sm" :disabled="fbBusy" @click="revokeMark(f)">撤销</button>
+        </div>
+        <div class="tiny dim">
+          并回 = 撤销拆分并让该告警重新可归并（排斥记录一并撤销）；
+          拆分本身的排斥不能在别处单独撤销。
         </div>
       </div>
 
@@ -1060,6 +1105,37 @@ watch(
           <div class="mf">
             <button class="btn ghost sm" @click="splitOpen = false">取消</button>
             <button class="btn sm" :disabled="fbBusy" @click="doSplit">拆出</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 并回实例（US-105 反向入口）：拆分可逆。设归属 + 撤销排斥。 -->
+    <Transition name="md">
+      <div v-if="mergeBackOpen" class="modal-bg" @click.self="mergeBackOpen = false">
+        <div class="modal" role="dialog" aria-modal="true">
+          <h3>并回故障实例</h3>
+          <div class="mb">
+            <p class="tiny">
+              撤销这张单的拆分，让它重新属于故障实例。
+              平台会同时<b>撤销拆分时记下的排斥记录</b> —— 只改归属不撤排斥的话，
+              同一告警仍会被挡在实例外（排斥在建单之前判定），
+              单看着并回去了、实际却再也吸不到这条告警。
+            </p>
+            <p class="tiny dim">
+              如果拆分时的原实例已经收口（拆空后关闭），
+              平台会并回<b>同一个合并键的现有实例</b>；没有的话则重开原实例。
+              并进了别的实例时会照实告诉你。
+            </p>
+            <div class="fld">
+              <label for="mb-reason">改口理由（建议写）</label>
+              <textarea id="mb-reason" v-model="mergeBackReason" rows="3"
+                        placeholder="例如：它和这次的 DB 超时确实是同一件事，刚才拆错了" />
+            </div>
+          </div>
+          <div class="mf">
+            <button class="btn ghost sm" @click="mergeBackOpen = false">取消</button>
+            <button class="btn sm" :disabled="fbBusy" @click="doMergeBack">并回</button>
           </div>
         </div>
       </div>

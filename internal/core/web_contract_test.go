@@ -71,6 +71,17 @@ func TestWebDomainCapMatchesBackend(t *testing.T) {
 // 取"最后一个出现的"约束：迁移是顺序执行的，后者覆盖前者。
 func ticketEventKindsFromMigration(t *testing.T) map[string]bool {
 	t.Helper()
+	last := lastTicketKindConstraint(t)
+	allowed := map[string]bool{}
+	for _, m := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(last, -1) {
+		allowed[m[1]] = true
+	}
+	return allowed
+}
+
+// lastTicketKindConstraint 返回最后一个（也就是当前生效的）CHECK 约束正文。
+func lastTicketKindConstraint(t *testing.T) string {
+	t.Helper()
 	files, err := os.ReadDir("../../internal/platform/db/migrations")
 	if err != nil {
 		t.Fatalf("读迁移目录失败: %v", err)
@@ -83,25 +94,108 @@ func ticketEventKindsFromMigration(t *testing.T) map[string]bool {
 	}
 	sort.Strings(names) // 文件名以 4 位序号开头，字典序 = 执行序
 
+	// 只认 **core_ticket_events** 的 kind 约束。不能用一个宽的
+	// `CHECK (kind IN (...))`：core_incident_edges / core_merge_feedback
+	// / core_fault_branches 都有同形的约束（值完全不同），宽匹配会把
+	// 别的表的集合当成"上一版"，报出一堆假缺失（本次第一版就踩了）。
 	re := regexp.MustCompile(`(?s)CHECK \(kind IN \((.*?)\)\)`)
+	named := regexp.MustCompile(`(?s)core_ticket_events_kind_check\s+CHECK \(kind IN \((.*?)\)\)`)
+	initial := regexp.MustCompile(`(?s)CREATE TABLE IF NOT EXISTS core_ticket_events(.*?)\);`)
+
 	var last string
 	for _, n := range names {
 		b, err := os.ReadFile("../../internal/platform/db/migrations/" + n)
 		if err != nil {
 			t.Fatalf("读 %s 失败: %v", n, err)
 		}
-		if m := re.FindStringSubmatch(string(b)); m != nil {
+		s := string(b)
+		if m := named.FindStringSubmatch(s); m != nil {
 			last = m[1]
+			continue
+		}
+		// 0007 是建表语句里的内联约束（还没有名字），它是基线。
+		if m := initial.FindStringSubmatch(s); m != nil {
+			if k := re.FindStringSubmatch(m[1]); k != nil {
+				last = k[1]
+			}
 		}
 	}
 	if last == "" {
 		t.Fatal("找不到任何 core_ticket_events.kind 的 CHECK 约束 —— 迁移结构变了要改这个测试")
 	}
-	allowed := map[string]bool{}
-	for _, m := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(last, -1) {
-		allowed[m[1]] = true
+	return last
+}
+
+// TestTicketEventKindConstraintIsMonotonic 钉住"改约束时不许丢掉已有值"。
+//
+// 这是本次（0052 加 merge_back）真实踩到的坑：写新迁移时凭记忆/照抄上一版
+// 的 kind 列表，而真正"上一版"是**更晚**的那个迁移 —— 我照抄了 0047，
+// 于是 0048 才加进去的 'claim_request' 被静默删掉。后果是订阅者点
+// 「申请接手」时写事件报约束冲突（用户看到 500），而所有编译、vet、
+// 现有测试全绿 —— 没有任何东西会主动提醒。
+//
+// 每个"加 kind"的迁移都必须让约束**单调增长**：新集合 ⊇ 旧集合。
+// 这条测试逐版本比对，专门抓"某一次改列表时抄错了版本"。
+func TestTicketEventKindConstraintIsMonotonic(t *testing.T) {
+	files, err := os.ReadDir("../../internal/platform/db/migrations")
+	if err != nil {
+		t.Fatalf("读迁移目录失败: %v", err)
 	}
-	return allowed
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".sql") {
+			names = append(names, f.Name())
+		}
+	}
+	sort.Strings(names)
+
+	// 与 lastTicketKindConstraint 同源：只认 core_ticket_events 的约束，
+	// 否则会把别的表（edges / merge_feedback / fault_branches）的 kind
+	// 列表当成同一序列比对，报出一堆假缺失。
+	re := regexp.MustCompile(`(?s)core_ticket_events_kind_check\s+CHECK \(kind IN \((.*?)\)\)`)
+	initial := regexp.MustCompile(`(?s)CREATE TABLE IF NOT EXISTS core_ticket_events(.*?)\);`)
+	inline := regexp.MustCompile(`(?s)CHECK \(kind IN \((.*?)\)\)`)
+	kindRe := regexp.MustCompile(`'([a-z_]+)'`)
+
+	var prev map[string]bool
+	var prevFile string
+	for _, n := range names {
+		b, err := os.ReadFile("../../internal/platform/db/migrations/" + n)
+		if err != nil {
+			t.Fatalf("读 %s 失败: %v", n, err)
+		}
+		s := string(b)
+		var body string
+		if m := re.FindStringSubmatch(s); m != nil {
+			body = m[1]
+		} else if m := initial.FindStringSubmatch(s); m != nil {
+			if k := inline.FindStringSubmatch(m[1]); k != nil {
+				body = k[1]
+			}
+		}
+		if body == "" {
+			continue
+		}
+		cur := map[string]bool{}
+		for _, k := range kindRe.FindAllStringSubmatch(body, -1) {
+			cur[k[1]] = true
+		}
+		if prev != nil {
+			var dropped []string
+			for k := range prev {
+				if !cur[k] {
+					dropped = append(dropped, k)
+				}
+			}
+			if len(dropped) > 0 {
+				sort.Strings(dropped)
+				t.Errorf("%s 的 kind 列表比 %s 少了 %v —— 改约束必须照抄**上一版**再追加，"+
+					"不能从更早的版本抄（会静默丢掉后来加的值，写库时才报约束冲突）",
+					n, prevFile, dropped)
+			}
+		}
+		prev, prevFile = cur, n
+	}
 }
 
 // 前端的时间线 kind 映射必须覆盖**后端真的会写进时间线**的那些 kind。

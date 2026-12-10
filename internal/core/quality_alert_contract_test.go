@@ -37,6 +37,14 @@ func readCoreFile(t *testing.T, name string) string {
 //
 // 剥注释是必须的：被断言的代码附近正写着"必须调用 X"这类注释，
 // 拿注释判会假阳性 —— 把"写清楚为什么"的人罚一遍。
+//
+// 目标函数是文件里**最后一个顶层声明**时，"下一个顶层声明"不存在，
+// 此时以文件末尾为界。这不是放宽而是把边界说准：最后一个函数本来就没有
+// 下界可切，之前直接 Fatal 会让"想在文件末尾加函数来断言"变成必须
+// 把函数往中间插 —— 一个与断言目的无关的排版约束。
+// 把 `\ntype ` / `\nvar ` 也当作边界（不只看 `\nfunc `），
+// 否则末尾的 var/type 声明会被算进上一个函数的函数体里，断言可能命中
+// 它们而假阳性。
 func funcBody(t *testing.T, src, signature string) string {
 	t.Helper()
 	start := strings.Index(src, signature)
@@ -44,11 +52,13 @@ func funcBody(t *testing.T, src, signature string) string {
 		t.Fatalf("找不到 %s —— 名字改了的话这个测试必须跟着改，别让它静默失效", signature)
 	}
 	rest := src[start:]
-	end := strings.Index(rest[1:], "\nfunc ")
-	if end < 0 {
-		t.Fatal("找不到下一个顶层函数")
+	end := len(rest)
+	for _, marker := range []string{"\nfunc ", "\ntype ", "\nvar "} {
+		if i := strings.Index(rest[1:], marker); i >= 0 && i+1 < end {
+			end = i + 1
+		}
 	}
-	return stripLineComments(rest[:end+1])
+	return stripLineComments(rest[:end])
 }
 
 // TestSweepIsActuallyStarted 断言扫描循环真的挂在 Server.Start 上。

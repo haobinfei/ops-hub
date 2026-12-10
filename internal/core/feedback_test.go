@@ -245,3 +245,159 @@ func TestSplitReasonIncludesNote(t *testing.T) {
 		t.Fatalf("人工写的理由必须保留进最终文案（复盘全靠它），得到 %q", r)
 	}
 }
+
+// ---- 重新并回的目标选择（US-105 后半的反向入口）----
+//
+// 这一组测试的重点不是"能并回去"，而是**目标选得对不对**：
+// 目标选错了不会报错，只会把单并进一个不相干的实例 —— 页面看着"并回去了"，
+// 实际这单从此挂在一个错误的故障下，而没有任何迹象。
+
+func TestPlanMergeBackRefusesWhenAlreadyInIncident(t *testing.T) {
+	// 已经在实例里 → 一律拒绝，不管别的参数多"正常"。
+	// 这条挡的是"另一个人刚并过、我又点了一次"：允许的话会把同一个指纹
+	// 重复计入 alert_count（或把它塞进一个不同的实例）。
+	for _, orig := range []string{"i-orig", ""} {
+		for _, st := range []string{"open", "resolved", "closed", ""} {
+			p := PlanMergeBack("t1", "i-curr", orig, st, "i-live")
+			if p.OK {
+				t.Fatalf("单已在实例里必须拒绝（orig=%q status=%q），得到 %+v", orig, st, p)
+			}
+			if p.Refuse != MergeBackRefuseHasIncident {
+				t.Fatalf("拒绝理由应为「已在实例里」，得到 %q", p.Refuse)
+			}
+		}
+	}
+}
+
+func TestPlanMergeBackRefusesWithoutSplitRecord(t *testing.T) {
+	// 没有 split_off 记录（原实例 id 为空）→ 不知道并回**哪个**实例，必须拒绝。
+	// 猜一个实例比拒绝更糟：并错了人看不出来。
+	p := PlanMergeBack("t1", "", "", "open", "i-live")
+	if p.OK {
+		t.Fatal("没有拆分记录时不能猜一个实例并进去")
+	}
+	if p.Refuse != MergeBackRefuseNoSplit {
+		t.Fatalf("拒绝理由应为「没有拆分记录」，得到 %q", p.Refuse)
+	}
+}
+
+func TestPlanMergeBackRefusesWhenOrigGone(t *testing.T) {
+	p := PlanMergeBack("t1", "", "i-orig", "", "")
+	if p.OK {
+		t.Fatal("原实例已不存在时不能并回")
+	}
+	if p.Refuse != MergeBackRefuseOrigGone {
+		t.Fatalf("拒绝理由应为「原实例已不存在」，得到 %q", p.Refuse)
+	}
+}
+
+func TestPlanMergeBackPrefersLiveInstanceWithSameKey(t *testing.T) {
+	// 关键场景：原实例已 closed（收口），同键已另建了新实例。
+	// 必须并进**新实例**，不能重开旧实例 —— 重开旧实例会撞
+	// `(merge_key) WHERE status <> 'closed'` 唯一索引。
+	p := PlanMergeBack("t1", "", "i-orig", "closed", "i-new")
+	if !p.OK {
+		t.Fatalf("原实例已收口且同键有新实例时应当能并回，得到 %+v", p)
+	}
+	if p.TargetIncidentID != "i-new" {
+		t.Fatalf("必须并进同键的新实例，得到 %q", p.TargetIncidentID)
+	}
+	if p.TargetIsOrig {
+		t.Fatal("目标是新实例，TargetIsOrig 必须为 false")
+	}
+	if p.ReopenOrig {
+		t.Fatal("目标不是原实例，绝不该重开原实例（那会同时占两个同键槽位）")
+	}
+}
+
+func TestPlanMergeBackReopensOrigWhenOnlyOne(t *testing.T) {
+	// 原实例 closed、同键没有别的实例 → 重开原实例。
+	for _, st := range []string{"closed", "resolved"} {
+		p := PlanMergeBack("t1", "", "i-orig", st, "")
+		if !p.OK {
+			t.Fatalf("status=%q 且同键无他实例时应能并回，得到 %+v", st, p)
+		}
+		if p.TargetIncidentID != "i-orig" || !p.TargetIsOrig {
+			t.Fatalf("目标是原实例，得到 %+v", p)
+		}
+		if !p.ReopenOrig {
+			t.Fatalf("status=%q 不是 open，必须标记需要重开", st)
+		}
+	}
+}
+
+func TestPlanMergeBackBackToOpenOrigWithoutReopen(t *testing.T) {
+	// 原实例仍 open 且它自己就是那个"未关闭实例" → 并回它，且**不重开**
+	// （重开是无谓写操作，且会把 resolved_at/closed_at 清掉）。
+	p := PlanMergeBack("t1", "", "i-orig", "open", "i-orig")
+	if !p.OK {
+		t.Fatalf("原实例仍开着时应能并回，得到 %+v", p)
+	}
+	if p.TargetIncidentID != "i-orig" || !p.TargetIsOrig {
+		t.Fatalf("目标应是原实例，得到 %+v", p)
+	}
+	if p.ReopenOrig {
+		t.Fatal("原实例已是 open，不该重开")
+	}
+}
+
+func TestPlanMergeBackResolvedOrigNeedsReopen(t *testing.T) {
+	// resolved 的实例**仍占着唯一槽位**（索引谓词是 status <> 'closed'），
+	// 所以它不会出现在"同键新实例"里，也必须被重开才能接收告警。
+	p := PlanMergeBack("t1", "", "i-orig", "resolved", "i-orig")
+	if !p.OK {
+		t.Fatalf("resolved 的原实例应能并回，得到 %+v", p)
+	}
+	if !p.ReopenOrig {
+		t.Fatal("resolved 的原实例必须重开为 open，否则新告警会被唯一槽位卡住")
+	}
+}
+
+func TestPlanMergeBackRefusesUnknownStatus(t *testing.T) {
+	// 状态取值不在预期集合内 → 宁可拒绝，也不猜目标。
+	p := PlanMergeBack("t1", "", "i-orig", "weird", "")
+	if p.OK {
+		t.Fatalf("未知状态时不该猜一个目标并进去，得到 %+v", p)
+	}
+	if p.Refuse != MergeBackRefuseAmbiguous {
+		t.Fatalf("拒绝理由应为「无法唯一确定目标」，得到 %q", p.Refuse)
+	}
+}
+
+func TestPlanMergeBackNeverTargetsEmpty(t *testing.T) {
+	// 兜底性质：任何 OK=true 的结果都必须有一个非空目标实例。
+	// 目标为空会让 UPDATE ... SET incident_id = NULL 把单又"拆"了一次，
+	// 而且这次连排斥记录都不写（并回撤销了它）—— 最坏的一种静默失效。
+	cases := [][5]string{
+		{"t", "", "i-orig", "open", "i-orig"},
+		{"t", "", "i-orig", "closed", ""},
+		{"t", "", "i-orig", "closed", "i-new"},
+		{"t", "", "i-orig", "resolved", "i-new"},
+		{"t", "", "i-orig", "resolved", ""},
+	}
+	for i, c := range cases {
+		p := PlanMergeBack(c[0], c[1], c[2], c[3], c[4])
+		if !p.OK {
+			continue
+		}
+		if strings.TrimSpace(p.TargetIncidentID) == "" {
+			t.Fatalf("case %d 判定为可并回，却没有目标实例：%+v", i, p)
+		}
+	}
+}
+
+func TestMergeBackReasonNeverTooShort(t *testing.T) {
+	for _, note := range []string{"", "   ", "刚才拆错了"} {
+		r := MergeBackReason(note)
+		if len([]rune(strings.TrimSpace(r))) < 4 {
+			t.Fatalf("并回理由过短（%q）：%q", note, r)
+		}
+	}
+}
+
+func TestMergeBackReasonIncludesNote(t *testing.T) {
+	r := MergeBackReason("它和这次的 DB 超时是同一件事")
+	if !strings.Contains(r, "同一件事") {
+		t.Fatalf("人工写的理由必须保留进最终文案，得到 %q", r)
+	}
+}

@@ -251,6 +251,144 @@ func SplitPlanFor(ticketID, incidentID string, remaining, dropAlerts int) SplitP
 	}
 }
 
+// ---- 重新并回（US-105 后半的反向入口）----
+
+// MergeBackPlan 描述"把一张拆出去的单重新并回实例"要做哪些事。
+//
+// 为什么要有反向入口：拆分做成了**单向门**，人就只敢保守地不用它 ——
+// "拆错了怎么办"没有答案的按钮，等于逼人在点之前先想十秒。
+// 而这个功能的价值恰恰在于"人敢随手纠正引擎"，用不起就等于没有。
+//
+// 但反向入口比正向更容易静默失效，因为**排斥门还在**：拆分时写了
+// split_off 记录，只把 incident_id 设回去而**不撤销那条记录**，下一次
+// 同指纹告警会被排斥门挡住（判定发生在建单之前，读的是排斥表）——
+// 单看着并回去了，实际上这个实例再也不会吸这条告警。页面毫无痕迹。
+// 所以"并回"的定义就是**两件事一起做**：设归属 + 撤销排斥。
+type MergeBackPlan struct {
+	TicketID string
+	// OrigIncidentID 是拆分时记下的原实例（从 split_off 记录里读）。
+	OrigIncidentID string
+	// TargetIncidentID 是实际并进去的实例。与原实例**不一定是同一个**：
+	// 原实例拆空后已收口（closed），此时同 merge_key 可能已经另建了一个
+	// 新实例（部分唯一索引 WHERE status <> 'closed' 只约束"未关闭"），
+	// 并到那个新实例才是正确的宿主。见 PlanMergeBack 的注释。
+	TargetIncidentID string
+	// TargetIsOrig 目标就是原实例（true）还是同键的新实例（false）。
+	// 页面要照实显示"并回了哪个实例"，否则人以为复原了、其实进了别的实例。
+	TargetIsOrig bool
+	// ReopenOrig 需要把原实例从 resolved/closed 重开为 open（只有
+	// "目标是原实例且它不是 open"这一种情况才会是 true）。
+	ReopenOrig bool
+	// OK=false 时 Refuse 说明为什么不能并回（直接回给用户的中文）。
+	OK     bool
+	Refuse string
+}
+
+// 拒绝并回的理由（都写成常量，避免文案与测试各写一份）。
+const (
+	// 单已经在某个实例里 —— 并回是"把拆出去的单收回来"，
+	// 已经在实例里说明这个动作的前提不存在（可能另一个人刚并过）。
+	MergeBackRefuseHasIncident = "这张单已经在某个故障实例里，无需并回"
+	// 找不到未撤销的 split_off 记录：没有"当初拆过"的凭据，
+	// 也就不知道并回**哪个**实例 —— 猜一个实例比不并更糟。
+	MergeBackRefuseNoSplit = "这张单没有可撤销的拆分记录（可能已被并回，或它本就不属于任何实例）"
+	// 原实例已被删除（ON DELETE SET NULL 把 incident_id 置空了）。
+	MergeBackRefuseOrigGone = "拆分时的原实例已不存在，无法并回（请手工指定目标实例）"
+	// 同键已有未关闭实例、但目标无法唯一确定（数据异常，宁可拒绝也不乱并）。
+	MergeBackRefuseAmbiguous = "存在多个同合并键的未关闭实例，无法唯一确定并回目标"
+)
+
+// PlanMergeBack 决定"重新并回"的目标实例。
+//
+// 传参都是**库里读出来的事实**，不在这个函数里查库：
+//
+//	ticketID        被并回的单
+//	curIncidentID   单**当前**的 incident_id（非空即拒绝，见上）
+//	origIncidentID  拆分时记下的原实例 id（split_off 记录的 incident_id）
+//	origStatus      原实例当前状态（""=不存在；open/resolved/closed）
+//	sameKeyLiveID   同 merge_key 且**未关闭**（status<>'closed'）的实例 id
+//
+// 目标选择规则（用户 2026-12-10 拍板"自动选目标"）：
+//
+//	同键有另一个未关闭实例            → 并进那个实例（不重开原实例）
+//	原实例本身仍未关闭（open/resolved）→ 并回原实例；resolved 时重开为 open
+//	原实例已 closed（不占唯一槽位）    → 重开原实例
+//	原实例不存在                       → 拒绝（见 MergeBackRefuseOrigGone）
+//
+// **为什么要区分 resolved 与 closed**：部分唯一索引是
+// `(merge_key) WHERE status <> 'closed'` —— 占位的是**非 closed**，
+// 而 resolved 也算"未关闭"（它是"已恢复但可能复发"的正常态，见
+// ShouldCloseIncident 的注释）。所以 resolved 的实例仍然占着槽位：
+// 它既不会出现在"同键新实例"里，也需要被重开才能接收新告警。
+//
+// **为什么不一律重开原实例**：原实例被 closed 收口后，同键的下一条告警会
+// **正常地建出一个新实例**（这是设计一部分，不是异常）。此时硬去重开原实例
+// 会直接撞唯一索引报错；就算绕开（比如先关掉新的），也会把"人并回"变成
+// "人顺手删掉了一个正常实例" —— 而那个新实例下的单不会跟着走，
+// 它们会凭空失去所属实例。并进已存在的新实例才是语义正确的那件事：
+// 它们本就是同一个故障。
+func PlanMergeBack(ticketID, curIncidentID, origIncidentID, origStatus, sameKeyLiveID string) MergeBackPlan {
+	p := MergeBackPlan{TicketID: ticketID, OrigIncidentID: strings.TrimSpace(origIncidentID)}
+	if strings.TrimSpace(curIncidentID) != "" {
+		p.Refuse = MergeBackRefuseHasIncident
+		return p
+	}
+	orig := p.OrigIncidentID
+	if orig == "" {
+		p.Refuse = MergeBackRefuseNoSplit
+		return p
+	}
+	// origStatus == "" 表示记录里的 incident_id 指向的实例已经不在了。
+	// core_merge_feedback.incident_id 带 FK 且是 ON DELETE SET NULL，
+	// 故正常不会悬空 —— 这里是防御性判断，宁可拒绝也不乱并。
+	st := strings.TrimSpace(origStatus)
+	if st == "" {
+		p.Refuse = MergeBackRefuseOrigGone
+		return p
+	}
+
+	live := strings.TrimSpace(sameKeyLiveID)
+	switch {
+	case live != "" && live != orig:
+		// 同键已有另一个未关闭实例 → 并进它，不动原实例。
+		p.TargetIncidentID = live
+		p.TargetIsOrig = false
+		p.OK = true
+	case live == orig:
+		// 原实例本身还没关闭（open 或 resolved）→ 并回原实例。
+		// resolved 需要重开：不重开的话，新告警进来会被"非 closed 占用槽位"
+		// 卡住（它在 resolved 态下既不能被 live() 当候选，也不允许同键新建）。
+		p.TargetIncidentID = orig
+		p.TargetIsOrig = true
+		p.ReopenOrig = st != "open"
+		p.OK = true
+	case st == "open" || st == "resolved" || st == "closed":
+		// 同键没有别的未关闭实例，且原实例状态已知 → 并回并（必要时）重开它。
+		// open/resolved 落在这里说明库里查不到"同键未关闭实例"，与状态
+		// 自相矛盾（理论上不该发生）：宁可重开一次（幂等写）也不拒绝 ——
+		// 拒绝会让用户卡在一张救不回来的单上。
+		p.TargetIncidentID = orig
+		p.TargetIsOrig = true
+		p.ReopenOrig = st != "open"
+		p.OK = true
+	default:
+		// 状态取值不在预期集合内 —— 数据异常。宁可拒绝，也不猜一个目标并进去。
+		p.Refuse = MergeBackRefuseAmbiguous
+	}
+	return p
+}
+
+// MergeBackReason 是并回时自动记的理由（同时进工单时间线与审计）。
+//
+// 与 SplitReason 同样写成函数：这句话会被反复读到，且它要稳过
+// ValidateFeedback 的 4 字下限（如果以后也走标记表的话）。
+func MergeBackReason(note string) string {
+	if n := strings.TrimSpace(note); n != "" {
+		return "并回：人工判定本单仍属于该故障实例（" + n + "）"
+	}
+	return "并回：人工撤销拆分，本单重新并入故障实例，后续同指纹可正常归并"
+}
+
 // SplitReason 是拆分时自动记的那条理由（会同时进 feedback 与工单时间线）。
 //
 // 写成函数而不是就地拼字符串：这句话以后会被反复读到（复盘时全靠它
