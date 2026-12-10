@@ -122,6 +122,13 @@ type Finding struct {
 	// NeedsReview：已采纳的结论遇上锚点升级，结论可能过时，等人工复核。
 	// 它是**不自动覆盖**这条约束在界面上的落点 —— 必须显眼。
 	NeedsReview bool `json:"needs_review"`
+	// ReviewSkipReason 系统评估过这次锚点升级、判定**无需**复核的理由
+	// （资源/容量类结论，US-404 / 决策 #21）。空 = 没做过这个判断。
+	//
+	// 必须暴露到前端：豁免是系统主动做的一个判断，页面要说清「这条结论
+	// 系统看过，判的是资源/容量类，所以没标待复核」—— 只显示「什么都没发生」
+	// 的话，值班人分不清是判过还是漏了。它与 NeedsReview 互斥。
+	ReviewSkipReason string `json:"review_skip_reason"`
 	// AlertCount 本次调查冻结的告警条数（alert_snapshot 的长度）。
 	// 单独给一个数是为了让列表页不必解析整个快照就能显示「基于 N 条告警」。
 	AlertCount int `json:"alert_count"`
@@ -305,7 +312,7 @@ func (s *Service) eligibleSeverities() []string {
 const findingCols = `id::text, ticket_id::text, trigger, status, model, analysis, evidence, error,
                      duration_ms, requested_by, started_at, finished_at, accepted_by, accepted_at,
                      alert_snapshot, verdict, stale, rerun_reason, rerun_of::text, needs_review,
-                     jsonb_array_length(alert_snapshot)`
+                     review_skip_reason, jsonb_array_length(alert_snapshot)`
 
 func scanFinding(row pgx.Row) (*Finding, error) {
 	var f Finding
@@ -314,7 +321,8 @@ func scanFinding(row pgx.Row) (*Finding, error) {
 	err := row.Scan(&f.ID, &f.TicketID, &f.Trigger, &f.Status, &f.Model, &f.Analysis,
 		&evidence, &f.Error, &f.DurationMs, &f.RequestedBy, &f.StartedAt, &f.FinishedAt,
 		&f.AcceptedBy, &f.AcceptedAt, &snapshot, &f.Verdict,
-		&f.Stale, &f.RerunReason, &rerunOf, &f.NeedsReview, &f.AlertCount)
+		&f.Stale, &f.RerunReason, &rerunOf, &f.NeedsReview, &f.ReviewSkipReason,
+		&f.AlertCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -430,9 +438,20 @@ func (s *Service) trigger(ctx context.Context, ticketID, trigger, actor string, 
 	}
 
 	var id string
+	// anchor_up_seen 必须在这里也记上（enqueueNew / enqueueRerun 都记了）。
+	//
+	// 漏了它的后果不是「少一次重跑」而是「多一堆假待复核」：默认 0 意味着
+	// 「这条调查看到的锚点升级次数是 0」，而只要这单挂着的实例升级过一次，
+	// 下一轮 rerunDue 就会判成 anchorUp = true —— 手动重跑刚出来的结论立刻
+	// 被标「待复核」，值班人点「重新分析」又触发同样的循环。
+	// 判据是「与这次调查看到的比」，所以每一条新建的调查都得记下它看到的基准。
 	err = s.db.QueryRow(ctx, `
-		INSERT INTO rca_finding (ticket_id, trigger, model, requested_by, status, not_before, started_at)
-		VALUES ($1, $2, $3, $4, 'pending', $5, now()) RETURNING id::text`,
+		INSERT INTO rca_finding (ticket_id, trigger, model, requested_by, status, not_before, started_at,
+		                         anchor_up_seen)
+		VALUES ($1, $2, $3, $4, 'pending', $5, now(),
+		        COALESCE((SELECT anchor_up_count FROM core_incidents i
+		                  WHERE i.id = (SELECT t.incident_id FROM core_tickets t WHERE t.id = $1)), 0))
+		RETURNING id::text`,
 		ticketID, trigger, s.cfg.Model, actor, notBefore).Scan(&id)
 	if err != nil {
 		// 唯一索引冲突 = 已经有调查在排队或在跑。

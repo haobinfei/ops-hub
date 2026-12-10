@@ -117,6 +117,12 @@ func waitForSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			   AND EXISTS (SELECT 1 FROM information_schema.columns
 			               WHERE table_name = 'rca_finding'
 			                 AND column_name = 'anchor_up_seen')
+			   -- #10 复核豁免：review_skip_reason 缺了，扫描里那个
+			   -- review_skip_reason <> '' 的判定整轮报错，
+			   -- 表现为「锚点升级后再也不标待复核、也不记录豁免」
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'review_skip_reason')
 			   -- #9 锚点计数：重跑判定「锚点升级过没有」要读它
 			   AND EXISTS (SELECT 1 FROM information_schema.columns
 			               WHERE table_name = 'core_incidents'

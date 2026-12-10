@@ -37,6 +37,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
@@ -52,6 +53,10 @@ type rerunCandidate struct {
 	LastFindingID string
 	LastStatus    string
 	LastAccepted  bool
+	// LastConclusion 已采纳那条结论的文本（rca_finding.analysis）。
+	// 场景 E 的锚点升级要用它判结论类型（US-404 的豁免分支）。
+	// 未采纳时为轮询 SQL 的 '' 兜底 —— 不参与判定，见 classifyConclusion。
+	LastConclusion string
 	// LastStartedAt / LastAnchorUp 是「上次调查时的基准」，
 	// 与当前值比对才知道变没变。
 	LastStartedAt time.Time
@@ -77,12 +82,13 @@ func (s *Service) scanRerunCandidates(ctx context.Context) []rerunCandidate {
 		WITH last_finding AS (
 			SELECT DISTINCT ON (ticket_id)
 			       ticket_id, id, status, (accepted_at IS NOT NULL) AS accepted,
-			       started_at, COALESCE(anchor_up_seen, 0) AS anchor_up_seen
+			       analysis, started_at, COALESCE(anchor_up_seen, 0) AS anchor_up_seen
 			FROM rca_finding
 			ORDER BY ticket_id, started_at DESC, id DESC
 		)
 		SELECT t.id::text,
 		       COALESCE(f.id::text, ''), COALESCE(f.status, ''), COALESCE(f.accepted, false),
+		       COALESCE(f.analysis, ''),
 		       COALESCE(f.started_at, to_timestamp(0)), COALESCE(f.anchor_up_seen, 0),
 		       COALESCE(i.anchor_up_count, 0),
 		       COALESCE(a.max_seen, to_timestamp(0)),
@@ -118,8 +124,8 @@ func (s *Service) scanRerunCandidates(ctx context.Context) []rerunCandidate {
 	for rows.Next() {
 		var c rerunCandidate
 		if err := rows.Scan(&c.TicketID, &c.LastFindingID, &c.LastStatus, &c.LastAccepted,
-			&c.LastStartedAt, &c.LastAnchorUp, &c.CurAnchorUp, &c.MaxAlertSeen,
-			&c.IncidentID); err != nil {
+			&c.LastConclusion, &c.LastStartedAt, &c.LastAnchorUp,
+			&c.CurAnchorUp, &c.MaxAlertSeen, &c.IncidentID); err != nil {
 			logx.Error("读取 RCA 重跑候选失败", "err", err)
 			continue
 		}
@@ -177,8 +183,8 @@ func (s *Service) markRunningStale(ctx context.Context) {
 //
 // 顺序很重要：
 //  1. 先算 reason（锚点升级优先于普通合并 —— 它决定了已采纳场景走 review 还是 skip）
-//  2. 再问 RerunActionFor「这种情况该做什么」
-//  3. 最后过预算（review/skip 不消耗模型，不占配额）
+//  2. 再问 RerunActionFor「这种情况该做什么」（带上已采纳结论的文本，判类型）
+//  3. 最后过预算（review/skip/exempt 不消耗模型，不占配额）
 func (s *Service) decideRerun(ctx context.Context, c rerunCandidate, b Budget) {
 	anchorUp := c.CurAnchorUp > c.LastAnchorUp
 	reason := ReasonMerge
@@ -191,26 +197,70 @@ func (s *Service) decideRerun(ctx context.Context, c rerunCandidate, b Budget) {
 		return
 	}
 
-	action := RerunActionFor(LatestState{
-		Status:    c.LastStatus,
-		Accepted:  c.LastAccepted,
-		StartedAt: c.LastStartedAt,
+	// 传结论原文，由纯函数自己判类型 —— 不在这里先判再传类型，
+	// 否则「用什么依据判结论类型」就多了一个可能被改动的实现点。
+	dec := RerunActionFor(LatestState{
+		Status:     c.LastStatus,
+		Accepted:   c.LastAccepted,
+		StartedAt:  c.LastStartedAt,
+		Conclusion: c.LastConclusion,
 	}, RerunTrigger{Reason: reason, AnchorUp: anchorUp, At: time.Now()})
 
-	switch action {
+	switch dec.Action {
 	case RerunSkip:
 		return
 
 	case RerunReview:
-		// 已采纳 + 锚点升级：标待复核，绝不自动重跑（US-404）。
-		// 幂等：已经标过的不再刷时间戳，否则页面上「何时开始待复核」会一直变。
-		if _, err := s.db.Exec(ctx, `
-			UPDATE rca_finding SET needs_review = true, rerun_reason = $2
-			WHERE id = $1 AND needs_review = false`, c.LastFindingID, reason); err != nil {
+		// 已采纳 + 锚点升级 + 非资源类结论：标待复核，绝不自动重跑（US-404）。
+		//
+		// 幂等靠 WHERE needs_review = false，**并且只在真的改了行时才写时间线**。
+		// 这一点必须和 UPDATE 绑在一起：worker 每 5 秒一轮，而「锚点升级」这个
+		// 条件在基准推进之前每一轮都成立 —— 只靠 WHERE 幂等、时间线却无条件写，
+		// 结果是每轮往工单时间线里塞一条一样的评论，几分钟就能把时间线刷爆，
+		// 值班人只能把整条时间线无视掉（连同里面真正重要的记录）。
+		//
+		// review_skip_reason 一并清掉：系统改主意要人看了，之前那句「已评估
+		// 无需复核」必须收回 —— 留着会让页面同时显示「待复核」和「无需复核」。
+		tag, err := s.db.Exec(ctx, `
+			UPDATE rca_finding
+			SET needs_review = true, review_skip_reason = '', rerun_reason = $2
+			WHERE id = $1 AND needs_review = false`, c.LastFindingID, reason)
+		if err != nil {
 			logx.Error("标记结论待复核失败", "err", err, "finding", c.LastFindingID)
+			return
 		}
+		if tag.RowsAffected() == 0 {
+			return // 已经标过（或已被别的副本标过）
+		}
+		noteNeedsReview(ctx, s.tickets, c)
+		return
+
+	case RerunReviewExempt:
+		// 已采纳 + 锚点升级 + 资源/容量类结论：判定无需复核。
+		//
+		// 必须留痕（review_skip_reason + 时间线），**不能当成 RerunSkip 静默跳过**：
+		// 静默的话值班人看到锚点升级却没收到任何东西，分不清这是「系统判定过
+		// 不用看」还是「系统漏了」——「不知道就什么都不做」在这里正是要避免的
+		// 静默失效。豁免是系统主动做的判断，判断本身要可审计、可反驳。
+		//
+		// 幂等同上，且**不撤销**已有的 needs_review：万一这条结论此前已被标过
+		// 待复核（比如人在其间隔着看过），不能因为这次判成资源类就把提醒抹掉
+		// —— 提醒只能由人回应（点「重新分析」时清，见 Service.Trigger）。
+		tag, err := s.db.Exec(ctx, `
+			UPDATE rca_finding
+			SET review_skip_reason = $2, rerun_reason = $3
+			WHERE id = $1 AND review_skip_reason = ''`,
+			c.LastFindingID, dec.ExemptReason, reason)
+		if err != nil {
+			logx.Error("记录复核豁免失败", "err", err, "finding", c.LastFindingID)
+			return
+		}
+		if tag.RowsAffected() == 0 {
+			return // 这套升级已经评估过
+		}
+		logx.Infof("锚点升级但判定无需复核 ticket=%s finding=%s", c.TicketID, c.LastFindingID)
 		_ = s.tickets.SystemEvent(ctx, c.TicketID, "comment",
-			"锚点已升级，已采纳的根因结论待复核（未自动覆盖）")
+			"锚点已升级，但"+dec.ExemptReason)
 		return
 
 	case RerunReuse:
@@ -242,6 +292,23 @@ func (s *Service) decideRerun(ctx context.Context, c rerunCandidate, b Budget) {
 		}
 		s.enqueueRerun(ctx, c, reason)
 	}
+}
+
+// noteNeedsReview 往工单时间线写「结论待复核」。
+//
+// 单独抽出来而不是写在 switch 分支里，是为了让它**紧跟在
+// 「本次真的新标了一条待复核」这个条件后面**：调用点必须已经确认
+// RowsAffected() > 0 才调它（见 decideRerun 的注释）。否则 worker 每 5 秒
+// 一轮，条件恒真的那几轮会把同一条评论反复塞进时间线。
+//
+// 传 *ticket.Store 而不是用 s.tickets：这样它是「写时间线」这一个动作，
+// 测试可以只看这个函数的调用点有没有被行数判断护住。
+func noteNeedsReview(ctx context.Context, ts *ticket.Store, c rerunCandidate) {
+	if ts == nil {
+		return
+	}
+	_ = ts.SystemEvent(ctx, c.TicketID, "comment",
+		"锚点已升级，已采纳的根因结论待复核（未自动覆盖）")
 }
 
 // enqueueRerun 插一条新的 pending 调查，并把它挂到上一次调查上（供快照对比）。

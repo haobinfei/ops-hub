@@ -43,8 +43,8 @@ func TestRerunActionForScenarios(t *testing.T) {
 		{"未知状态", LatestState{Status: "something_new"}, tr, RerunSkip},
 	}
 	for _, c := range cases {
-		if got := RerunActionFor(c.st, c.tr); got != c.want {
-			t.Errorf("%s: 期望 %v，得到 %v", c.name, c.want, got)
+		if got := RerunActionFor(c.st, c.tr); got.Action != c.want {
+			t.Errorf("%s: 期望 %v，得到 %v", c.name, c.want, got.Action)
 		}
 	}
 }
@@ -56,14 +56,72 @@ func TestAcceptedConclusionNeverAutoRerun(t *testing.T) {
 	// 除了锚点升级，任何原因都不该让已采纳的结论进入重跑
 	for _, reason := range []string{ReasonMerge, ReasonStaleMakeup, ReasonManual, "莫名其妙的原因"} {
 		got := RerunActionFor(st, RerunTrigger{Reason: reason, At: at("2026-12-09T12:00:00+08:00")})
-		if got != RerunSkip {
-			t.Errorf("原因 %q：已采纳结论不该重跑，得到 %v", reason, got)
+		if got.Action != RerunSkip {
+			t.Errorf("原因 %q：已采纳结论不该重跑，得到 %v", reason, got.Action)
 		}
 	}
 	// 锚点升级也只是「标待复核」，不能是 enqueue —— 那是自动覆盖
 	got := RerunActionFor(st, RerunTrigger{Reason: ReasonAnchorUp, AnchorUp: true, At: at("2026-12-09T12:00:00+08:00")})
-	if got != RerunReview {
-		t.Errorf("锚点升级应标待复核（而非自动重跑），得到 %v", got)
+	if got.Action != RerunReview {
+		t.Errorf("锚点升级应标待复核（而非自动重跑），得到 %v", got.Action)
+	}
+}
+
+// 资源/容量类结论遇到锚点升级 → 判定无需复核（US-404 的「性能/资源类」豁免）。
+//
+// 这是 #10 补的那条「未做」：原来锚点升级一律标待复核，不区分结论类型。
+func TestAnchorUpExemptsResourceConclusions(t *testing.T) {
+	up := RerunTrigger{Reason: ReasonAnchorUp, AnchorUp: true, At: at("2026-12-09T12:00:00+08:00")}
+
+	// 资源类：结论/候选根因里出现容量信号 → 豁免复核，且必须带理由
+	// （不带理由的豁免等于静默跳过，页面上分不清判过没判过）
+	resource := []string{
+		"**结论**：入口集群 CPU 使用率过高，需要扩容\n\n1. 副本数不足，请求都压在同一组 pod 上\n",
+		"**结论**：PG 磁盘水位高\n\n1. 数据盘容量不足，需要扩盘\n",
+		"**结论**：连接池耗尽导致请求排队\n\n1. 连接数达上限（max_connections=100）\n",
+	}
+	for _, text := range resource {
+		got := RerunActionFor(LatestState{Status: "done", Accepted: true, Conclusion: text}, up)
+		if got.Action != RerunReviewExempt {
+			t.Errorf("资源类结论应豁免复核，得到 %v（文本：%s）", got.Action, text)
+		}
+		if got.ExemptReason == "" {
+			t.Errorf("豁免必须带理由，否则页面上分不清判过没判过（文本：%s）", text)
+		}
+	}
+
+	// 机制类：说的是「谁导致谁」→ 照旧标待复核
+	mechanism := []string{
+		"**结论**：redis 集群失联导致全站 5xx\n\n1. redis cluster_state=0，连接被拒\n",
+		"**结论**：网关熔断放大错误\n\n1. circuit breaker open，重试风暴打满入口\n",
+	}
+	for _, text := range mechanism {
+		got := RerunActionFor(LatestState{Status: "done", Accepted: true, Conclusion: text}, up)
+		if got.Action != RerunReview {
+			t.Errorf("机制类结论应标待复核，得到 %v（文本：%s）", got.Action, text)
+		}
+		if got.ExemptReason != "" {
+			t.Errorf("非豁免分支不该给豁免理由（文本：%s）", text)
+		}
+	}
+}
+
+// 判不出类型（老数据 / 自由文本 / 空）时**必须照旧标待复核**。
+//
+// 方向不能反：误判成资源类 = 该复核的没标（值班人拿着可能过时的结论继续处置）；
+// 漏判 = 多看一眼。所以未知一律走安全侧。
+func TestAnchorUpUnknownConclusionStillReviews(t *testing.T) {
+	up := RerunTrigger{Reason: ReasonAnchorUp, AnchorUp: true, At: at("2026-12-09T12:00:00+08:00")}
+	for _, text := range []string{
+		"", // 空（模型没给结论 / 老数据）
+		"这次故障跟容量没关系，是配置写错了",         // 自由文本，无渲染结构
+		"**结论**：\n\n1. 某个说不清的问题\n",  // 结构与关键词都不足
+		"**与历史结论**：冲突（本轮证据推翻了历史候选）", // 只有非结论行
+	} {
+		got := RerunActionFor(LatestState{Status: "done", Accepted: true, Conclusion: text}, up)
+		if got.Action != RerunReview {
+			t.Errorf("判不出类型应照旧标待复核，得到 %v（文本：%q）", got.Action, text)
+		}
 	}
 }
 

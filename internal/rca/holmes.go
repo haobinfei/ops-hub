@@ -334,6 +334,86 @@ var (
 	reEvidenceBlock = regexp.MustCompile(`（[^（）]*(?:(?:（[^（）]*）)[^（）]*)*）\s*$`)
 )
 
+// conclusionParts 从渲染后的分析里抽出的「结论 + 候选根因」（不含证据行）。
+//
+// Structured 表示**识别出了渲染格式**（至少有一行结论或候选根因）。
+// 自由文本（模型没遵守 JSON 契约 / 老数据）时它为 false，且 Conclusion/Causes
+// 都为空 —— 调用方据此决定「原样截断」还是「按结构处理」。
+//
+// 抽成结构体而不是直接拼字符串，是因为有两个用途：
+//   - condenseAnalysis：拼成给人读的摘要（写进 core_tickets.root_cause）
+//   - classifyConclusion：把结论行 + 候选根因行当关键词源（判结论类型）
+//
+// 这两个用途**必须用同一条行判据**：如果各自实现一份「哪一行算结论」，
+// 摘要把某行当证据剔掉了、判定却把它当结论拿去匹配关键词，两边就会不一致，
+// 而页面上看不出任何异常（摘要对、豁免理由错）。所以要拆就拆成它俩共用的。
+type conclusionParts struct {
+	Structured bool
+	Conclusion string
+	Causes     []string
+}
+
+// splitConclusion 按渲染格式切出结论行与候选根因行。
+//
+// 这里**不截断**（截断是各调用方自己的事：摘要受 rootCauseChars 约束，
+// 判定不需要）。causes 里保留完整原文，由调用方决定要不要 stripEvidenceTail
+// 之外的裁剪。
+//
+// 两条剔行规则，都是「一行怎么才算正文」这条判据的一部分：
+//
+//  1. **缩进行一律不是正文**。渲染格式里结论与候选根因都顶格写（`**结论**：`、
+//     `1. `），而证据/验证是缩进的（`   证据：…`）。光靠「前缀是不是证据」
+//     挡不住一种真实情况：模型给的 evidence 字符串里带换行，渲染出来就是
+//     `   证据：第一行` 后面跟一行 `   1. xxx` —— 那一行会被 reCandidateLine
+//     当成候选根因。对摘要来说是多了一段不该有的文字；对 classifyConclusion
+//     来说是**拿证据内容去匹配关键词**，而证据里满地是指标名与 capacity /
+//     resource 字样，足以把一条机制类结论误豁免（该复核的没标 → 危险方向）。
+//     按缩进判，比按前缀判可靠：证据块的续行也一定带缩进。
+//
+//  2. 顶格的「证据：/验证：」行仍按前缀剔（老数据、手写内容里可能是顶格的）。
+//
+// 为什么不用「遇到证据行就开始跳、跳到下一个顶格行」的状态机：那要求行序严格，
+// 而渲染顺序（结论 → 候选1 → 证据 → 验证 → 候选2）下，证据后面紧跟的
+// `   验证：` 也是缩进的，再后面才回到顶格。缩进判据天然覆盖这个结构，
+// 且对「没有证据块的结论」同样成立。
+func splitConclusion(s string) conclusionParts {
+	var out conclusionParts
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return out
+	}
+	for _, line := range strings.Split(s, "\n") {
+		// 缩进行 = 附属内容（证据/验证及其续行），不是结论本身
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		line = strings.TrimSpace(line)
+		if line == "" || isAuxLine(line) || strings.HasPrefix(line, "**建议先验证**") {
+			continue
+		}
+		if m := reConclusionLine.FindStringSubmatch(line); m != nil {
+			out.Conclusion = strings.TrimSpace(m[1])
+			out.Structured = true
+			continue
+		}
+		if m := reCandidateLine.FindStringSubmatch(line); m != nil {
+			c := strings.TrimSpace(m[1])
+			// 匹配上了编号，但内容本身是「证据：/验证：」——老数据、或有人
+			// 手抄结论时把证据也编了号（`1. 证据：capacity 100%`）。
+			// 编号前缀骗过了按前缀剔行的判据，所以这里再按内容拦一道。
+			// 不拦的后果和缩进那条一样：拿证据内容当关键词源。
+			if isAuxLine(c) {
+				continue
+			}
+			if c = stripEvidenceTail(c); c != "" {
+				out.Causes = append(out.Causes, c)
+				out.Structured = true
+			}
+		}
+	}
+	return out
+}
+
 // condenseAnalysis 从渲染后的分析里抽出「结论 + 各条候选根因」，
 // 丢掉证据与验证方法。
 //
@@ -344,37 +424,23 @@ func condenseAnalysis(s string, limit int) string {
 	if s == "" {
 		return ""
 	}
-	var conclusion string
-	var causes []string
-	for _, line := range strings.Split(s, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || isAuxLine(line) || strings.HasPrefix(line, "**建议先验证**") {
-			continue
-		}
-		if m := reConclusionLine.FindStringSubmatch(line); m != nil {
-			conclusion = strings.TrimSpace(m[1])
-			continue
-		}
-		if m := reCandidateLine.FindStringSubmatch(line); m != nil {
-			if c := stripEvidenceTail(strings.TrimSpace(m[1])); c != "" {
-				// 单条限 110 字：三条候选 + 结论要能塞进 rootCauseChars，
-				// 否则最后一条会被总长度截成半句。
-				causes = append(causes, truncate(c, 110))
-			}
-		}
-	}
-	if conclusion == "" && len(causes) == 0 {
+	parts := splitConclusion(s)
+	if !parts.Structured {
 		return truncate(s, limit) // 自由文本：原样截断
 	}
 	var b strings.Builder
-	if conclusion != "" {
-		b.WriteString("结论：" + conclusion + "\n")
+	if parts.Conclusion != "" {
+		b.WriteString("结论：" + parts.Conclusion + "\n")
 	}
-	for i, c := range causes {
-		fmt.Fprintf(&b, "%d. %s\n", i+1, c)
+	for i, c := range parts.Causes {
+		// 单条限 110 字：三条候选 + 结论要能塞进 rootCauseChars，
+		// 否则最后一条会被总长度截成半句。
+		fmt.Fprintf(&b, "%d. %s\n", i+1, truncate(c, 110))
 	}
 	out := strings.TrimSpace(b.String())
 	if out == "" {
+		// Structured 但两段都空（理论上不可达，除非正则改了）——
+		// 退回原样截断，不返回空串：空串会让采纳写进一个空的 root_cause。
 		return truncate(s, limit)
 	}
 	return truncate(out, limit)

@@ -820,6 +820,13 @@ watch(
               重新分析
             </button>
           </div>
+          <!-- 豁免留痕：系统判过这次锚点升级、认为无需复核（资源/容量类结论）。
+               这一条不能省 —— 只显示「什么都没发生」的话，值班人分不清是
+               系统判过不用看，还是系统漏了没提醒。理由里带判据，可以反驳。 -->
+          <div v-else-if="f.review_skip_reason" class="review exempt">
+            <b>这次锚点升级已评估，无需复核</b>
+            <div class="tiny">{{ f.review_skip_reason }}</div>
+          </div>
 
           <div v-if="f.status === 'failed'" class="tiny err">{{ f.error }}</div>
           <template v-else-if="f.analysis">

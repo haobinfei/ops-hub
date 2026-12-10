@@ -36,6 +36,14 @@ const (
 	// RerunReview：有 done 且已采纳，但锚点升级了 —— 不自动重跑，
 	// 标 needs_review 让人来看（场景 E 的例外）。
 	RerunReview RerunAction = "review"
+	// RerunReviewExempt：有 done 且已采纳，锚点也升级了，但结论属资源/容量类
+	// —— 判定**不需要**人复核，写一条豁免理由留痕（US-404 / 决策 #21）。
+	//
+	// 为什么不直接返回 RerunSkip：skip 的含义是「什么都没有发生」，
+	// 而这个分支系统**主动做了一个判断**。两者混成一个动作，页面上就分不清
+	// 「系统评估过、判定不用看」和「系统压根没处理」—— 后者是漏，前者是设计。
+	// 这正是本项目反复栽过的静默失效：状态只有两种却要表达三种含义。
+	RerunReviewExempt RerunAction = "review_exempt"
 )
 
 // 重跑原因。存进 rca_finding.rerun_reason，页面要显示「为什么又跑了一遍」。
@@ -72,6 +80,26 @@ type LatestState struct {
 	Accepted bool
 	// StartedAt：该条的开始时间，用于预算窗口统计。
 	StartedAt time.Time
+	// Conclusion 已采纳那条结论的文本（rca_finding.analysis）。
+	//
+	// 只有 Accepted 为真时才有意义 —— 没采纳的结论本来就会重跑，不需要判类型。
+	// 传原文而不是先判好的类型：判类型是纯函数自己的事（classifyConclusion），
+	// 让调用方先判再传会把「用什么依据判」变成一个可能被各处改动的实现点。
+	Conclusion string
+}
+
+// RerunDecision 一次决策的完整结果。
+//
+// 为什么 action 与 ExemptReason 必须一起返回、而不是让调用方拿到 action 之后
+// 自己再去判一次类型：那样就有两次分类（worker 判一次决定动作、另一次生成理由），
+// 两边只要有一处忘了同步（漏传 conclusion、或改了关键词表只更新一边），
+// 就会出现「动作是豁免、理由是机制类」这种自相矛盾的记录，而页面上看不出来。
+// 一次算完，就是一份判据。
+type RerunDecision struct {
+	Action RerunAction
+	// ExemptReason 仅在 Action == RerunReviewExempt 时非空（写入
+	// rca_finding.review_skip_reason，也进时间线）。
+	ExemptReason string
 }
 
 // RerunActionFor 按 PRD 2.6 的 6 个场景决定动作。
@@ -80,47 +108,56 @@ type LatestState struct {
 //	| B. 有 pending（未开跑）   | 复用该条：刷新 not_before 与 prepared_at
 //	| C. 有 running            | 不打断；标 stale，跑完自动补入队一次
 //	| D. 有 done、未采纳        | 允许重跑，保留历史
-//	| E. 有 done 且已采纳       | 默认不重跑；仅锚点升级时标「结论待复核」
+//	| E. 有 done 且已采纳       | 默认不重跑；锚点升级时按结论类型分流：
+//	|                           |   机制类/未知 → 标「结论待复核」
+//	|                           |   资源/容量类 → 判定无需复核，写豁免理由留痕
 //	| F. running 超时          | 沿用 StartWorker 清理；带 stale 的失败仍补入队
 //
 // F 不在本函数里：超时清理由 StartWorker 负责（进程重启时判「明显已经死了」），
 // 本函数只要保证**failed 状态也能重跑**即可 —— 失败的单重跑是安全的，
 // 没有结论可被覆盖。
-func RerunActionFor(st LatestState, tr RerunTrigger) RerunAction {
+func RerunActionFor(st LatestState, tr RerunTrigger) RerunDecision {
 	switch st.Status {
 	case "":
 		// A：这张单还没有任何调查记录
-		return RerunEnqueue
+		return RerunDecision{Action: RerunEnqueue}
 	case "pending":
 		// B：在排队还没开跑 —— 复用，不要新建第二条
-		return RerunReuse
+		return RerunDecision{Action: RerunReuse}
 	case "running":
 		// C：正在跑。绝不打断：模型调用可能已经烧掉几分钟和不少 token，
 		// 打断它拿不到任何东西；标 stale 让它在写结论后立刻补一次。
-		return RerunMarkStale
+		return RerunDecision{Action: RerunMarkStale}
 	case "done":
 		if !st.Accepted {
 			// D：有结论但没人采纳。重跑安全 —— 历史记录都留着，
 			// 页面用 alert_snapshot 对比「上次 N 条 / 这次 M 条」。
-			return RerunEnqueue
+			return RerunDecision{Action: RerunEnqueue}
 		}
 		// E：结论已被采纳。
 		if tr.AnchorUp {
 			// 唯一的例外：锚点升级意味着「根因类别本身变了」，
 			// 已采纳的结论大概率不再成立。但也只是标出来让人复核 ——
 			// 自动重跑 + 自动覆盖 = 值班人处置完了却不知道系统改了口径。
-			return RerunReview
+			//
+			// 再细分一层（US-404 的「性能/资源类」）：资源/容量类结论的处置
+			// 动作对着容量基线做，不随根因类别变 —— 标待复核的边际价值低，
+			// 且会稀释这个信号（连看两次都是资源类，第三次就不看了）。
+			if v := classifyConclusion(st.Conclusion); v.Class == ConclusionResource {
+				return RerunDecision{Action: RerunReviewExempt, ExemptReason: exemptReason(v)}
+			}
+			return RerunDecision{Action: RerunReview}
 		}
-		return RerunSkip
+		return RerunDecision{Action: RerunSkip}
 	case "failed":
 		// F 的一半：失败的调查可以重跑。没有结论，不存在覆盖问题；
 		// 而且失败往往是模型侧临时问题（超时、方言漂移），值得再试。
-		return RerunEnqueue
+		return RerunDecision{Action: RerunEnqueue}
 	default:
 		// 认不出的状态（未来加了新状态而这里忘了跟）：不动。
 		// 「不知道就什么都不做」比「猜一个」安全 —— 这里最坏是漏一次重跑，
 		// 猜错的代价可能是把已采纳结论覆盖掉。
-		return RerunSkip
+		return RerunDecision{Action: RerunSkip}
 	}
 }
 
@@ -191,6 +228,12 @@ func RerunBudget(now time.Time, autoRuns []time.Time, b Budget) (bool, string) {
 //
 // 不补的情况：结论**已被采纳**。跑完的瞬间人可能已经采纳了这份结论，
 // 立刻再跑一遍并覆盖，等于人刚做的决定被推翻 —— 这种情况转为标待复核。
+//
+// 这条路径**不适用**资源/容量类的豁免（同 RerunActionFor 场景 E 那层细分）。
+// 区别在触发信号：那里是「锚点升级」（根因类别本身变了，是结论前提的定性变化），
+// 这里是「证据仍在变化」—— 对资源类结论来说，证据持续变化更可能意味着
+// 「容量确实在持续恶化」，恰恰值得人再看一眼。把豁免扩到这里是把
+// 「类别变了」和「证据多了」当成一回事，两者对结论的杀伤力不同。
 func ShouldMakeUpAfterRun(stale, accepted bool) (makeUp bool, review bool) {
 	if !stale {
 		return false, false

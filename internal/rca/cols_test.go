@@ -1,6 +1,7 @@
 package rca
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -14,15 +15,61 @@ import (
 //
 // 同 2026-12-09 工单页那次事故（core_tickets 的列清单与 scan 错位）：
 // 纯函数测试对这类结构性错误完全无感，只能靠字面量断言兜。
+// countScanArgs 数出 scanFinding 里 Scan(...) 的实参个数（顶层逗号分隔）。
+//
+// 为什么必须真数而不是写个常量：这个测试的**全部意义**就是「加列时忘了改另一边」。
+// 写死 `const scanArgs = 22` 的话，改动者把列删了、常量没动，测试照样绿 ——
+// 它变成了一句自我实现的断言，什么都不防。（注入验证时实测到了这一点：
+// 删掉一个 Scan 参数，测试仍然通过。）
+//
+// 不追求完整 Go 语法解析，只处理这个函数里的实际形态：实参都是简单标识符
+// （&f.XXX / &evidence / new(...) / 字面量），没有嵌套括号与字符串逗号。
+func countScanArgs(t *testing.T, src string) int {
+	t.Helper()
+	i := strings.Index(src, "func scanFinding(")
+	if i < 0 {
+		t.Fatal("找不到 scanFinding —— 被改名了？这个测试要跟着改")
+	}
+	body := src[i:]
+	j := strings.Index(body, ".Scan(")
+	if j < 0 {
+		t.Fatal("scanFinding 里没有 Scan( 调用")
+	}
+	body = body[j+len(".Scan("):]
+	// 到配对的右括号为止（实参里没有嵌套括号，数第一层即可）
+	depth, end := 1, -1
+	for k, r := range body {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				end = k
+			}
+		}
+		if end >= 0 {
+			break
+		}
+	}
+	if end < 0 {
+		t.Fatal("Scan( 的右括号没找到")
+	}
+	args := 0
+	for _, part := range strings.Split(body[:end], ",") {
+		if strings.TrimSpace(part) != "" {
+			args++
+		}
+	}
+	return args
+}
+
 func TestFindingColsMatchesScan(t *testing.T) {
-	// scanFinding 里的 Scan(...) 实参个数。数错会直接在这里暴露，
-	// 逼着改动者同步 —— 这正是这个测试存在的意义。
-	// （加列时先改这里，测试失败就说明忘了改 scanFinding 或 findingCols。）
-	const scanArgs = 21
 	cols := splitCols(findingCols)
-	if len(cols) != scanArgs {
+	args := countScanArgs(t, readRCASrc(t, "rca.go"))
+	if len(cols) != args {
 		t.Fatalf("findingCols 有 %d 列，scanFinding 扫 %d 个字段 —— 必须同步改",
-			len(cols), scanArgs)
+			len(cols), args)
 	}
 }
 
@@ -39,6 +86,33 @@ func TestFindingColsNullableRerunOf(t *testing.T) {
 func TestFindingColsAlertCountComputed(t *testing.T) {
 	if !strings.Contains(findingCols, "jsonb_array_length(alert_snapshot)") {
 		t.Fatal("alert_count 必须由 jsonb_array_length 算，不能直接取列名")
+	}
+}
+
+// rcad 启动时的列检查必须覆盖 rca_finding 的每个新增列。
+//
+// 不检查的后果是「半上线」：迁移还没跑完，rcad 就起来了，那一轮查询报错、
+// 被 logx.Error 记下然后 return —— 功能静默退化，日志里只有一条错误，
+// 而「重跑」「待复核」「豁免」全都悄无声息地不工作。
+// rca 已经为这个坑付出过一次代价（severity/labels 那次），所以这里钉住新列。
+func TestRCadWaitsForEveryNewColumn(t *testing.T) {
+	src, err := os.ReadFile("../rca/../../cmd/rcad/main.go")
+	if err != nil {
+		// 从 internal/rca 跑测试时路径是 cmd/rcad/main.go
+		src, err = os.ReadFile("../../cmd/rcad/main.go")
+		if err != nil {
+			t.Skipf("读不到 cmd/rcad/main.go（工作目录不在预期位置）: %v", err)
+		}
+	}
+	text := string(src)
+	for _, col := range []string{
+		"stale", "rerun_of", "anchor_up_seen", "review_skip_reason", "anchor_up_count",
+	} {
+		// 检查的是「有一步 SELECT ... column_name = '<col>'」，不是注释里提了就算
+		if !strings.Contains(text, "column_name = '"+col+"'") {
+			t.Errorf("rcad 的 waitForSchema 没有等待列 %s —— "+
+				"半上线时相关查询会整轮静默失败", col)
+		}
 	}
 }
 

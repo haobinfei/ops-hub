@@ -253,6 +253,11 @@ tbody tr:hover{background:var(--surface-2)}
   background:var(--warn-soft);border-radius:var(--r-sm);font-size:var(--fs-cap);line-height:1.6}
 .review b{color:var(--warn)}
 .review .btn{margin-top:6px}
+/* 豁免留痕：系统判过「无需复核」。用中性色而不是警示色 —— 它传达的是
+   「这条不用你看」，染成黄/红反而会把注意力吸过来，与它的作用相反。
+   但必须显示出来：不显示的话就是静默跳过，人分不清判过还是漏了。 */
+.review.exempt{border-left-color:var(--border-2);background:var(--surface-2)}
+.review.exempt b{color:var(--text-2)}
 .evlist{margin:8px 0 0 16px;padding:0;font-size:var(--fs-cap)}
 .evlist li{margin-bottom:6px}
 .break{word-break:break-all;margin-top:2px}
