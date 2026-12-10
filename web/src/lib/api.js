@@ -70,6 +70,22 @@ export const api = {
   // 故障实例（方案 B）：工单详情里显示"这次故障还有哪些单"、合并依据、升级倒计时
   getIncident: (id) => request(`/api/v1/incidents/${id}`),
   listIncidents: (status = 'open') => request(`/api/v1/incidents?status=${status}`),
+  // 人工反馈与拆分（US-702 / US-105）：标记「并错了 / 不该抑制」、把单拆出实例
+  listFeedback: (params = {}) => {
+    const q = new URLSearchParams();
+    if (params.kind) q.set('kind', params.kind);
+    if (params.ticket_id) q.set('ticket_id', params.ticket_id);
+    if (params.incident_id) q.set('incident_id', params.incident_id);
+    if (params.include_revoked) q.set('include_revoked', '1');
+    const s = q.toString();
+    return request('/api/v1/merge-feedback' + (s ? '?' + s : ''));
+  },
+  createFeedback: (payload) =>
+    request('/api/v1/merge-feedback', { method: 'POST', body: JSON.stringify(payload) }),
+  revokeFeedback: (id) => request(`/api/v1/merge-feedback/${id}`, { method: 'DELETE' }),
+  // 拆分：把单从所属实例拆出，并记排斥（同指纹不再并回该实例）
+  splitTicket: (id, reason = '') =>
+    request(`/api/v1/tickets/${id}/split`, { method: 'POST', body: JSON.stringify({ reason }) }),
   ticketEvents: (id) => request(`/api/v1/tickets/${id}/events`),
   ticketRCA: (id) => request(`/api/v1/tickets/${id}/rca`),
   triggerRCA: (id) => request(`/api/v1/tickets/${id}/rca`, { method: 'POST' }),

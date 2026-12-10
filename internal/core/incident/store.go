@@ -36,6 +36,12 @@ func (s *Store) WithGate(l DepLookup) *Store {
 	return s
 }
 
+// WithRepel 注入排斥门（core 侧实现 RepelLookup）：拆分过的单不再并回原实例。
+func (s *Store) WithRepel(l RepelLookup) *Store {
+	s.engine = s.engine.WithRepel(NewRepel(l))
+	return s
+}
+
 func (s *Store) Engine() *Engine { return s.engine }
 
 // Resolve 实现 ticket.IncidentResolver：给定告警算出 incident 并落库。
@@ -44,7 +50,7 @@ func (s *Store) Engine() *Engine { return s.engine }
 // 平局不该硬挑，调用方按"无归属建单"处理，人工在页面上消歧。
 func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (string, bool, error) {
 	alert := Alert{Class: in.Class, Dims: in.Dims, Scope: in.Scope, Dep: in.Dep,
-		Rule: in.Rule, At: in.At}
+		Rule: in.Rule, At: in.At, Fingerprint: in.Fingerprint}
 	d, err := s.Decide(ctx, alert)
 	if err != nil {
 		return "", false, err
@@ -76,6 +82,8 @@ type ResolveAlert struct {
 	Dep   string
 	Rule  string
 	At    time.Time
+	// Fingerprint 只给排斥表用（拆分后的"别再并回来"）。
+	Fingerprint string
 }
 
 // Decide 查活实例并给出归并判断。

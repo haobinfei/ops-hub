@@ -81,6 +81,21 @@ async function loadMetrics() {
         missing_dim_rate: d.health.missing_dim_rate || 0,
         low_confidence: d.health.low_confidence || 0,
         anchor_up_count: d.health.anchor_up_count || 0,
+        split_count: d.health.split_count || 0,
+        // 准确率两项的 rate **故意不做 `|| 0`**：null 表示"没有样本"，
+        // 归成 0 会显示成"误抑制率 0%"（看着很好）或"合并准确率 0%"（看着很糟），
+        // 两种都是谎。模板用 accText() 区分 null 与数值。
+        merge_accuracy: {
+          samples: d.health.merge_accuracy?.samples || 0,
+          wrong: d.health.merge_accuracy?.wrong || 0,
+          rate: d.health.merge_accuracy?.rate ?? null,
+        },
+        silence_accuracy: {
+          effective: d.health.silence_accuracy?.effective || 0,
+          flagged: d.health.silence_accuracy?.flagged || 0,
+          orphaned: d.health.silence_accuracy?.orphaned || 0,
+          rate: d.health.silence_accuracy?.rate ?? null,
+        },
       };
     }
     metrics.value = d;
@@ -103,6 +118,25 @@ const funnel = computed(() => {
     silencedRate: f.alert_events ? f.silenced / f.alert_events : 0,
   };
 });
+
+// accText 把「有样本的率」与「没样本」区分开显示（US-702）。
+//
+// rate 为 null = 窗口内没有任何标记 → 显示"暂无标记"，**不显示 0% 或 100%**。
+// 这是后端 feedback.go 刻意返回 null 的原因，前端不能顺手 `|| 0` 抹掉它 ——
+// 那会让"没人标记"看起来像"一条都没错"，于是永远没人去标记。
+function accText(a, invert = false) {
+  if (!a || a.rate === null || a.rate === undefined) return '暂无标记';
+  const pct = (a.rate * 100).toFixed(a.rate === 1 || a.rate === 0 ? 0 : 1);
+  return `${pct}%`;
+}
+
+// accWarn 给出"这个率是否值得警惕"的等级：'' / 'c-warn' / 'bad'。
+// 合并准确率低于 90% 就已经不健康了（十次合并错一次）；误抑制率反过来，越低越好。
+function accWarn(rate, threshold, invert = false) {
+  if (rate === null || rate === undefined) return '';
+  const bad = invert ? rate > threshold : rate < threshold;
+  return bad ? 'c-warn' : '';
+}
 
 const filteredActive = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
@@ -610,7 +644,7 @@ watch([tplKind, tplSeverity], loadTemplate);
           </div>
           <p class="tiny funnelnote">
             口径：被抑制按「事件发生时刻落在静默窗口内」判定（规则 glob + 团队 + 标签，与建单侧同口径）；
-            被合并目前只算证据孤儿单并入宿主，incident 合并要等 M1。
+            被合并目前只算证据孤儿单并入宿主，incident 合并要看下面「合并准确率」的分母。
             <template v-if="metrics?.health">
               孤儿单未吸收 <b>{{ metrics.health.orphans_open }}</b> 张<template v-if="metrics.health.orphan_oldest_hours">（最久 {{ metrics.health.orphan_oldest_hours.toFixed(1) }} 小时）</template>
               · 触发事件里没打 app_id 的占 {{ (metrics.health.missing_app_rate * 100).toFixed(0) }}%。
@@ -624,7 +658,53 @@ watch([tplKind, tplSeverity], loadTemplate);
             <b :class="metrics.health.missing_dim_rate > 0.2 ? 'c-warn' : ''">{{ (metrics.health.missing_dim_rate * 100).toFixed(0) }}%</b>
             （cluster 是合并硬边界，缺失时引擎静默回退或不合并）
             · 低置信合并（按 namespace 兜底）<b>{{ metrics.health.low_confidence }}</b> 个活实例
-            · 窗口内锚点升级 <b>{{ metrics.health.anchor_up_count }}</b> 次。
+            · 窗口内锚点升级 <b>{{ metrics.health.anchor_up_count }}</b> 次
+            · 拆出实例 <b>{{ metrics.health.split_count }}</b> 张。
+          </p>
+          <!-- 准确率（US-702）：靠人工标记算出来。**没有标记时显示「暂无标记」**
+               而不是 0% / 100% —— 没人标记不等于没问题，这个区别是这组数字
+               可信的前提（后端 rate 因此返回 null，前端不能顺手 || 0）。 -->
+          <div v-if="metrics?.health" class="accrow">
+            <div class="acccell">
+              <div class="acclabel">合并准确率</div>
+              <div class="accval"
+                   :class="accWarn(metrics.health.merge_accuracy.rate, 0.9)">
+                {{ accText(metrics.health.merge_accuracy) }}
+              </div>
+              <div class="accsub">
+                <template v-if="metrics.health.merge_accuracy.samples">
+                  标记「并错了」{{ metrics.health.merge_accuracy.wrong }} 张
+                  / 被并入实例 {{ metrics.health.merge_accuracy.samples }} 张
+                </template>
+                <template v-else>
+                  窗口内没有被并入实例的单，暂无可评价对象
+                </template>
+              </div>
+            </div>
+            <div class="acccell">
+              <div class="acclabel">误抑制率</div>
+              <div class="accval"
+                   :class="accWarn(metrics.health.silence_accuracy.rate, 0.1, true)">
+                {{ accText(metrics.health.silence_accuracy) }}
+              </div>
+              <div class="accsub">
+                <template v-if="metrics.health.silence_accuracy.effective">
+                  标记「不该抑制」{{ metrics.health.silence_accuracy.flagged }} 条
+                  / 压住过事件 {{ metrics.health.silence_accuracy.effective }} 条静默
+                </template>
+                <template v-else>
+                  窗口内没有压住过事件的静默，暂无可评价对象
+                </template>
+                <template v-if="metrics.health.silence_accuracy.orphaned">
+                  <br />
+                  <span class="c-warn">另有 {{ metrics.health.silence_accuracy.orphaned }} 条标记指向已删除的静默</span>
+                </template>
+              </div>
+            </div>
+          </div>
+          <p v-if="metrics?.health" class="tiny funnelnote">
+            标记在工单详情里点（「并错了」会同时把单拆出实例）。
+            准确率只在有标记时才算 —— 没有标记显示「暂无标记」，不是 0% 也不是 100%。
           </p>
         </template>
       </div>
@@ -1244,6 +1324,13 @@ watch([tplKind, tplSeverity], loadTemplate);
 .fstep.pending .fv { color: var(--text-3); }
 .farrow { align-self: center; color: var(--text-3); font-size: 14px; flex: 0 0 auto; }
 .funnelnote { padding: 10px 18px 14px; line-height: 1.6; }
+/* 准确率两格（US-702）：无标记时数值位置显示「暂无标记」，用 idle 色而不是红/绿 ——
+   它不是"好"也不是"坏"，是"还不知道"，用评价色会误导。 */
+.accrow { display: flex; gap: 12px; padding: 0 18px 12px; flex-wrap: wrap; }
+.acccell { flex: 1 1 200px; min-width: 180px; padding: 10px 12px; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; }
+.acclabel { font-size: 12px; color: var(--dim, #6b7280); }
+.accval { font-size: 22px; font-weight: 600; line-height: 1.4; }
+.accsub { font-size: 11px; color: var(--dim, #6b7280); line-height: 1.5; margin-top: 2px; }
 /* 规则页的映射说明：正常态低调，读不到映射时才显眼 */
 .maphint { margin: -6px 0 12px; line-height: 1.6; }
 .mapwarn { margin: -6px 0 12px; color: var(--warn); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

@@ -26,6 +26,9 @@ type Alert struct {
 	Dep   string            `json:"dep,omitempty"` // scope=global 时：<kind>:<id>，如 rds:pg-prod-01
 	At    time.Time         `json:"at"`
 	Rule  string            `json:"rule,omitempty"`
+	// Fingerprint 是告警指纹。只用于排斥表匹配（US-105 拆分后"别再并回来"）：
+	// 判定发生在建单之前，那时还没有工单 id，指纹是唯一的两端共同标识。
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // Incident 是已存在的故障实例（引擎只读它需要的字段）。
@@ -91,13 +94,16 @@ var levels = []string{"cluster", "node", "service", "namespace"}
 // 通过 Engine.Window 可调。
 const DefaultWindow = 2 * time.Hour
 
-// Engine 是有状态的（tree + 时间窗 + 证据门），并发安全：字段只读。
+// Engine 是有状态的（tree + 时间窗 + 证据门 + 排斥门），并发安全：字段只读。
 type Engine struct {
 	tree   Tree
 	Window time.Duration
 	// gate 判断"共享资源是否真的服务了某个 app"。nil 时不做证据校验
 	// （等价于改造前行为）—— 这是有意的：没有依赖表不该让合并完全停摆。
 	gate *Gate
+	// repel 判断"这条告警被人工明令不许并进某个实例吗"（US-105 拆分）。
+	// nil 时不做排斥判定 —— 同样是有意的回退路径。
+	repel *Repel
 }
 
 func NewEngine(tree Tree) *Engine { return &Engine{tree: tree, Window: DefaultWindow} }
@@ -105,6 +111,12 @@ func NewEngine(tree Tree) *Engine { return &Engine{tree: tree, Window: DefaultWi
 // WithGate 注入依赖证据门。
 func (e *Engine) WithGate(g *Gate) *Engine {
 	e.gate = g
+	return e
+}
+
+// WithRepel 注入排斥表（拆分后"别再并回这个实例"）。
+func (e *Engine) WithRepel(r *Repel) *Engine {
+	e.repel = r
 	return e
 }
 
@@ -153,6 +165,15 @@ func (e *Engine) Decide(ctx context.Context, in Alert, openIncidents []Incident)
 		// 证据门：共享资源告警必须"确实服务了"对方，才允许关联。
 		// 这一条挡的是"两个不相干业务同时报警被并成一张"。
 		if !e.depAllowed(ctx, in, inc) {
+			continue
+		}
+		// 排斥门：人明确拆过"这条告警不属于这个实例"（US-105）。
+		// 放在证据门之后：证据门是物理事实、排斥是人给的指令，
+		// 事实先过一遍能省掉绝大多数查库（只有真的可能并的才去查排斥）。
+		//
+		// 淘汰而不是"并入后再撤销"：后者会先写 incident_id 再改回来，
+		// 中间那段时间页面上是错的（而且 alert_count 已经 +1 过了）。
+		if e.repelBlocked(ctx, in, inc) {
 			continue
 		}
 		// 维度完全不重合、又不是跨 scope 的共享资源 → 不并（宁可多开一个实例）
@@ -226,6 +247,18 @@ func (e *Engine) depAllowed(ctx context.Context, in Alert, inc Incident) bool {
 		return e.gate.Allow(ctx, dep, in.Dims["service"])
 	}
 	return true
+}
+
+// repelBlocked 判断"这条告警被人工明令不许并进这个实例"（US-105 拆分）。
+//
+// 只挡**当前**这条候选：被排斥的是 (指纹, 实例) 这一对，
+// 别的实例照常参与。理由见 repel.go 文件头 —— 过度排斥会让同一个
+// 故障反复建单，那是另一种降噪失效。
+func (e *Engine) repelBlocked(ctx context.Context, in Alert, inc Incident) bool {
+	if e.repel == nil {
+		return false
+	}
+	return e.repel.Blocked(ctx, in.Fingerprint, inc.ID)
 }
 
 // depOfAlert 从告警里取依赖标识（scope=global 时才有）。

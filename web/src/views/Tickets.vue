@@ -5,8 +5,7 @@ import PageHead from '../components/PageHead.vue';
 import StateBlock from '../components/StateBlock.vue';
 import UiDrawer from '../components/UiDrawer.vue';
 import { api } from '../lib/api';
-import { store, toast } from '../lib/store';
-import { useEsc } from '../lib/useEsc';
+import { store, toast, can } from '../lib/store';import { useEsc } from '../lib/useEsc';
 
 const route = useRoute();
 const router = useRouter();
@@ -29,6 +28,14 @@ const detail = ref(null);
 const incident = ref(null);
 const incLoading = ref(false);
 const incErr = ref('');
+// 人工反馈（US-702 / US-105）：这张单被标过「并错了」吗、拆分/标记的弹层。
+// feedback 只装这张单相关的标记 —— 全局准确率在告警页看，这里只管"这张单"。
+const feedback = ref([]);
+const fbBusy = ref(false);
+const splitOpen = ref(false);
+const splitReason = ref('');
+const wrongOpen = ref(false);
+const wrongReason = ref('');
 const linkedAlerts = ref([]);
 const events = ref([]);
 // 根因分析：enabled=false 表示后端没配模型服务，整块不渲染。
@@ -126,6 +133,93 @@ async function loadIncident(incID) {
   }
 }
 
+// loadFeedback 拉这张单的标记。位置：与 loadIncident 分开 ——
+// 「并错了」标记在单被拆走之后**依然要看得到**（拆走之后 incident_id 为空，
+// 若挂在 incident 块里就会跟着消失，人再也看不到自己标过什么）。
+async function loadFeedback(ticketID) {
+  feedback.value = [];
+  if (!ticketID) return;
+  try {
+    const d = await api.listFeedback({ ticket_id: ticketID });
+    feedback.value = d.feedback || [];
+  } catch {
+    // 标记读不到不该阻断工单详情：它只是附加信息
+    feedback.value = [];
+  }
+}
+
+// mergeWrongMark 是这张单当前有效的「并错了」标记（没有则 null）。
+const mergeWrongMark = computed(() =>
+  feedback.value.find((f) => f.kind === 'merge_wrong') || null,
+);
+
+// markMergeWrong 标「并错了」。**只标记不拆分** ——
+// 这两件事经常一起做，但不是一回事：有的是"并错了但先不拆（还要一起看）"，
+// 有的是"先拆出来分离跟进、是否算并错回头再说"。绑成一个按钮会逼人做完整套。
+async function markMergeWrong() {
+  const reason = wrongReason.value.trim();
+  if ([...reason].length < 4) {
+    toast('请写清理由（至少 4 个字）', 'warn');
+    return;
+  }
+  fbBusy.value = true;
+  try {
+    await api.createFeedback({
+      kind: 'merge_wrong',
+      ticket_id: detail.value.id,
+      incident_id: detail.value.incident_id || '',
+      reason,
+    });
+    toast('已标记「并错了」，计入合并准确率');
+    wrongOpen.value = false;
+    wrongReason.value = '';
+    await loadFeedback(detail.value.id);
+  } catch (e) {
+    toast(e.message || '标记失败', 'bad');
+  } finally {
+    fbBusy.value = false;
+  }
+}
+
+// revokeMark 撤销标记（标错了）。软删：历史仍在，准确率回退。
+async function revokeMark(fb) {
+  fbBusy.value = true;
+  try {
+    await api.revokeFeedback(fb.id);
+    toast('已撤销');
+    await loadFeedback(detail.value.id);
+  } catch (e) {
+    toast(e.message || '撤销失败', 'bad');
+  } finally {
+    fbBusy.value = false;
+  }
+}
+
+// doSplit 把这张单从实例里拆出来。理由可选但强烈建议写：
+// 它会同时进时间线与排斥记录，是事后唯一能解释"当初为什么拆"的东西。
+async function doSplit() {
+  fbBusy.value = true;
+  try {
+    const r = await api.splitTicket(detail.value.id, splitReason.value.trim());
+    const extra = r.close_incident ? '，原实例已无单、已收口' : '';
+    toast(`已拆出${extra}；同一告警不会再并回该实例`);
+    splitOpen.value = false;
+    splitReason.value = '';
+    // 重新拉单 + 实例 + 标记 + 时间线：拆分同时改了四处，只刷新一处会前后矛盾
+    const fresh = await api.getTicket(detail.value.id);
+    detail.value = fresh.ticket || fresh;
+    await Promise.all([
+      loadIncident(detail.value.incident_id),
+      loadFeedback(detail.value.id),
+      api.ticketEvents(detail.value.id).then((e) => { events.value = e.events || []; }),
+    ]);
+  } catch (e) {
+    toast(e.message || '拆分失败', 'bad');
+  } finally {
+    fbBusy.value = false;
+  }
+}
+
 // escClass 决定升级框的颜色：已升级最醒目，已确认最安静。
 function escClass(e) {
   if (e.escalated) return 'bad';
@@ -160,6 +254,7 @@ async function open(id) {
     const d = await api.getTicket(id);
     detail.value = d.ticket || d;
     loadIncident(detail.value.incident_id);
+    loadFeedback(detail.value.id);
     linkedAlerts.value = d.alerts || [];
     events.value = (await api.ticketEvents(id)).events || [];
     findings.value = [];   // 先清空，避免上一张单的结果闪一下
@@ -571,7 +666,42 @@ watch(
               候选实例数：{{ incident.merge_decision.candidates }}
             </div>
           </details>
+
+          <!-- 判定入口（US-702 / US-105）：并错了就标，并错了+要分开跟进就拆。
+               两个动作分开 —— 标"并错了"只是评价（影响准确率），
+               拆"出实例"是处置（还要写排斥，挡住这条告警再并回去）。
+               按 alert:silence 收口（与后端同一能力）：只读用户不该能把
+               准确率拉低或把单拆走。后端仍会再判一次，前端只是不给人点了白点。 -->
+          <div v-if="can('alert:silence')" class="fbrow">
+            <template v-if="mergeWrongMark">
+              <span class="pill bad">已标记「并错了」</span>
+              <span class="tiny">{{ mergeWrongMark.reason }}</span>
+              <button class="btn ghost sm" :disabled="fbBusy" @click="revokeMark(mergeWrongMark)">撤销标记</button>
+            </template>
+            <template v-else>
+              <button class="btn ghost sm" :disabled="fbBusy" @click="wrongOpen = true">并错了</button>
+            </template>
+            <button class="btn ghost sm" :disabled="fbBusy" @click="splitOpen = true">拆出实例</button>
+            <span class="tiny dim">
+              并错了 = 计入合并准确率；拆出 = 这张单不再属于本实例，且同一告警不会再并回来
+            </span>
+          </div>
+          <div v-else class="fbrow">
+            <span class="tiny dim">需要 alert:silence 才能标记「并错了」或拆出实例</span>
+          </div>
         </template>
+      </div>
+
+      <!-- 标记在实例之外也要显示：拆走之后 incident_id 为空，
+           若把标记挂在 incident 块里，人再也看不到自己标过什么。 -->
+      <div v-if="!detail.incident_id && feedback.length" class="dsec">
+        <h3>人工标记</h3>
+        <div v-for="f in feedback" :key="f.id" class="fbline">
+          <span class="pill bad">{{ f.kind === 'merge_wrong' ? '并错了' : '拆分排斥' }}</span>
+          <span class="tiny">{{ f.reason }}</span>
+          <span class="tiny dim">{{ f.reported_by }}</span>
+          <button v-if="f.kind !== 'split_off'" class="btn ghost sm" :disabled="fbBusy" @click="revokeMark(f)">撤销</button>
+        </div>
       </div>
 
       <div class="dsec">
@@ -827,6 +957,64 @@ watch(
           <div class="mf">
             <button class="btn ghost sm" @click="creating = null">取消</button>
             <button class="btn sm" :disabled="busy" @click="doCreate">建立</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 标记「并错了」（US-702）：只影响准确率统计，不动归属 -->
+    <Transition name="md">
+      <div v-if="wrongOpen" class="modal-bg" @click.self="wrongOpen = false">
+        <div class="modal" role="dialog" aria-modal="true">
+          <h3>标记「并错了」</h3>
+          <div class="mb">
+            <p class="tiny">
+              这张单（{{ detail?.code }}）其实不属于它所在的故障实例。
+              标记会计入<b>合并准确率</b>，是调合并策略的唯一依据 —— 所以理由要写清，
+              否则事后没人能复盘"凭什么说并错了"。
+            </p>
+            <div class="fld">
+              <label for="fb-reason">理由（至少 4 个字）</label>
+              <textarea id="fb-reason" v-model="wrongReason" rows="3"
+                        placeholder="例如：本次是这台机的磁盘满，与同实例的 DB 连接打满不是一回事" />
+            </div>
+            <p class="tiny dim">
+              只标记不拆分 —— 如果还要把单从实例里拿出去，请在工单里点「拆出实例」。
+            </p>
+          </div>
+          <div class="mf">
+            <button class="btn ghost sm" @click="wrongOpen = false">取消</button>
+            <button class="btn sm" :disabled="fbBusy || [...wrongReason.trim()].length < 4"
+                    @click="markMergeWrong">标记</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 拆出实例（US-105）：动归属 + 写排斥 -->
+    <Transition name="md">
+      <div v-if="splitOpen" class="modal-bg" @click.self="splitOpen = false">
+        <div class="modal" role="dialog" aria-modal="true">
+          <h3>拆出故障实例</h3>
+          <div class="mb">
+            <p class="tiny">
+              把这张单从「{{ incident?.fault_class || '当前实例' }}」里拆出来。拆完之后：
+              它不再参与本实例的关联、升级与通知；
+              <b>同一告警（指纹）不会再被并回这个实例</b>，所以不会出现"拆完又自己回去"。
+            </p>
+            <p class="tiny dim">
+              如果拆走的是这个实例的最后一张单，实例会被收口 ——
+              否则它空着等在那里，下一条同类告警正好又并进去。
+            </p>
+            <div class="fld">
+              <label for="sp-reason">拆分理由（建议写）</label>
+              <textarea id="sp-reason" v-model="splitReason" rows="3"
+                        placeholder="例如：这台机的问题要单独跟进，与 DB 那次故障无关" />
+            </div>
+          </div>
+          <div class="mf">
+            <button class="btn ghost sm" @click="splitOpen = false">取消</button>
+            <button class="btn sm" :disabled="fbBusy" @click="doSplit">拆出</button>
           </div>
         </div>
       </div>

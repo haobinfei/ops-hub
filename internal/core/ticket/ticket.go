@@ -118,6 +118,8 @@ type IncidentAlert struct {
 	At     time.Time
 	Team   string
 	Labels map[string]string
+	// Fingerprint 只用于排斥表：拆分过的单，同指纹不再并回原实例（US-105）。
+	Fingerprint string
 }
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }

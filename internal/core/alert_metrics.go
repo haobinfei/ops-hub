@@ -10,8 +10,9 @@ package core
 //	被抑制    触发事件当时落在某条静默窗口内（规则 glob + 团队 + 标签，与 ticket.Silence 同口径）
 //	被合并    merged_into 非空、且窗口内发生合并的单（目前只有证据孤儿单这条路径）
 //
-// 「误抑制率 / 合并准确率」（US-702）需要人工标记「并错了 / 不该抑制」，现在没有这个入口，
-// 所以响应里显式列出 notes，不做估算 —— 度量最怕口径含糊。
+// 「误抑制率 / 合并准确率」（US-702）由人工标记算出来（core_merge_feedback，
+// 见 feedback.go 的口径说明）：无样本时**返回 null 而不是 100%** ——
+// 没人标记不等于没问题，这个区别是这组数字可信的前提。
 //
 // 静默匹配必须是「事件发生时刻落在窗口内」，不能用当前静默状态反推：
 // 否则一条昨天才建的静默会把上周的告警也算成「被抑制」。
@@ -78,6 +79,15 @@ type AlertMetrics struct {
 		LowConfidence int `json:"low_confidence"`
 		// AnchorUpCount 是窗口内锚点被上移的次数（US-703）。升级太频繁 = 分诊不准。
 		AnchorUpCount int `json:"anchor_up_count"`
+		// MergeAccuracy 是合并准确率（US-702）。**无样本时 rate 为 null**，
+		// 页面必须显示"暂无标记"而不是 100% —— 谁都没标过的时候显示满分，
+		// 等于告诉所有人"不用标了"，然后这个功能就死了。
+		MergeAccuracy MergeAccuracy `json:"merge_accuracy"`
+		// SilenceAccuracy 是误抑制率（US-702）。同样无样本时为 null。
+		SilenceAccuracy SilenceAccuracy `json:"silence_accuracy"`
+		// SplitCount 是窗口内被人工拆走的单数（US-105）。它不进任何"率"，
+		// 只作为一个信号：拆分多 = 引擎在系统性误并，或者页面按钮被误用。
+		SplitCount int `json:"split_count"`
 	} `json:"health"`
 
 	Notes []string `json:"notes"`
@@ -321,9 +331,93 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 		return nil, fmt.Errorf("统计锚点升级: %w", err)
 	}
 
+	// 8) 合并准确率（US-702）—— 分母是「被并入已有实例」的单数。
+	//
+	// 首单（每个实例 earliest 的那张）不算"被并"：它是自己开出这个实例的，
+	// 把它算进分母等于给每个实例白送一次"并对了"，实例越多准确率越虚高 ——
+	// 而实例多恰恰说明合并没起作用。用 NOT EXISTS(更早的单) 表达"不是首单"，
+	// 与 incident_id 是否为空无关：人工建的单没有 incident，天然被排除。
+	var mergeSamples, mergeWrong int
+	if err := s.db.QueryRow(ctx, `
+		SELECT count(*)::int FROM core_tickets t
+		WHERE t.incident_id IS NOT NULL
+		  AND t.created_at >= $1
+		  AND t.source <> 'alert_evidence'
+		  AND EXISTS (
+		      SELECT 1 FROM core_tickets p
+		      WHERE p.incident_id = t.incident_id
+		        AND p.created_at < t.created_at
+		  )`, since).Scan(&mergeSamples); err != nil {
+		return nil, fmt.Errorf("统计可并单: %w", err)
+	}
+	// 分子：窗口内标了「并错了」且未撤销的、且**确实落在分母里**的单。
+	// 不 join 分母条件的话，标记一张首单也会把准确率拉低 —— 而那
+	// 根本不构成"并错"（没有"并"这回事）。
+	if err := s.db.QueryRow(ctx, `
+		SELECT count(*)::int
+		FROM core_merge_feedback f
+		JOIN core_tickets t ON t.id = f.ticket_id
+		WHERE f.kind = 'merge_wrong' AND f.revoked_at IS NULL
+		  AND f.created_at >= $1
+		  AND t.incident_id IS NOT NULL
+		  AND EXISTS (
+		      SELECT 1 FROM core_tickets p
+		      WHERE p.incident_id = t.incident_id
+		        AND p.created_at < t.created_at
+		  )`, since).Scan(&mergeWrong); err != nil {
+		return nil, fmt.Errorf("统计误并标记: %w", err)
+	}
+	m.Health.MergeAccuracy = NewMergeAccuracy(mergeSamples, mergeWrong)
+
+	// 9) 误抑制率（US-702）—— 粒度是**静默条目**，不是被压事件数。
+	//    理由见 feedback.go 的 NewSilenceAccuracy 注释：按事件数算，
+	//    错得最狠的那条静默会被 800 条正常压制稀释掉。
+	//
+	// 分母 = 窗口内确实压住过事件的静默条数（与漏斗的「被抑制」同源，
+	// 保证"看到有抑制"与"能被评价"是同一批静默）。
+	var silEffective, silFlagged, silOrphaned int
+	if err := s.db.QueryRow(ctx, `
+		SELECT count(*)::int FROM core_alert_silences s
+		WHERE EXISTS (
+		    SELECT 1 FROM core_alert_events e
+		    WHERE e.status = 'firing' AND e.at >= $1 AND e.at >= s.starts_at AND e.at <= s.ends_at
+		      AND (s.rule_pattern = '' OR e.rule_name ~ (($2::jsonb) ->> s.rule_pattern))
+		      AND (s.team = '' OR e.busi_group_id = s.team)
+		      AND (s.label_key = '' OR COALESCE(e.labels ->> s.label_key, '') = s.label_value)
+		)`, since, string(raw)).Scan(&silEffective); err != nil {
+		return nil, fmt.Errorf("统计生效静默: %w", err)
+	}
+	// 分子：窗口内标了「不该抑制」且未撤销的静默。**不要求静默现在还生效** ——
+	// 一条错静默可能标完就被删了，那恰恰是最该被计入的（它确实错了）。
+	if err := s.db.QueryRow(ctx, `
+		SELECT count(*)::int FROM core_merge_feedback
+		WHERE kind = 'should_not_silence' AND revoked_at IS NULL
+		  AND created_at >= $1 AND silence_id IS NOT NULL`, since).Scan(&silFlagged); err != nil {
+		return nil, fmt.Errorf("统计误抑制标记: %w", err)
+	}
+	// 孤儿：标记指向的静默已被删除。这些进不了分母（无法判断当时是否生效），
+	// **必须显式露出来** —— 否则删掉一条错静默就能让误抑制率变好。
+	if err := s.db.QueryRow(ctx, `
+		SELECT count(*)::int FROM core_merge_feedback
+		WHERE kind = 'should_not_silence' AND revoked_at IS NULL
+		  AND created_at >= $1 AND silence_id IS NULL`,
+		since).Scan(&silOrphaned); err != nil {
+		return nil, fmt.Errorf("统计孤儿标记: %w", err)
+	}
+	m.Health.SilenceAccuracy = NewSilenceAccuracy(silEffective, silFlagged, silOrphaned)
+
+	// 10) 拆分次数（US-105）：不进任何率，只是"引擎在系统性误并"的信号。
+	if err := s.db.QueryRow(ctx, `
+		SELECT COALESCE(sum(split_count), 0)::int FROM core_incidents
+		WHERE updated_at >= $1`, since).Scan(&m.Health.SplitCount); err != nil {
+		return nil, fmt.Errorf("统计拆分: %w", err)
+	}
+
 	m.Notes = []string{
-		"「被合并」目前只统计证据孤儿单并入宿主（merged_into）；incident 合并要等 M1。",
-		"误抑制率 / 合并准确率需要人工标记「并错了 / 不该抑制」，入口还没做，这里不给估算值。",
+		"「被合并」目前只统计证据孤儿单并入宿主（merged_into）；incident 合并要看「合并准确率」的分母（被并入已有实例的单数）。",
+		"合并准确率 = 1 - 被标「并错了」的单 / 被并入已有实例的单。每个实例的首单不计入分母（它没被并过）。",
+		"误抑制率 = 被标「不该抑制」的静默条数 / 窗口内确实压住过事件的静默条数。粒度是静默条目，不是被压事件数。",
+		"两项都没有样本时显示「暂无标记」，不会当成 100% —— 没人标记不等于没问题。",
 		"「被抑制」按事件发生时刻是否落在静默窗口内判定，不看静默当前是否生效。",
 		"「缺 cluster 率」是硬边界缺失的占比（US-205）：cluster 缺失时引擎会静默回退或不合并，这里把它显式暴露出来。",
 	}

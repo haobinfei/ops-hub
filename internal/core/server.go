@@ -144,6 +144,10 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	}
 	// 依赖证据门：用 core 自己的查询能力实现 —— 依赖表在 core 库里。
 	s.incidents.WithGate(depLookup{s})
+	// 排斥门：拆分过的单不再并回原实例（US-105）。查的是 core_merge_feedback，
+	// 同样在 core 库里 —— **接线必须在建 Server 之后立刻做**，
+	// 否则第一条告警进来时引擎已经判过一次了（纯函数写了没接线的老毛病）。
+	s.incidents.WithRepel(s)
 	// 归属回调 → 通知（只对新建的实例叫人）
 	s.tickets.WithIncidentHook(s.onIncidentEvent)
 
@@ -226,6 +230,11 @@ func (s *Server) routes() {
 	// 故障实例（方案 B）：只读，供工单页显示"这次故障还有哪些单"
 	s.mux.HandleFunc("GET /api/v1/incidents", s.handleListIncidents)
 	s.mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
+	// 人工反馈与拆分（US-702 / US-105）：标记「并错了 / 不该抑制」、把单拆出实例
+	s.mux.HandleFunc("GET /api/v1/merge-feedback", s.handleListFeedback)
+	s.mux.HandleFunc("POST /api/v1/merge-feedback", s.handleCreateFeedback)
+	s.mux.HandleFunc("DELETE /api/v1/merge-feedback/{id}", s.handleRevokeFeedback)
+	s.mux.HandleFunc("POST /api/v1/tickets/{id}/split", s.handleSplitTicket)
 	// 应用依赖：合并证据门的可见化（采集自 pg_stat_activity 等）
 	s.mux.HandleFunc("GET /api/v1/assets/dependencies", s.handleListDependencies)
 	// 通知模板预览：配置阶段就能看到飞书卡片与邮件长什么样

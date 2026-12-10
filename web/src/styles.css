@@ -676,3 +676,9 @@ tr.picked td,tr.picked:hover td{background:var(--brand-soft)}
 .mergebox{margin-top:8px}
 .mergebox summary{cursor:pointer;color:var(--text-3);outline:none}
 .mergebody{margin-top:5px;padding:7px 9px;background:var(--surface-2);border-radius:var(--r-sm);line-height:1.7}
+/* 人工反馈（US-702 / US-105）：判定入口与已标记的回显。
+   fbrow 是操作区（按钮一排 + 一句说明），fbline 是"已标记"的一行。 */
+.fbrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:9px;border-top:1px dashed var(--divider)}
+.fbrow .tiny{color:var(--text-3);flex:1 1 200px;line-height:1.5}
+.fbline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;border-bottom:1px dashed var(--divider)}
+.fbline .tiny{line-height:1.5}

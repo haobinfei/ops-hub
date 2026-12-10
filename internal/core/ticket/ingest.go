@@ -106,14 +106,15 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		// 方案 B：先定"属于哪次故障"，再建单 —— 顺序反过来的话，
 		// 建单已提交、归属失败，就会留下没有 incident 的单。
 		id, created, err := s.incidents.Resolve(ctx, IncidentAlert{
-			Class:  dec.class,
-			Dims:   dimsOf(ev),
-			Scope:  scopeOf(ev),
-			Dep:    depOf(ev),
-			Rule:   ev.RuleName,
-			At:     ev.At,
-			Team:   ev.TeamName,
-			Labels: ev.Labels,
+			Class:       dec.class,
+			Dims:        dimsOf(ev),
+			Scope:       scopeOf(ev),
+			Dep:         depOf(ev),
+			Rule:        ev.RuleName,
+			At:          ev.At,
+			Team:        ev.TeamName,
+			Labels:      ev.Labels,
+			Fingerprint: ev.Fingerprint,
 		})
 		if err != nil {
 			// 归属失败不能阻断建单：宁可这张单暂时没 incident，

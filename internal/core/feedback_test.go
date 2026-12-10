@@ -1,0 +1,247 @@
+package core
+
+import (
+	"strings"
+	"testing"
+)
+
+// ---- 无样本不得伪装成满分 ----
+//
+// 这是整个 US-702 最容易被写错、而且错了最坏的一处：分母为 0 时
+// 顺手 return 1（"没有错误所以 100%"）。页面显示满分 → 没人去标记 →
+// 引擎再错也看不见。所以这里把 nil 钉死。
+
+func TestMergeAccuracyNoSamplesIsNilNotFull(t *testing.T) {
+	a := NewMergeAccuracy(0, 0)
+	if a.Rate != nil {
+		t.Fatalf("无样本时 Rate 必须为 nil（不是 100%%），实际 = %v", *a.Rate)
+	}
+	if a.Samples != 0 || a.Wrong != 0 {
+		t.Fatalf("原值应原样保留，得到 samples=%d wrong=%d", a.Samples, a.Wrong)
+	}
+}
+
+func TestSilenceAccuracyNoEffectiveIsNilNotZero(t *testing.T) {
+	// 注意：这里 nil 和 0 都要区分。误抑制率"没有样本"与"一条都没错"
+	// 是完全不同的两件事 —— 后者是 0（很好），前者是"不知道"。
+	s := NewSilenceAccuracy(0, 0, 3)
+	if s.Rate != nil {
+		t.Fatalf("窗口内没有生效静默时 Rate 必须为 nil，实际 = %v", *s.Rate)
+	}
+	// 孤儿标记数照样要露出来：删掉错静默不能顺带把标记痕迹抹掉
+	if s.Orphaned != 3 {
+		t.Fatalf("孤儿标记数应保留，得到 %d", s.Orphaned)
+	}
+}
+
+func TestSilenceAccuracyZeroWhenNoFalseMark(t *testing.T) {
+	// 有 5 条静默、一条都没被标错 → 误抑制率真的是 0，必须给出 0 而不是 nil
+	s := NewSilenceAccuracy(5, 0, 0)
+	if s.Rate == nil {
+		t.Fatal("有样本且无错标时 Rate 不应为 nil")
+	}
+	if *s.Rate != 0 {
+		t.Fatalf("误抑制率应为 0，得到 %v", *s.Rate)
+	}
+}
+
+func TestMergeAccuracyBasic(t *testing.T) {
+	cases := []struct {
+		samples, wrong int
+		want           float64
+	}{
+		{10, 0, 1.0},
+		{10, 1, 0.9},
+		{10, 10, 0.0},
+		{4, 1, 0.75},
+	}
+	for _, c := range cases {
+		a := NewMergeAccuracy(c.samples, c.wrong)
+		if a.Rate == nil {
+			t.Fatalf("samples=%d wrong=%d 不该为 nil", c.samples, c.wrong)
+		}
+		if diff := *a.Rate - c.want; diff > 1e-9 || diff < -1e-9 {
+			t.Fatalf("samples=%d wrong=%d 准确率应为 %v，得到 %v",
+				c.samples, c.wrong, c.want, *a.Rate)
+		}
+	}
+}
+
+// 标记数超过可并单数（单被删了、标记没撤）时不能算出负数或 >100%。
+// 页面显示"合并准确率 -30%"比显示"暂无数据"更误导。
+func TestMergeAccuracyClampsWhenWrongExceedsSamples(t *testing.T) {
+	a := NewMergeAccuracy(3, 7)
+	if a.Rate == nil {
+		t.Fatal("有样本时 Rate 不应为 nil")
+	}
+	if *a.Rate < 0 || *a.Rate > 1 {
+		t.Fatalf("准确率必须夹在 [0,1]，得到 %v", *a.Rate)
+	}
+	if *a.Rate != 0 {
+		t.Fatalf("错标多于样本时准确率应为 0，得到 %v", *a.Rate)
+	}
+	// 原值不能因为夹取而失真 —— 页面要靠 Wrong>Samples 看出"数据有问题"
+	if a.Wrong != 7 || a.Samples != 3 {
+		t.Fatalf("原值不该被改动，得到 wrong=%d samples=%d", a.Wrong, a.Samples)
+	}
+}
+
+func TestSilenceAccuracyClampsFlaggedBeyondEffective(t *testing.T) {
+	s := NewSilenceAccuracy(2, 5, 0)
+	if s.Rate == nil {
+		t.Fatal("有样本时 Rate 不应为 nil")
+	}
+	if *s.Rate > 1 {
+		t.Fatalf("误抑制率不该超过 100%%，得到 %v", *s.Rate)
+	}
+}
+
+// ---- split_off 不算"人对引擎的判断" ----
+//
+// 这是本功能里第二处容易搞反的地方：拆分自动记的 split_off 如果进分子，
+// 那么"运维点一次拆分"就等于"机器并错一次"，准确率被人为拉低，
+// 而且拆得越多越显得机器差 —— 完全反了，拆分是人在救场，不是机器在犯错。
+
+func TestSplitOffIsNotJudgement(t *testing.T) {
+	if IsJudgementKind(FeedbackSplitOff) {
+		t.Fatal("split_off 是人的指令，不能算成对引擎的判断（会把拆分算成机器并错）")
+	}
+	if !IsJudgementKind(FeedbackMergeWrong) || !IsJudgementKind(FeedbackNotSilence) {
+		t.Fatal("merge_wrong / should_not_silence 必须算判断")
+	}
+	// 但它仍然是合法的 kind（写入口在拆分接口）
+	if !ValidFeedbackKind(FeedbackSplitOff) {
+		t.Fatal("split_off 必须是合法类型，否则拆分写不进排斥表")
+	}
+}
+
+// ---- 类型归一化 ----
+//
+// 关键：认不出来就原样返回，绝不"猜"成一个合法值。
+// 静默地把 "merge-wrong" 归一成 merge_wrong 是可以的（明确的前端写法），
+// 但把 "merge_wrong " 之外的东西归成空串再当合法，会让错误标记静默落库。
+
+func TestNormalizeFeedbackKind(t *testing.T) {
+	cases := map[string]string{
+		"merge_wrong":            FeedbackMergeWrong,
+		"merge-wrong":            FeedbackMergeWrong,
+		"  MERGE_WRONG  ":        FeedbackMergeWrong,
+		"should_not_silence":     FeedbackNotSilence,
+		"should-not-silence":     FeedbackNotSilence,
+		"false_silence":          FeedbackNotSilence,
+		"split":                  FeedbackSplitOff,
+		"split_off":              FeedbackSplitOff,
+		"pulled_out_of_thin_air": "pulled_out_of_thin_air", // 不认识的保持原样
+	}
+	for in, want := range cases {
+		if got := NormalizeFeedbackKind(in); got != want {
+			t.Fatalf("NormalizeFeedbackKind(%q) = %q，期望 %q", in, got, want)
+		}
+	}
+}
+
+func TestValidateFeedbackUnknownKindRejected(t *testing.T) {
+	err := ValidateFeedback(FeedbackInput{Kind: "nonsense", Reason: "理由够长了吧"})
+	if err == "" {
+		t.Fatal("未知类型必须被拒绝，不能静默落库")
+	}
+}
+
+func TestValidateFeedbackRequiresReason(t *testing.T) {
+	// 短理由
+	if err := ValidateFeedback(FeedbackInput{
+		Kind: FeedbackMergeWrong, TicketID: "t1", Reason: "错了",
+	}); err == "" {
+		t.Fatal("理由不足 4 个字必须被拒绝")
+	}
+	// 全空格
+	if err := ValidateFeedback(FeedbackInput{
+		Kind: FeedbackMergeWrong, TicketID: "t1", Reason: "      ",
+	}); err == "" {
+		t.Fatal("全空格理由必须被拒绝")
+	}
+	// 恰好 4 个字要通过
+	if err := ValidateFeedback(FeedbackInput{
+		Kind: FeedbackMergeWrong, TicketID: "t1", Reason: "并错了啊",
+	}); err != "" {
+		t.Fatalf("4 字理由应通过，得到 %q", err)
+	}
+}
+
+func TestValidateFeedbackRequiresTarget(t *testing.T) {
+	// 并错了必须指出哪张单
+	if err := ValidateFeedback(FeedbackInput{
+		Kind: FeedbackMergeWrong, Reason: "这张单其实不是这次故障",
+	}); err == "" {
+		t.Fatal("「并错了」必须要求 ticket_id")
+	}
+	// 不该抑制必须指出哪条静默
+	if err := ValidateFeedback(FeedbackInput{
+		Kind: FeedbackNotSilence, Reason: "这条静默压住了真告警",
+	}); err == "" {
+		t.Fatal("「不该抑制」必须要求 silence_id")
+	}
+	// 不该抑制不需要工单
+	if err := ValidateFeedback(FeedbackInput{
+		Kind: FeedbackNotSilence, SilenceID: "s1", Reason: "这条静默压住了真告警",
+	}); err != "" {
+		t.Fatalf("不该抑制不该要求 ticket_id，得到 %q", err)
+	}
+}
+
+// ---- 拆分：走完最后一张单必须收口 ----
+//
+// 不收口不是"留一行垃圾"，而是**静默复发**：status='open' 的空实例
+// 对下一条同类告警正是最合适的宿主，于是刚拆走又被并回去，
+// 而这次连"并错了"都标不了（单已经不在实例下了）。
+
+func TestShouldCloseIncidentWhenNoTicketsLeft(t *testing.T) {
+	if !ShouldCloseIncident(0) {
+		t.Fatal("拆完实例已无单，必须收口，否则下一条同类告警会被并回空实例")
+	}
+	if ShouldCloseIncident(1) {
+		t.Fatal("还剩一张单时不该收口")
+	}
+}
+
+func TestShouldCloseIncidentNegativeTreatedAsEmpty(t *testing.T) {
+	// 统计口径出问题时可能传负数，按"空"处理才是安全侧
+	if !ShouldCloseIncident(-1) {
+		t.Fatal("remaining 为负必须按空处理（安全侧收口）")
+	}
+}
+
+func TestSplitPlanFor(t *testing.T) {
+	p := SplitPlanFor("t1", "i1", 0, 3)
+	if p.TicketID != "t1" || p.IncidentID != "i1" {
+		t.Fatalf("计划要带上单与实例 id，得到 %+v", p)
+	}
+	if !p.CloseIncident {
+		t.Fatal("remaining=0 时应收口")
+	}
+	if p.DropAlerts != 3 {
+		t.Fatalf("要记录带走的告警数（用于回退 alert_count），得到 %d", p.DropAlerts)
+	}
+
+	p2 := SplitPlanFor("t1", "i1", -5, -2)
+	if p2.Remaining != 0 || p2.DropAlerts != 0 {
+		t.Fatalf("负数应归零，得到 %+v", p2)
+	}
+}
+
+func TestSplitReasonNeverTooShort(t *testing.T) {
+	// 空备注也要稳过 4 字下限 —— 这条 reason 会走 ValidateFeedback
+	for _, note := range []string{"", "   ", "业务上说不是同一个故障"} {
+		r := SplitReason(note)
+		if len([]rune(strings.TrimSpace(r))) < 4 {
+			t.Fatalf("拆分理由过短（%q），会被校验拒绝：%q", note, r)
+		}
+	}
+}
+
+func TestSplitReasonIncludesNote(t *testing.T) {
+	r := SplitReason("这台机上的单要单独跟进")
+	if !strings.Contains(r, "单独跟进") {
+		t.Fatalf("人工写的理由必须保留进最终文案（复盘全靠它），得到 %q", r)
+	}
+}
