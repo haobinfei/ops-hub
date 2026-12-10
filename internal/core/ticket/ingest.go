@@ -730,11 +730,25 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 	role := "root"
 	if roleOverride != "" {
 		role = roleOverride
-	} else if s.faultTree != nil && !s.faultTree.IsRoot(ctx, faultClass) {
-		// 归因：app 层告警如果同集群有 infra 层告警在响，降为证据。
-		// 基础设施和业务拆成两个团队后，按团队筛会永远查不到 infra 告警，
-		// 所以这里优先按 cluster；只有历史告警没带 cluster 时才退回团队。
-		if hasInfraFiring(ctx, tx, ev.TeamName, ev.Labels["cluster"]) {
+	} else if s.faultTree != nil && faultClass != "" {
+		// 归因：这条告警是不是"别人的后果"。
+		//
+		// 判据是「**它声明的上游**在响吗」，不是「同集群有没有 infra 在响」（US-504）。
+		// 改造前用的是后者，有两个缺陷：
+		//
+		//	① 它把「不在根因层」当成了「是症状」的代理。双向节点（dependency：
+		//	   PG 慢既可能是根因、也可能是宿主磁盘满的后果）标在 infra 层，
+		//	   就永远不参与这条判定 —— 磁盘满引起的 PG 慢会被当成根因。
+		//	② 它数的是"任意 infra 告警"，其中**包含告警自己**：dependency 在响
+		//	   时它会数到自己，于是把自己降成证据（一条告警同时是根因和症状）。
+		//	   按 CauseOf 问上游天然没有这个问题 —— 自环边在建边时就被拒了。
+		//
+		// 顺带统一口径：抑制边走 fault_edges，role 降级也走 fault_edges。
+		// 改造前两套"上游在响"各判一次，会一个降级一个不降级（PRD 03 §2.1 缺口 3）。
+		if roleFor(s.faultTree.IsRoot(ctx, faultClass),
+			s.faultTree.Bidirectional(ctx, faultClass),
+			upstreamFiring(ctx, tx, ev.TeamName, ev.Labels["cluster"],
+				s.faultTree.CauseOf(ctx, faultClass))) {
 			role = "evidence"
 		}
 	}
@@ -770,21 +784,68 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 	return !existed, nil
 }
 
-// hasInfraFiring 同一集群（或历史数据下同一团队）30 分钟内有 infra 层告警在响。
-func hasInfraFiring(ctx context.Context, tx pgx.Tx, team, cluster string) bool {
+// roleFor 决定这条告警在单上的角色（root / evidence）—— US-504 的判定内核。
+//
+// 抽成纯函数是为了能直接行为断言：这段逻辑原本埋在带 DB 的事务里，
+// 本项目至今没有真连库测试，等于没人测它。而它错起来完全无声 ——
+// 徽标只是把「根因」显示成「症状」，页面上看起来一切正常。
+//
+// 三个输入，两条规则：
+//
+//	isRoot        这条告警的类别在根因层（layer=infra）
+//	bidirectional 这个类别既可当根因也可当症状（US-504 新增）
+//	upstreamFiring 它**声明的上游**此刻有没有在响
+//
+// 规则：
+//
+//	根因层且非双向  → root（不参与降级；它的上游只是"配了边"，与这条告警的因果关系不成立）
+//	其余（症状层，或双向） → 上游在响 ⇒ evidence，否则 root
+//
+// 为什么双向节点要和症状层**同一条路**：双向节点的语义就是"这次它站在哪一侧，
+// 取决于它上面有没有人在响"。上游在响 ⇒ 本次它是后果；上游安静 ⇒ 本次它是根因。
+// 这正是 layer 二值化表达不出来的那件事。
+func roleFor(isRoot, bidirectional, upstreamFiring bool) bool {
+	if isRoot && !bidirectional {
+		return false // 不可降级
+	}
+	return upstreamFiring
+}
+
+// upstreamFiring 上游类别里有没有正在响的告警（US-504）。
+//
+// 与 hasInfraFiring 的区别是**判据从"层级"换成了"因果边声明的上游"**：
+//
+//	hasInfraFiring：同集群有没有**任意** infra 层告警在响
+//	upstreamFiring：有没有**属于 CauseOf(本类别) 的那些类别**的告警在响
+//
+// 后者才回答得了"这条告警是不是别人的后果"。前者的反例：
+// k8s 控制面在响 + 同一个 cluster 里有条 5xx —— 按旧判据 5xx 会被降成
+// k8s 的症状，而 k8s→service 这条边确实也在配置里，结论碰巧对了；
+// 但换成"node 磁盘满 + PG 慢"就错了：node→dependency 这条边 2026-12-10
+// 之前**根本不存在**（迁移 0053 补上），所以旧判据看的是"有没有 infra 在响"
+// 而不是"PG 的上游在不在响"——依赖的是"infra 告警之间的粒度恰好一致"这个巧合。
+//
+// causes 为空（类别没有上游、或类别不存在）时返回 false：
+// 问不出上游就**不降级**，保持 root。保守方向的错只是少降一条证据，
+// 激进方向的错是"把根因标成症状"——后者会让真正的根因单没人看。
+func upstreamFiring(ctx context.Context, tx pgx.Tx, team, cluster string, causes []string) bool {
+	if len(causes) == 0 {
+		return false
+	}
 	var n int
+	// 维度归属与 hasInfraFiring 保持一致：优先按 cluster（跨团队下按团队筛
+	// 会永远查不到 infra 告警），没有 cluster 的历史数据才退回团队。
 	err := tx.QueryRow(ctx, `
 		SELECT count(*)
 		FROM core_ticket_alerts a
 		JOIN core_tickets t ON t.id = a.ticket_id
-		JOIN fault_classes fc ON fc.id = a.fault_class
 		WHERE a.status = 'firing'
-		  AND fc.layer = 'infra'
+		  AND a.fault_class = ANY($3::text[])
 		  AND a.last_seen > now() - interval '30 minutes'
 		  AND (
 		        ($2 <> '' AND a.labels->>'cluster' = $2)
 		     OR ($2 = '' AND t.team_name = $1)
-		  )`, team, cluster).Scan(&n)
+		  )`, team, cluster, causes).Scan(&n)
 	return err == nil && n > 0
 }
 

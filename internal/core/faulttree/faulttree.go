@@ -51,13 +51,21 @@ func (n Notify) IsEvidence() bool { return n == NotifyEvidence }
 
 // FaultClass 一个故障类别（树节点）。
 type FaultClass struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Layer       string `json:"layer"` // infra 根因层 / app 症状层
-	Action      string `json:"action"`
-	Notify      string `json:"notify"`
-	Description string `json:"description"`
-	Position    int    `json:"position"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Layer string `json:"layer"` // infra 根因层 / app 症状层
+	// Bidirectional 表示这个类别**既可当根因也可当症状**（US-504）。
+	//
+	// 为什么不能靠 layer 表达：layer 是"在树的哪一侧"的位置描述，而
+	// "能不能两头都站"是另一件事。dependency（PG/Redis）就是典型 ——
+	// PG 慢可能本身是根因（连接数打满），也可能是宿主磁盘满的后果。
+	// 标 infra 则它在建单侧永远不降级；标 app 则它当根因时上游链断掉。
+	// 所以单开一列，语义与 layer **正交**：layer 定位置，本字段定可变性。
+	Bidirectional bool   `json:"bidirectional"`
+	Action        string `json:"action"`
+	Notify        string `json:"notify"`
+	Description   string `json:"description"`
+	Position      int    `json:"position"`
 }
 
 // Edge 类别间关系。
@@ -113,14 +121,14 @@ func NewResolver(pool *pgxpool.Pool) *Resolver {
 func (r *Resolver) reload(ctx context.Context) error {
 	classes := map[string]FaultClass{}
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, name, layer, action, notify, description, position
+		SELECT id, name, layer, bidirectional, action, notify, description, position
 		FROM fault_classes ORDER BY position`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var c FaultClass
-		if err := rows.Scan(&c.ID, &c.Name, &c.Layer, &c.Action, &c.Notify, &c.Description, &c.Position); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Layer, &c.Bidirectional, &c.Action, &c.Notify, &c.Description, &c.Position); err != nil {
 			rows.Close()
 			return err
 		}
@@ -236,9 +244,26 @@ func (r *Resolver) Class(ctx context.Context, id string) (FaultClass, bool) {
 }
 
 // IsRoot 判断一个类别是否根因层（infra）。根因层的告警是 root。
+//
+// ⚠️ **不要用它当"这条告警是症状"的判据**。它是"在树的哪一侧"的位置判断，
+// 而"这条告警现在该不该当症状"还要看双向标记与上游是否在响 —— 见 Bidirectional。
+// 历史上（US-504 之前）建单侧写的是 `!IsRoot(class) → 降为证据`，
+// 那个"取反"就是个错误的代理：它把「不在根因层」等同于「是症状」，
+// 于是双向节点（dependency）只要标在 infra 层就永远不降级，
+// 标在 app 层则它当根因时反倒被人当症状 —— 两头都不对。
 func (r *Resolver) IsRoot(ctx context.Context, classID string) bool {
 	c, ok := r.Class(ctx, classID)
 	return ok && c.Layer == "infra"
+}
+
+// Bidirectional 判断一个类别是否「既可当根因也可当症状」（US-504）。
+//
+// 未知类别返回 false：把不认识的类别当成双向，会让它在任何 infra 告警在响时
+// 都被降级 —— 而"不认识"的正确处理是保守（当根因，照常建单），
+// 不是猜它能当症状。漏配不丢告警的原则在这里同样适用。
+func (r *Resolver) Bidirectional(ctx context.Context, classID string) bool {
+	c, ok := r.Class(ctx, classID)
+	return ok && c.Bidirectional
 }
 
 // Causes 是 CauseOf 的别名，用来满足 incident.Tree 接口。
@@ -357,10 +382,10 @@ func (r *Resolver) Snapshot(ctx context.Context) (*Snapshot, error) {
 
 func (r *Resolver) UpsertClass(ctx context.Context, c FaultClass) error {
 	_, err := r.pool.Exec(ctx, `
-		INSERT INTO fault_classes (id, name, layer, action, notify, description, position)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
-		ON CONFLICT (id) DO UPDATE SET name=$2, layer=$3, action=$4, notify=$5, description=$6, position=$7`,
-		c.ID, c.Name, c.Layer, c.Action, c.Notify, c.Description, c.Position)
+		INSERT INTO fault_classes (id, name, layer, bidirectional, action, notify, description, position)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT (id) DO UPDATE SET name=$2, layer=$3, bidirectional=$4, action=$5, notify=$6, description=$7, position=$8`,
+		c.ID, c.Name, c.Layer, c.Bidirectional, c.Action, c.Notify, c.Description, c.Position)
 	if err == nil {
 		r.loaded = time.Time{} // 失效缓存，下次访问重载
 	}

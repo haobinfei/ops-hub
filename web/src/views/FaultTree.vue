@@ -39,36 +39,37 @@ async function addEdge() {
 }
 
 // 用 token 而不是写死色值：VueFlow 把它写进行内样式，行内样式能解析 var()
-const colorOf = (c) => (c.layer === 'infra' ? 'var(--danger)' : 'var(--warn)');
+// 双向节点用第三种颜色（它既不是纯根因也不是纯症状）；不是靠颜色区分，
+// 但颜色能让人一眼看出"这个节点可两头站"，不必逐个点开看勾选框。
+const colorOf = (c) => {
+  if (c.bidirectional) return 'var(--brand)';
+  return c.layer === 'infra' ? 'var(--danger)' : 'var(--warn)';
+};
 
 // ---------- Vue Flow ----------
 const nodes = ref([]);
 const flowEdges = ref([]);
 
 function buildGraph() {
-  const cols = ['node', 'k8s', 'dependency', 'service', 'traffic'];
-  const idx = {};
-  classes.value.forEach((c) => { idx[c.id] = c; });
-
-  // 分层排布：根因层（infra）在左，症状层（app）在右
-  const infra = classes.value.filter((c) => c.layer === 'infra');
-  const app = classes.value.filter((c) => c.layer === 'app');
-  const xInfra = 40, xApp = 400;
+  // 三列排布：根因层（infra）在左、双向节点在**中间**、症状层（app）在右。
+  //
+  // 双向节点必须单占一列，不能按 layer 塞进左右任一侧：它的含义正是
+  // "这次站在哪一侧取决于上游有没有在响"，所以"位置"这件事在它身上
+  // 本来就没有确定答案。塞进左边会让人以为它是纯根因（画了勾也没人注意），
+  // 塞进右边同理。放中间，位置本身就在说这件事。
+  const infra = classes.value.filter((c) => !c.bidirectional && c.layer === 'infra');
+  const both = classes.value.filter((c) => c.bidirectional);
+  const app = classes.value.filter((c) => !c.bidirectional && c.layer === 'app');
+  const xInfra = 40, xBoth = 400, xApp = 760;
+  const mk = (c, x, i) => ({
+    id: c.id, type: 'default', position: { x, y: 40 + i * 140 },
+    data: { label: c.name, layer: c.layer, bidirectional: c.bidirectional, action: c.action },
+    style: { background: 'var(--surface)', color: 'var(--text)', border: `2px solid ${colorOf(c)}`, borderRadius: '10px', padding: '10px 16px', width: '180px' },
+  });
   const nodeList = [];
-  infra.forEach((c, i) => {
-    nodeList.push({
-      id: c.id, type: 'default', position: { x: xInfra, y: 40 + i * 140 },
-      data: { label: c.name, layer: c.layer, action: c.action },
-      style: { background: 'var(--surface)', color: 'var(--text)', border: `2px solid ${colorOf(c)}`, borderRadius: '10px', padding: '10px 16px', width: '180px' },
-    });
-  });
-  app.forEach((c, i) => {
-    nodeList.push({
-      id: c.id, type: 'default', position: { x: xApp, y: 40 + i * 140 },
-      data: { label: c.name, layer: c.layer, action: c.action },
-      style: { background: 'var(--surface)', color: 'var(--text)', border: `2px solid ${colorOf(c)}`, borderRadius: '10px', padding: '10px 16px', width: '180px' },
-    });
-  });
+  infra.forEach((c, i) => nodeList.push(mk(c, xInfra, i)));
+  both.forEach((c, i) => nodeList.push(mk(c, xBoth, i)));
+  app.forEach((c, i) => nodeList.push(mk(c, xApp, i)));
   const edgeList = edges.value.map((e) => ({
     id: e.from + '-' + e.to,
     source: e.from, target: e.to,
@@ -131,7 +132,7 @@ async function onConnect(params) {
 }
 
 // ---------- 加节点 ----------
-const newClass = ref({ id: '', name: '', layer: 'app', action: '', notify: 'ticket', description: '' });
+const newClass = ref({ id: '', name: '', layer: 'app', bidirectional: false, action: '', notify: 'ticket', description: '' });
 const adding = ref(false);
 
 async function addClass() {
@@ -140,7 +141,7 @@ async function addClass() {
   try {
     await api.upsertFaultClass(c.id, { ...c });
     toast('已添加类别');
-    newClass.value = { id: '', name: '', layer: 'app', action: '', notify: 'ticket', description: '' };
+    newClass.value = { id: '', name: '', layer: 'app', bidirectional: false, action: '', notify: 'ticket', description: '' };
     adding.value = false;
     await load();
   } catch (e) {
@@ -199,6 +200,19 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
               <option value="infra">根因层（基础设施）</option>
               <option value="app">症状层（应用）</option>
             </select>
+          </div>
+          <div class="fld">
+            <label>双向节点</label>
+            <label class="chk">
+              <input type="checkbox" v-model="selectedClass.bidirectional" />
+              <span>既可当根因，也可当症状</span>
+            </label>
+            <div class="tiny">
+              勾上后，这类告警在「声明的上游正在响」时降为证据（标为症状），
+              否则仍按根因处理 —— 由每次故障的实际情况决定，而不是写死在层级里。
+              典型：PG/Redis 慢既可能是根因（连接数打满），也可能是宿主磁盘满的后果。
+              <b>依赖树上的因果边</b>：没有「上游 → 本类」的边时，问不出上游，勾了也不生效。
+            </div>
           </div>
           <div class="fld">
             <label>说明</label>
@@ -331,6 +345,13 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
             <option value="app">症状层（应用）</option>
           </select>
         </div>
+        <div class="fld">
+          <label>双向节点</label>
+          <label class="chk">
+            <input type="checkbox" v-model="newClass.bidirectional" />
+            <span>既可当根因，也可当症状</span>
+          </label>
+        </div>
         <div class="fld"><label>处置动作</label><input v-model="newClass.action" placeholder="谁处置、做什么" /></div>
         <div class="mf">
           <button class="btn ghost sm" @click="adding = false">取消</button>
@@ -351,4 +372,6 @@ useEsc(() => !!adding.value, () => { adding.value = false; });
 .ft-side label { display: block; font-size: 12px; color: var(--text-3); margin-bottom: 4px; }
 .ft-side textarea, .ft-side input { width: 100%; }
 .ft-sec { margin-top: 14px; }
+.ft-side .chk { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text); cursor: pointer; }
+.ft-side .chk input { width: auto; }
 </style>

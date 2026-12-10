@@ -186,9 +186,8 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 | 恢复语义 | 指标恢复 ≈ 问题缓解 | resolved ≠ 解决，需看 `waiting_reason` |
 | 抖动 | 较少 | 常态，需冷却期 + 计数（`FlapCooldown` 已落地） |
 | 症状起点反推 | 可靠 | `increase`/`delta` 类表达式语义偏弱 ⇒ 起点只是上界（US-505 已落地，落 `symptom_source='range_expr'` 并在 prompt 里说明不确定性） |
-| 树位置 | 有上下游 | 孤立节点，可能「双向」（US-504 未做） |
 | 合并维度 | cluster / node / service / namespace | **同上，没有区别** —— `dimsOf` 只取这四个键，**`pod` 不在其中**（pod 是易变维度，滚动发布一换名就断，按它聚合会把同一次故障拆成一串）。所以"事件型必须同 pod"这个设想**不成立**，事件型靠的是更短的窗而不是更细的维度 |
-| 树位置 | 有上下游 | 孤立节点，可能「双向」（US-504 未做） |
+| 树位置 | 有上下游 | 孤立节点，可能「双向」（US-504 已完成：`fault_classes.bidirectional` 独立布尔列 + 画布单独一列） |
 
 ### 2.6 RCA 重跑策略
 
@@ -286,7 +285,7 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 | US-501 | 作为系统，无上下游告警按自身属性分档 | 单次已恢复→evidence；CrashLoop→ticket；已损及服务→ticket + S1；大面积→ticket + S1 + 影响面。✅ **2026-12-10 全部完成**（分档内核随 US-204 落地、事件型窗口随 US-503 落地）：`faulttree.RestartNotify(restarts, oomStreak)`（1~3→evidence / 4~10→ticket / >10 或 OOM≥3→ticket+S1）已接进 `Ingest` 分诊路径，三处 severity 一次性套用；窗口口径见 US-503（`faulttree.EventWindow`，分档计数与事件聚合共用一个常量，调用方负责拼真实窗口时长 —— 函数本身不写死"5 分钟内"这类文案）。**注**：本条此前记的 `collectEvents` 在代码里从不存在（当时按计划名写进了文档），实际实现是 `ticket/restart.go` 的 `restartEventsSince` + `faulttree.SummarizeRestarts` |
 | US-502 | 作为系统，孤立节点锚点取稳定维度 | service → node → namespace；**不用 pod** |
 | US-503 | 作为系统，事件型告警用独立时间窗 | ✅ **2026-12-10 完成**：窗口取 **20 分钟**（PRD 建议区间 15~30 的中位，用户拍板「与 US-204 的分档计数窗合并为同一个窗口」）。单常量 `faulttree.EventWindow` 承担两件事（分档计数窗 + 事件型聚合窗）；`faulttree.IsEventRule`（重启类 **超集**：另含 CrashLoop / 探针 / OOMKilled / Evicted）在 `Ingest` 判出 `Event` 标记 → `incident.Alert.Event` → `windowFor` 取短窗，**事件型点事件不再吃状态型的 `DefaultWindow = 2h`**（改造前"上午抖动与下午真故障混成一个实例"）。**边界（如实记录）**：`windowFor` 只按**传入告警**的类型取窗 —— 事件→状态实例走短窗（对），状态→事件实例仍走长窗（遗留方向，属 US-504 的双向节点，本轮不改）；窗口权威值在 faulttree，`incident.DefaultEventWindow` 只是未注入时的回退 |
-| US-504 | 作为运维，我能在树上标记「双向节点」 | 既可当根因也可当症状；解决 `layer` 二值化。**本轮（2026-12-10）刻意不做** —— 用户拍板「加独立布尔列」但需配置页承载，与 US-503 拆成两轮。**已知遗留**：`windowFor` 只按传入告警取窗，导致「状态告警 → 事件实例」仍走长窗，要按实例侧取窗得先给 `core_incidents` 加"这是不是事件型实例"一列 —— 正是本轮留下的表结构改动 |
+| US-504 | 作为运维，我能在树上标记「双向节点」 | 既可当根因也可当症状；解决 `layer` 二值化。✅ **2026-12-10 完成**：**纯增量**改造，不动 `layer` 的二值语义（`layer` 被大量配置与页面文案依赖）。三件事：① 迁移 `0053` 给 `fault_classes` 加独立布尔列 `bidirectional`（默认 false，只标 `dependency`）；② **同一条迁移补上 `node → dependency` 的 `causes` 边** —— 只标列不补边，标记就是空转（角色判定问的是因果边声明的上游，边不存在就永远问不出上游）；③ 角色判定内核从「同集群有没有 infra 在响」（`hasInfraFiring`）改为「**本类别声明的上游在不在响**」（`upstreamFiring` + `CauseOf`），抽成纯函数 `roleFor(isRoot, bidirectional, upstreamFiring)`。**旧判据 `!IsRoot → 降级` 是错误代理**，两个缺陷：把「不在根因层」当成「是症状」（双向节点标 infra 层就永不降级）、数的是"任意 infra 告警"因而**包含告警自己**（一条告警同时是根因和症状）。顺带统一口径：抑制边与角色降级都走 `fault_edges`（改造前两套"上游在响"各判一次，会一个降级一个不降级，见 PRD 03 §2.1 缺口 3）。前端画布改**三列**（infra / 双向 / app，双向居中），配置项加勾选框。**已知遗留**：`windowFor` 只按传入告警取窗，导致「状态告警 → 事件实例」仍走长窗，要按实例侧取窗得先给 `core_incidents` 加"这是不是事件型实例"一列 —— 独立于本轮的表结构改动，未做 |
 | US-505 | 作为系统，`increase`/`delta` 类表达式的症状起点降可信度 | ✅ **2026-12-10 完成**：`rca/symptom.go` 新增 `isRangeExpr` / `rangeWindowOf` / `parsePromDuration` / `rangeWindowText` 纯函数（识别 `increase`/`delta`/`idelta`/`irate`/`rate`/`deriv`/`changes`/`resets`，**带词边界**，故 `rate_limit_exceeded`、`derivative_metric` 不误判）；落库 `symptom_source='range_expr'`（**无需迁移**：`0030_rca.sql` 对该列只 `text NOT NULL DEFAULT ''`，本就没有 CHECK 值域）。prompt 在「有起点」分支**内部**加一句「真实起点可能更早（最多早一个区间窗口长度）」，窗口长度由 `rangeWindowText` 从表达式里取、**取不到就写"一个区间窗口"而不编数字**；`holmes` 系统提示同步。**顺带修掉一个真实缺陷**：`persistent` 分支原判据 `>6h` 而回看窗只有 30m，恒 false ⇒ 那段 SQL / 两处文案全是死代码 —— 见 `03-故障树逻辑评审.md` 第 13 条修订 |
 
 ### E6 配置管理（P1）
