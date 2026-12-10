@@ -304,6 +304,55 @@ func (s *Store) Comment(ctx context.Context, id, email, name, body string) error
 	return tx.Commit(ctx)
 }
 
+// claimRequestBlocked 判断某个状态下的单还能不能「申请接手」（US-302）。
+//
+// 返回非空字符串表示**该拒绝**，内容是给用户看的理由。
+// 抽成纯函数是为了让它能被测试钉住 —— 这条判据有一个必须明确的取舍：
+//   - closed：已收口，申请接手没有任何后续动作能跟上，申请了也没人处理。
+//     必须**明确报错**而不是静默丢弃（静默丢弃会让研发以为申请成功了）。
+//   - resolved：**仍可申请**。研发对整个故障实例可能还有话说，而实例本身
+//     还在（其他单还没好）。把它一并挡掉是过度收窄。
+func claimRequestBlocked(status string) string {
+	if status == "closed" {
+		return "已关闭的工单不能申请接手"
+	}
+	return ""
+}
+
+// ClaimRequest 订阅者「申请接手」：**只记一条事件**，状态与 ack 都不动（US-302）。
+//
+// 为什么不复用 Claim：Claim 是 open → in_progress 并写 acknowledged_at，
+// 而 acknowledged_at 正是升级判据的输入（未确认才升级）。订阅者（研发）
+// 点一下申请就把这单变成处理中、同时停掉升级倒计时 —— 运维还没看，
+// 升级就已经不可能发生了。那不是"申请接手"，是"悄悄接管"。
+//
+// 与 Comment 同形（同一套"取当前状态 → 写事件 → 提交"），差别只在 kind：
+// from/to 都写当前状态，所以时间线上看得出"这行没改状态"。
+func (s *Store) ClaimRequest(ctx context.Context, id, email, name, body string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var cur string
+	if err := tx.QueryRow(ctx, `SELECT status FROM core_tickets WHERE id = $1`, id).Scan(&cur); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if reason := claimRequestBlocked(cur); reason != "" {
+		return fmt.Errorf("%w（%s）", ErrBadState, reason)
+	}
+	// from == to == cur：这条事件**刻意不表达状态变化**。
+	// 一旦有人把它改成 transition，升级倒计时就会被申请动作停掉。
+	if err := addEvent(ctx, tx, id, "claim_request", email, name, strings.TrimSpace(body), cur, cur); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // Events 返回一张工单的活动流，按时间正序（详情页从上往下读）。
 func (s *Store) Events(ctx context.Context, id string) ([]Event, error) {
 	rows, err := s.pool.Query(ctx, `

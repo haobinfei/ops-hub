@@ -106,6 +106,15 @@ export const api = {
     request(`/api/v1/tickets/${id}/close`, { method: 'POST', body: JSON.stringify({ review }) }),
   commentTicket: (id, body) =>
     request(`/api/v1/tickets/${id}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
+  // 「申请接手」（US-302）：**与 claimTicket 是两件事** —— 它不改状态、不停升级倒计时，
+  // 只是记一条事件并通知当班运维。研发点错成 claimTicket 就会把这单悄悄变成处理中。
+  claimRequestTicket: (id, body = '') =>
+    request(`/api/v1/tickets/${id}/claim-request`, { method: 'POST', body: JSON.stringify({ body }) }),
+
+  // 订阅视图（US-301）：我所属团队名下 app 受影响的故障。只读。
+  // 返回 { incidents, my_teams, scope_note } —— my_teams 与 scope_note 必须一起显示，
+  // 否则"没故障"和"我被算成没团队"在页面上长得一模一样。
+  myIncidents: () => request('/api/v1/my-incidents'),
 
   listAlerts: () => request('/api/v1/alerts'),
   listSilences: () => request('/api/v1/silences'),

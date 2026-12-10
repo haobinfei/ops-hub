@@ -207,3 +207,55 @@ func TestOnDutyChangeNewPersonStillNotified(t *testing.T) {
 		t.Errorf("换班后新当班人应收到 1 条，得到 %d", res.ByRecip["oncall:李四"])
 	}
 }
+
+// 申请接手是唯一一条 研发 → 运维 的通知：接收面必须是**一线值班**，
+// 而不是研发自己（研发发起的事不该再回给他），也不是电话。
+//
+// 这条测试锁住两件容易写反的事：
+//
+//	① role 写反 → 研发申请了、运维收不到、研发自己收到一条"你申请了接手"
+//	② allowPhone 没关 → 一条"我想接手"会把电话叫醒
+func TestClaimRequestGoesToOncallNotDevWithoutPhone(t *testing.T) {
+	ev := Event{RootID: "t-1", RootName: "T-001 连接打满", Kind: KindClaimRequest,
+		Actor: "张伟", At: time.Now(), URL: "https://ops.example.com/tickets/t-1"}
+	recs := []Recipient{
+		{ID: "ops-oncall", Role: RoleOncall, Channels: []Channel{ChannelIM, ChannelPhone}},
+		{ID: "dev-group", Role: RoleDev, Channels: []Channel{ChannelIM}},
+	}
+	res, err := newDispatcher(&recSender{}).Dispatch(context.Background(), ev, recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ByRecip["ops-oncall"] != 1 {
+		t.Errorf("申请接手必须叫到一线值班，实际 %d 条", res.ByRecip["ops-oncall"])
+	}
+	if res.ByRecip["dev-group"] != 0 {
+		t.Errorf("研发是发起方，不该回头再收到这条，实际 %d 条", res.ByRecip["dev-group"])
+	}
+	if res.ByChannel[ChannelPhone] != 0 {
+		t.Errorf("申请接手不该打电话（会把紧急渠道贬值），实际电话 %d 条", res.ByChannel[ChannelPhone])
+	}
+}
+
+// 同一个人的重复申请幂等（连点两次按钮不该发两条）；
+// 但**换一个人申请要能发出去** —— 否则李四的申请会被张三那条静默挡掉，
+// 运维只看到一个人申请过。
+func TestClaimRequestDedupPerActor(t *testing.T) {
+	d := newDispatcher(&recSender{})
+	ctx := context.Background()
+	recs := []Recipient{{ID: "ops", Role: RoleOncall, Channels: []Channel{ChannelIM}}}
+
+	byZhang := Event{RootID: "t-1", RootName: "T-001", Kind: KindClaimRequest, Actor: "张伟", At: time.Now()}
+	if r, _ := d.Dispatch(ctx, byZhang, recs); r.Sent != 1 {
+		t.Fatalf("张三的申请应发出 1 条，得到 %d", r.Sent)
+	}
+	// 张三再点一次：幂等
+	if r, _ := d.Dispatch(ctx, byZhang, recs); r.Sent != 0 {
+		t.Errorf("同一人重复申请应被去重，实际又发了 %d 条", r.Sent)
+	}
+	// 李四申请：不能被张三的行挡掉
+	byLi := Event{RootID: "t-1", RootName: "T-001", Kind: KindClaimRequest, Actor: "李四", At: time.Now()}
+	if r, _ := d.Dispatch(ctx, byLi, recs); r.Sent != 1 {
+		t.Errorf("换人申请必须能发出去（否则运维只看到一个人申请过），实际 %d 条", r.Sent)
+	}
+}

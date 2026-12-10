@@ -16,6 +16,22 @@ export const DOMAINS = [
     cap: 'alert:read', pages: PAGES.alert, view: () => import('./views/Alert.vue'),
   },
   {
+    // 订阅视图（PRD 02 · US-301~302）：研发/业务侧**只读**的「我受影响的故障」。
+    //
+    // 为什么是独立一个域，而不是塞进「工单」或「告警」的子页：
+    //   - 权限档不同。这里只需要 `ticket:read`（+ 评论用的 ticket:comment），
+    //     **不需要 alert:read**。塞进告警域的话，没有告警权限的研发根本进不去 ——
+    //     而 E3 的目的正是"研发收到通知后要能点进去看，否则还是问运维"。
+    //   - 只读。工单域有认领/解决/关闭等写操作，把只读视图放进去等于把
+    //     "能不能写"和"要不要显示"混成一个判断。
+    //
+    // cap 用 ticket:read（不是 alert:read）：与后端 handleMyIncidents 的判权一致，
+    // 两边不一致会出现"导航里看得见、点进去 403"这种最难查的错。
+    key: 'my-incident', name: '我受影响的故障', path: '/my-incident', pattern: '/my-incident',
+    icon: 'radar', group: 'domain', kind: 'service',
+    cap: 'ticket:read', pages: [], view: () => import('./views/MyIncidents.vue'),
+  },
+  {
     key: 'job', name: '作业', path: '/job', pattern: '/job/:page?/:id?', icon: 'terminal', group: 'domain', kind: 'service',
     cap: 'job:read', pages: PAGES.job, view: () => import('./views/Job.vue'),
   },

@@ -6,6 +6,7 @@ import {
   House, Bell, Terminal, Rocket, Server, Users, Shield, Inbox,
   Search, Ticket, Layers, Cloud, GitBranch,
   TriangleAlert, Lock, RefreshCw, Plus, Download, Settings,
+  Radar,
 } from '@lucide/vue';
 
 const ICONS = {
@@ -28,6 +29,9 @@ const ICONS = {
   plus: Plus,
   download: Download,
   settings: Settings,
+  // 订阅视图（US-301）：雷达 = "我关心的那片范围里有没有东西在动"，
+  // 与告警的 bell（一条一条响）刻意区分开。
+  radar: Radar,
 };
 
 const props = defineProps({

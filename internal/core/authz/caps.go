@@ -20,6 +20,18 @@ const (
 
 	TicketRead  = "ticket:read"
 	TicketWrite = "ticket:write"
+	// TicketComment 是「能往工单时间线写话，但不能改状态」（US-302）：
+	// 订阅者（研发/业务）要能评论与申请接手，而这两件事**都不改状态**。
+	//
+	// 为什么不直接给他们 ticket:write：write 覆盖了认领（open → in_progress、
+	// 写 acknowledged_at）、解决、关闭、拆分 —— 全是要改结构状态的动作。
+	// 给了它，研发点一下「申请接手」就会把这单变成处理中并停掉升级倒计时，
+	// 运维还没看就不能再升级了（见 0048 迁移的完整理由）。
+	//
+	// 为什么不放开到 ticket:read：readonly 角色的定义是「全平台可见，
+	// 不能做任何写操作」。放到 read 就等于让只读角色悄悄获得写时间线的能力，
+	// 与它自己的定义打架 —— 权限表里看不出来，是最难查的那种。
+	TicketComment = "ticket:comment"
 	// 根因分析会消耗模型额度，和「能改工单」分开：
 	// 只读审计、发布工程师不该顺手点一下就把钱花掉。
 	RCAnalyze = "rca:analyze"
@@ -41,7 +53,7 @@ var All = map[string]struct{}{
 	JobRead: {}, JobExecute: {},
 	ReleaseRead: {}, ReleaseCreate: {},
 	AssetRead: {}, AssetExport: {}, AssetWrite: {},
-	TicketRead: {}, TicketWrite: {}, RCAnalyze: {},
+	TicketRead: {}, TicketWrite: {}, TicketComment: {}, RCAnalyze: {},
 	IACRead: {}, IACPlan: {}, IACApply: {}, IACManage: {},
 	IAMManage: {}, AuditRead: {},
 }

@@ -38,6 +38,10 @@ roles:
       - release:create
       - asset:read
       - ticket:read
+      # 订阅者档（US-302）：能评论 / 申请接手，但**不能改状态**。
+      # 这是研发侧的原型角色 —— 他的 app 受影响时，要能点进去回话、
+      # 而不是只能看（看不了就只能回来问运维，订阅视图就没意义了）。
+      - ticket:comment
       - iac:read
       - iac:plan
 
@@ -51,10 +55,13 @@ roles:
       - audit:read
       - ticket:read
       - iac:read
+      # 刻意不给 ticket:comment：审计的角色定义是"只读"，
+      # 给了它就能往工单时间线写字，与定义冲突且在看权限表时看不出来。
 
   # 全平台只读：每个域的 *:read 都给，但凡是「会改变状态 / 花钱 / 对外代表平台」
   # 的能力一律不给 —— 特别是 iac:plan（吃执行器）、asset:export（导出数据）、
-  # rca:analyze（消耗模型额度、会改工单结论）、iam:manage。
+  # rca:analyze（消耗模型额度、会改工单结论）、iam:manage、ticket:comment
+  # （往工单时间线写话也是写操作，只读就是只读）。
   # 与 audit 的差别只有一条：**能看告警域**。
   readonly:
     name: 只读

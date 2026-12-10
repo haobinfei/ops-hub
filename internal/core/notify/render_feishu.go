@@ -79,7 +79,7 @@ func feishuCard(msg Message) map[string]any {
 			"tag": "action",
 			"actions": []any{map[string]any{
 				"tag":  "button",
-				"text": map[string]any{"tag": "plain_text", "content": "查看故障实例"},
+				"text": map[string]any{"tag": "plain_text", "content": feishuButtonText(msg)},
 				"type": "primary",
 				"url":  msg.URL,
 			}},
@@ -114,10 +114,11 @@ func feishuField(label, value string) map[string]any {
 // feishuTitle 是卡片标题。要让值班在通知列表里就能判断"要不要现在看"。
 func feishuTitle(msg Message) string {
 	prefix := map[Kind]string{
-		KindFiring:    "故障",
-		KindUpdate:    "影响扩大",
-		KindEscalated: "研发介入",
-		KindResolved:  "已恢复",
+		KindFiring:       "故障",
+		KindUpdate:       "影响扩大",
+		KindEscalated:    "研发介入",
+		KindResolved:     "已恢复",
+		KindClaimRequest: "申请接手",
 	}[msg.Kind]
 	if prefix == "" {
 		prefix = "通知"
@@ -129,6 +130,18 @@ func feishuTitle(msg Message) string {
 	return fmt.Sprintf("%s · %s", prefix, name)
 }
 
+// feishuButtonText 是卡片按钮上的字。
+//
+// 不能一律写"查看故障实例"：申请接手通知指向的是**工单**不是实例，
+// 按钮说"查看故障实例"会让人以为点进去是实例页。按钮文案与实际目标不符，
+// 是那种"每次都有人点错、但没人报 bug"的问题。
+func feishuButtonText(msg Message) string {
+	if msg.Kind == KindClaimRequest {
+		return "去处理这张工单"
+	}
+	return "查看故障实例"
+}
+
 // feishuColor 决定卡片头部颜色。这是整个模板里最有信息量的一处。
 func feishuColor(msg Message) string {
 	switch msg.Kind {
@@ -138,6 +151,10 @@ func feishuColor(msg Message) string {
 		return "orange"
 	case KindUpdate:
 		return "yellow"
+	case KindClaimRequest:
+		// 蓝：是一条"请求"，不是"系统在烧"。用红色会跟 S1 告警撞色，
+		// 值班会开始在真告警里找"这条要不要马上看"。
+		return "blue"
 	}
 	switch msg.Severity {
 	case "S1", "S2":
@@ -179,6 +196,10 @@ func feishuFooter(msg Message) string {
 		return "已恢复；如仍有异常，可能不是同一个根因 · " + time.Now().Format("01-02 15:04")
 	case KindUpdate:
 		return "只通知增量，不重复打扰 · " + time.Now().Format("01-02 15:04")
+	case KindClaimRequest:
+		// 必须说清"申请 ≠ 接手"。否则运维会以为这单已经归研发了，
+		// 而实际上状态没变、升级倒计时还在跑。
+		return "申请≠接手：状态未变、升级倒计时仍在跑，转不转由你定 · " + time.Now().Format("01-02 15:04")
 	default:
 		return "处置入口见按钮；同类告警已并入同一故障实例 · " + time.Now().Format("01-02 15:04")
 	}

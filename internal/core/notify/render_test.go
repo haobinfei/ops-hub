@@ -128,6 +128,65 @@ func TestFeishuUpdateListsOnlyNew(t *testing.T) {
 	}
 }
 
+// 申请接手指向的是**工单**，按钮不能说"查看故障实例" ——
+// 文案与目标不符是"每次都有人点错但没人报 bug"的那类问题。
+func TestClaimRequestButtonPointsAtTicket(t *testing.T) {
+	m := sampleMsg(KindClaimRequest, "S2")
+	m.RootName = "T-001 连接打满"
+	m.URL = "https://ops.example.com/tickets/t-1"
+	body, _ := json.Marshal(feishuCard(m))
+	s := string(body)
+	if !strings.Contains(s, "去处理这张工单") {
+		t.Errorf("申请接手卡片的按钮应指向工单，实际：%s", s)
+	}
+	if strings.Contains(s, "查看故障实例") {
+		t.Error("申请接手不该出现「查看故障实例」按钮文案")
+	}
+}
+
+// 「申请 ≠ 接手」必须在通知里说清。否则运维会以为这单已经归研发了，
+// 而实际上状态没变、升级倒计时还在跑。
+func TestClaimRequestFooterSaysNoTakeover(t *testing.T) {
+	m := sampleMsg(KindClaimRequest, "S2")
+	f := feishuFooter(m)
+	if !strings.Contains(f, "申请≠接手") || !strings.Contains(f, "升级倒计时") {
+		t.Errorf("申请接手底部说明必须讲清不改状态/不停升级，得到 %q", f)
+	}
+	if ef := emailFooter(m); !strings.Contains(ef, "申请≠接手") {
+		t.Errorf("邮件底部同口径，得到 %q", ef)
+	}
+	// 不能落进"同类告警已并入同一故障实例"那条默认文案
+	if strings.Contains(f, "同类告警") {
+		t.Error("申请接手不该用 firing 的默认底部文案")
+	}
+}
+
+// 未知 kind 拼错时不能静默变成一条"通知"却带错文案：
+// 这里锁住"申请接手有自己的一套标题/颜色/踢脚"（口径与飞书一致）
+func TestClaimRequestRenderIncludesActor(t *testing.T) {
+	m := sampleMsg(KindClaimRequest, "S2")
+	m.Actor = "张伟"
+	m.Body = "张伟 申请接手（T-001）。申请不改状态、不停升级倒计时，是否转给他由你定。"
+	html := renderEmailHTML(m)
+	if !strings.Contains(html, "张伟") {
+		t.Errorf("消息里必须带申请人名字，否则运维还得回页面上翻：%s", html)
+	}
+	if got := feishuColor(m); got != "blue" {
+		t.Errorf("申请接手是请求而不是火警，应为 blue，得到 %s", got)
+	}
+}
+
+// actorName 为空时必须给明确说法，不能拼出「申请接手：xxx」这种
+// 读起来像"xxx 这个应用申请了接手"的句子。
+func TestActorNameEmptySaysSomeone(t *testing.T) {
+	if got := actorName(Event{}); got != "有人" {
+		t.Errorf("空 actor 应说「有人」，得到 %q", got)
+	}
+	if got := actorName(Event{Actor: "  张伟  "}); got != "张伟" {
+		t.Errorf("actor 应去空白，得到 %q", got)
+	}
+}
+
 // ---------- 邮件 ----------
 
 func TestEmailHTMLSelfContained(t *testing.T) {

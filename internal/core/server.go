@@ -209,6 +209,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/resolve", s.handleResolveTicket)
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/close", s.handleCloseTicket)
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/comments", s.handleCommentTicket)
+	// 申请接手（US-302）：与 /claim 分开 —— 它不改状态、不停升级倒计时。
+	s.mux.HandleFunc("POST /api/v1/tickets/{id}/claim-request", s.handleClaimRequestTicket)
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/events", s.handleTicketEvents)
 	// 根因分析：读/触发/采纳。执行在 rcad，这里只做短动作。
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/rca", s.handleListRCA)
@@ -230,6 +232,10 @@ func (s *Server) routes() {
 	// 故障实例（方案 B）：只读，供工单页显示"这次故障还有哪些单"
 	s.mux.HandleFunc("GET /api/v1/incidents", s.handleListIncidents)
 	s.mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
+	// 订阅视图（US-301）：研发只读"我团队名下的 app 受影响的故障"。
+	// 与上面的 /incidents 是两个视角：那个给值班（全量 + 该先看哪个），
+	// 这个给研发（只我的 + 只读）。刻意分开，避免一个接口同时服务两种权限档。
+	s.mux.HandleFunc("GET /api/v1/my-incidents", s.handleMyIncidents)
 	// 人工反馈与拆分（US-702 / US-105）：标记「并错了 / 不该抑制」、把单拆出实例
 	s.mux.HandleFunc("GET /api/v1/merge-feedback", s.handleListFeedback)
 	s.mux.HandleFunc("POST /api/v1/merge-feedback", s.handleCreateFeedback)

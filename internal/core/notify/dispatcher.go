@@ -42,6 +42,12 @@ const (
 	KindUpdate    Kind = "update"
 	KindEscalated Kind = "escalated" // 运维处理不了，上升研发
 	KindResolved  Kind = "resolved"
+	// KindClaimRequest 是订阅者「申请接手」（US-302）。
+	//
+	// 它**反向**走：由研发发起、要叫到**一线值班**。这是唯一一条研发 → 运维的
+	// 通知。没有它，「申请接手」按钮就只是个安慰剂 —— 研发以为申请了，
+	// 当班运维从来没被通知过（时间线要人主动去刷才会看到）。
+	KindClaimRequest Kind = "claim_request"
 )
 
 // Role 决定"这条消息发给谁"：一线值班还是研发。
@@ -82,6 +88,10 @@ type Event struct {
 	At          time.Time
 	// URL 指向故障实例详情页，为空则通知里不放按钮/链接
 	URL string
+	// Actor 是发起这次事件的人（目前只有 KindClaimRequest 用：谁申请的接手）。
+	// 消息里必须带名字，否则运维收到的是一条"有人申请接手了"——
+	// 还得回页面上翻是谁，等于没通知。
+	Actor string
 }
 
 // Message 是发给某个接收者的内容。
@@ -103,6 +113,8 @@ type Message struct {
 	// URL 是指向故障实例详情页的链接；为空则卡片不带按钮。
 	URL      string
 	Channels []Channel
+	// Actor 见 Event.Actor（谁发起的这次事件）。
+	Actor string
 }
 
 // Dedup 记录"谁已经收到过什么"。实现可以是 PG 表，也可以是内存（测试）。
@@ -160,6 +172,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 		title = fmt.Sprintf("已恢复：%s", ev.RootName)
 		body = fmt.Sprintf("%s 已恢复，受影响的 %d 个应用应随之恢复；如仍有异常，可能不是同一个根因。",
 			ev.RootName, len(ev.Affected))
+	case KindClaimRequest:
+		// 研发申请接手 → 叫当班运维。**不给电话**：这是请求，不是火警。
+		// 用电话叫醒人去处理一条"我想接手"会把紧急渠道贬值 ——
+		// 真正 S1 打来的那通就不那么管用了。
+		allowPhone = false
+		title = fmt.Sprintf("研发申请接手：%s", ev.RootName)
+		body = fmt.Sprintf("%s 申请接手（%s）。申请不改状态、不停升级倒计时，是否转给他由你定。",
+			actorName(ev), ev.RootName)
 	default:
 		return res, fmt.Errorf("未知事件类型 %q", ev.Kind)
 	}
@@ -183,7 +203,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 				Title: title, Body: body, Channels: r.Channels,
 				Severity: ev.Severity, Category: ev.Category,
 				Affected: ev.Affected, NewAff: ev.NewAffected,
-				At: ev.At, URL: ev.URL,
+				At: ev.At, URL: ev.URL, Actor: ev.Actor,
 			}); err != nil {
 				return res, err
 			}
@@ -221,8 +241,15 @@ func effectiveChannels(chs []Channel, allowPhone, phoneOnlyOncall bool) []Channe
 // dedupKey 的粒度是 (根因 incident, 接收者, 渠道, 事件类型)。
 // 不含受影响应用集合：影响面变化走 KindUpdate 单独去重，否则一次故障会随
 // 每个新症状重复叫人。
+//
+// Actor 只在非空时进键（目前只有 claim_request 会带）：不带的话，
+// 张三申请接手之后李四再申请，第二次会被判成"同一条"而**静默丢掉** ——
+// 运维只看到一个人申请过。同一个人的重复申请仍然被幂等挡住。
 func dedupKey(ev Event, recipientID string, ch Channel) string {
-	return strings.Join([]string{ev.RootID, recipientID, string(ch), string(ev.Kind)}, "|")
+	if ev.Actor == "" {
+		return strings.Join([]string{ev.RootID, recipientID, string(ch), string(ev.Kind)}, "|")
+	}
+	return strings.Join([]string{ev.RootID, recipientID, string(ch), string(ev.Kind), ev.Actor}, "|")
 }
 
 // Policy 是一个严重级别的升级策略（来自 core_escalation_policy，页面可配）。
@@ -291,6 +318,18 @@ func scopeHash(as []Affected) string {
 // ScopeChanged 报告影响面是否与上次不同（相同则不必发 update）。
 func ScopeChanged(prevHash string, as []Affected) bool {
 	return prevHash != scopeHash(as)
+}
+
+// actorName 是「谁发起了这件事」在消息里的说法。
+//
+// 名字为空时**必须给一个明确的说法**（"有人"），不能拼出「申请接手：xxx」——
+// 那读起来像"xxx 这个应用申请了接手"。运维收到一条主体不明的通知，
+// 下一步就是回页面上翻，等于这次通知没起作用。
+func actorName(ev Event) string {
+	if n := strings.TrimSpace(ev.Actor); n != "" {
+		return n
+	}
+	return "有人"
 }
 
 func appList(as []Affected, max int) string {

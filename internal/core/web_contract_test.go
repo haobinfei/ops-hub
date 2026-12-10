@@ -1,0 +1,176 @@
+package core
+
+import (
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// 跨端一致性：**前端路由/能力与后端判权必须说同一件事**。
+//
+// 为什么值得一个 Go 测试去读前端源文件：
+//   这两种不一致的症状都**不报错**，只是"某处点不动"，最难查 ——
+//   ① `domains.js` 的 cap 比后端松 → 导航里看得见，点进去 403。
+//   ② `domains.js` 的 cap 比后端紧 → 页面在导航里消失，用户以为功能没了。
+//
+// 本项目已经栽过同类："一份判据两处实现"（PRD 02 §0 #11：后端与前端各写了一份
+// "判急"，后端那版漏了 `After=0` → 排序排反）。那两个文件是两个语言、没法共享
+// 代码，所以只能在这里把**必须一致的那一点**断言下来。
+//
+// 这不是通用的"前端规范检查"：只断言后端真正依赖的两个契约点。
+// web/ 与本仓库同仓，CI 的 `go test ./...` 会一起检出；文件不在就**直接失败**
+// （不是 skip）—— 位置变了要有人来改这个测试，而不是它悄悄不跑了。
+
+// subscriptionDomainCap 是订阅视图域的要求。
+//
+// 后端 `handleMyIncidents` 判的是 `authz.TicketRead`（**不是 alert:read**），
+// 所以前端注册表的 cap 也必须是 ticket:read。这一条尤其容易写错 ——
+// 按直觉给"故障"配 alert:read 看着很合理，但那会让没有告警权限的研发
+// 进不去自己的订阅视图，而"研发没有告警权限也能看自己的故障"正是它独立成域的理由。
+func TestWebDomainCapMatchesBackend(t *testing.T) {
+	js := readWebFile(t, "../../web/src/domains.js")
+
+	// 从注册表里切出订阅视图域那一条（靠 key 定位，不靠行号）。
+	key := "key: 'my-incident'"
+	idx := strings.Index(js, key)
+	if idx < 0 {
+		t.Fatalf("web/src/domains.js 里找不到 %s —— 订阅视图域被改名或删了。\n"+
+			"改名的同时必须更新这个测试，否则它会静默失效。", key)
+	}
+	// 取该条目的整段（到下一个条目的 `key:` 或数组结束 `];` 为止）。
+	rest := js[idx:]
+	end := len(rest)
+	for _, stop := range []string{"\n    key: ", "\n  },"} {
+		if at := strings.Index(rest[len(key):], stop); at >= 0 {
+			if at+len(key) < end {
+				end = at + len(key)
+			}
+		}
+	}
+	entry := rest[:end]
+
+	if !strings.Contains(entry, "cap: 'ticket:read'") {
+		t.Errorf("订阅视图域的 cap 必须是 ticket:read（与 handleMyIncidents 的判权一致）。\n"+
+			"配成 alert:read 会让没有告警权限的研发进不去自己的订阅视图 ——\n"+
+			"而『研发没有告警权限也能看自己的故障』正是它独立成域的理由。\n"+
+			"该条目实际内容：\n%s", entry)
+	}
+	if strings.Contains(entry, "cap: 'alert:read'") {
+		t.Error("订阅视图域不能配 alert:read")
+	}
+	// 路径要与通知深链对得上（incidentURL 之外的入口，这里只保证不自相矛盾）。
+	if !strings.Contains(entry, "path: '/my-incident'") {
+		t.Errorf("订阅视图域的 path 应为 /my-incident，实际：\n%s", entry)
+	}
+}
+
+// ticketEventKindsFromMigration 从最新的 CHECK 约束里取出允许的 kind 集合。
+//
+// 取"最后一个出现的"约束：迁移是顺序执行的，后者覆盖前者。
+func ticketEventKindsFromMigration(t *testing.T) map[string]bool {
+	t.Helper()
+	files, err := os.ReadDir("../../internal/platform/db/migrations")
+	if err != nil {
+		t.Fatalf("读迁移目录失败: %v", err)
+	}
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".sql") {
+			names = append(names, f.Name())
+		}
+	}
+	sort.Strings(names) // 文件名以 4 位序号开头，字典序 = 执行序
+
+	re := regexp.MustCompile(`(?s)CHECK \(kind IN \((.*?)\)\)`)
+	var last string
+	for _, n := range names {
+		b, err := os.ReadFile("../../internal/platform/db/migrations/" + n)
+		if err != nil {
+			t.Fatalf("读 %s 失败: %v", n, err)
+		}
+		if m := re.FindStringSubmatch(string(b)); m != nil {
+			last = m[1]
+		}
+	}
+	if last == "" {
+		t.Fatal("找不到任何 core_ticket_events.kind 的 CHECK 约束 —— 迁移结构变了要改这个测试")
+	}
+	allowed := map[string]bool{}
+	for _, m := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(last, -1) {
+		allowed[m[1]] = true
+	}
+	return allowed
+}
+
+// 前端的时间线 kind 映射必须覆盖**后端真的会写进时间线**的那些 kind。
+//
+// 少一条不会报错，只会把生词直接显示给用户（例如时间线上出现一个 `split`）。
+// 后端写事件的唯一落点是 `feedback_api.go` 与 `ticket/write.go` 的 addEvent，
+// 这里用"约束允许的 kind"减去"已知只落在别的表、永不进时间线"的那几个来近似。
+//
+// 为什么要减：0047 的 CHECK 同时允许 `split` 与 `merge_wrong`，但
+// `merge_wrong` 只写 `core_merge_feedback`（grep 全仓无 INSERT 到 events），
+// 从没进过时间线。要求前端为它准备文案等于要求一条走不到的分支。
+func TestWebTicketKindMetaCoversTimelineKinds(t *testing.T) {
+	allowed := ticketEventKindsFromMigration(t)
+
+	// 只在别的表、不进工单时间线的 kind（改这里要同时确认全仓没有 INSERT 进 events）。
+	notInTimeline := map[string]bool{
+		"merge_wrong": true, // 只写 core_merge_feedback
+	}
+	// 前端 KIND_META 里已映射的 kind。
+	vue := readWebFile(t, "../../web/src/views/Tickets.vue")
+	at := strings.Index(vue, "const KIND_META")
+	if at < 0 {
+		t.Fatal("Tickets.vue 里找不到 KIND_META —— 改了要同步这个测试")
+	}
+	body := vue[at:]
+	if end := strings.Index(body, "};"); end > 0 {
+		body = body[:end]
+	}
+	mapped := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^\s*([a-z_]+):\s*\{`).FindAllStringSubmatch(body, -1) {
+		mapped[m[1]] = true
+	}
+
+	var missing []string
+	for k := range allowed {
+		if notInTimeline[k] {
+			continue
+		}
+		if !mapped[k] {
+			missing = append(missing, k)
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Errorf("前端 KIND_META 缺少这些 kind：%v\n"+
+			"后端会把它们写进时间线，缺一条就会把生词直接显示给用户。", missing)
+	}
+
+	// 反向：前端映射了约束不允许的 kind = 那条分支永远走不到（或约束漏了值）。
+	var unknown []string
+	for k := range mapped {
+		if !allowed[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	sort.Strings(unknown)
+	if len(unknown) > 0 {
+		t.Errorf("前端 KIND_META 映射了 CHECK 约束里没有的 kind：%v\n"+
+			"要么是约束忘了加值（写库会失败），要么是前端多了一条走不到的分支。", unknown)
+	}
+}
+
+// readWebFile 读仓库里的前端文件。读不到就**失败**（不是 skip）：
+// 这两个契约点的位置变了必须有人来改测试，而不是让它悄悄不跑。
+func readWebFile(t *testing.T, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile(rel)
+	if err != nil {
+		t.Fatalf("读 %s 失败（前端文件位置变了？这个测试要跟着改）: %v", rel, err)
+	}
+	return string(b)
+}

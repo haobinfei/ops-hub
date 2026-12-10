@@ -107,6 +107,8 @@ func emailAccent(msg Message) string {
 		return "#d85a30" // orange
 	case KindUpdate:
 		return "#ba7517" // amber
+	case KindClaimRequest:
+		return "#378add" // blue，同飞书：请求不是火警
 	}
 	switch msg.Severity {
 	case "S1", "S2":
@@ -128,6 +130,8 @@ func emailKicker(msg Message) string {
 		return "升级 · 需要研发介入"
 	case KindResolved:
 		return "恢复通知"
+	case KindClaimRequest:
+		return "申请接手"
 	}
 	return "通知"
 }
@@ -140,6 +144,8 @@ func emailFooter(msg Message) string {
 		return fmt.Sprintf("故障已恢复，受影响应用应随之恢复；如仍有异常，可能不是同一个根因。本邮件由运维平台自动发出 · %s", time.Now().Format("2006-01-02 15:04"))
 	case KindUpdate:
 		return "只通知增量，同一故障不会重复打扰。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
+	case KindClaimRequest:
+		return "申请≠接手：工单状态未变、升级倒计时仍在跑，转不转由值班决定。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	default:
 		return "同类告警已并入同一故障实例，处置入口见平台。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	}

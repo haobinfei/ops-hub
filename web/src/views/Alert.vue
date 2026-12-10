@@ -604,6 +604,15 @@ async function loadIncidents() {
   }
 }
 
+// loadIncidentsOnce 只在还没加载过时拉列表。
+//
+// 深链进来时要先有列表：抽屉里"同实例还有哪些单"之外的上下文（比如返回列表）
+// 依赖它，而且列表为空时抽屉会在一个空页面上方弹出来，看着像页面坏了。
+async function loadIncidentsOnce() {
+  if (incList.value.length || incLoading.value) return;
+  await loadIncidents();
+}
+
 // openIncident 点行 → 拉详情（列表不展开工单，详情才有）
 async function openIncident(id) {
   incOpen.value = null;
@@ -697,6 +706,24 @@ function incMergeReason(d) {
 watch(incStatus, () => { if (tab.value === 'incidents') loadIncidents(); });
 // 进入该子页时加载（避免首屏为没人看的页付一次请求）
 watch(tab, (t) => { if (t === 'incidents' && !incList.value.length && !incLoading.value) loadIncidents(); });
+
+// 深链：通知里的「查看故障实例」按钮指向 /#/alert/incidents?inc=<id>，
+// 这里把那个 id 对应的抽屉自动打开。
+//
+// 为什么需要：没有它，用户在飞书里点通知只能落到实例列表页，
+// 还得自己在几十行里找"刚才通知说的是哪个" —— 那和不给链接差别不大。
+//
+// watch 而不是 onMounted：同一个会话里连点两条通知（只改 query 不改 tab）
+// 页面不会重新挂载，只有 watch 才接得住。
+watch(
+  () => route.query.inc,
+  async (id) => {
+    if (!id || tab.value !== 'incidents') return;
+    await loadIncidentsOnce();
+    await openIncident(String(id));
+  },
+  { immediate: true },
+);
 
 onMounted(() => {
   load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies();

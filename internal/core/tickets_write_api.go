@@ -19,6 +19,28 @@ func (s *Server) canWrite(r *http.Request, id *Identity, groupID string) bool {
 	return ok
 }
 
+// canComment 判定「能不能在这个团队上评论工单」（US-302 的订阅者档）。
+//
+// 接受 ticket:write **或** ticket:comment —— 前者天然涵盖后者：
+// 能改状态的人当然也能评论，要求运维额外再配一个 comment 能力是荒唐的。
+//
+// 反向不成立：ticket:comment 只能评论与申请接手，认领 / 解决 / 关闭 / 拆分
+// 仍然走 canWrite。这条边界是 US-302「不能改状态」的实现点，
+// 所以它必须是一个能被测试钉住的函数，而不是散落在各个 handler 里的 or 条件。
+func (s *Server) canComment(r *http.Request, id *Identity, groupID string) bool {
+	for _, cap := range []string{authz.TicketWrite, authz.TicketComment} {
+		ok, err := s.authz.CanGroup(r.Context(), id.subject(), cap, groupID)
+		if err != nil {
+			logx.Ctx(r.Context()).Error("判定评论权限失败", "err", err, "cap", cap)
+			return false
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
 type createTicketReq struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
@@ -198,6 +220,8 @@ type commentReq struct {
 	Body string `json:"body"`
 }
 
+// handleCommentTicket 评论。订阅者（ticket:comment）也能评 —— 这是 US-302 里
+// 「能评论」的实现点；不能改状态那部分由 canWrite 挡在认领/解决/关闭/拆分上。
 func (s *Server) handleCommentTicket(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		var req commentReq
@@ -214,14 +238,53 @@ func (s *Server) handleCommentTicket(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询失败")
 			return
 		}
-		if !s.canWrite(r, id, t.TeamName) {
-			writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write")
+		if !s.canComment(r, id, t.TeamName) {
+			writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write / ticket:comment")
 			return
 		}
 		if err := s.tickets.Comment(r.Context(), t.ID, id.Email, id.Name, req.Body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})(w, r)
+}
+
+// handleClaimRequestTicket 「申请接手」（US-302）。
+//
+// **与 /claim 是两件事**，这是本接口存在的全部理由：
+//
+//	/claim          运维认领：open → in_progress + 写 acknowledged_at（升级停）
+//	/claim-request  订阅者申请：**只记一条事件**，状态与 ack 都不动
+//
+// 如果让订阅者走 /claim，研发点一下就悄悄接管了这单并停掉升级倒计时 ——
+// 运维还没看，升级已经不可能发生。申请只是「我想接」，接不接由运维定。
+//
+// 权限用 canComment（与评论同一档）：申请接手不改状态，本质是"在时间线上说句话"。
+func (s *Server) handleClaimRequestTicket(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		var req commentReq    // 复用 body 字段：申请可以带一句"为什么想接"
+		_ = readJSON(r, &req) // 可选，空申请也允许（点了按钮但不想写字）
+		t, err := s.tickets.Get(r.Context(), r.PathValue("id"))
+		if errors.Is(err, ticket.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "工单不存在")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		if !s.canComment(r, id, t.TeamName) {
+			writeErr(w, http.StatusForbidden, "缺少该团队的 ticket:write / ticket:comment")
+			return
+		}
+		if err := s.tickets.ClaimRequest(r.Context(), t.ID, id.Email, id.Name, req.Body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// 申请要让**当班运维**知道，否则按钮是安慰剂：
+		// 研发以为申请了，运维从来没被通知过。
+		s.notifyClaimRequest(r.Context(), t.ID, t.Code, t.Title, id.DisplayName())
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})(w, r)
 }

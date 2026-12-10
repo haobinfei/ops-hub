@@ -12,6 +12,7 @@ package core
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"time"
 
@@ -77,6 +78,42 @@ func (s *Server) notifyResolved(ctx context.Context, rootID, rootName, class str
 		URL: s.incidentURL(rootID), Affected: affected,
 	}
 	s.dispatchNotify(ctx, ev)
+}
+
+// notifyClaimRequest 在订阅者「申请接手」时通知**当班运维**（US-302）。
+//
+// 这是唯一一条 研发 → 运维 的通知。它的接收面是 RoleOncall，
+// 与其它事件相反 —— Dispatch 里 allowPhone=false（申请不是火警，不该打电话）。
+//
+// 收件人是工单而不是实例：申请针对的是一张具体的单，运维要处理的就是它，
+// 所以 URL 直接指向工单（RootID 传工单 id，RootName 用工单号/标题）。
+func (s *Server) notifyClaimRequest(ctx context.Context, ticketID, code, title, actor string) {
+	name := strings.TrimSpace(title)
+	if name == "" {
+		name = "工单 " + code
+	} else if code != "" {
+		name = code + " " + name
+	}
+	ev := notify.Event{
+		RootID: ticketID, RootName: name, Kind: notify.KindClaimRequest,
+		Severity: s.severityOfTicket(ctx, ticketID), At: time.Now(),
+		URL: s.ticketURL(ticketID), Actor: actor,
+	}
+	s.dispatchNotify(ctx, ev)
+}
+
+// severityOfTicket 取单张工单的严重度（申请接手消息用它着色）。
+// 查不到就返回空 —— 通知按默认颜色发，不能因为"查不到严重度"就 panic 或漏发。
+func (s *Server) severityOfTicket(ctx context.Context, ticketID string) string {
+	if ticketID == "" || s.db == nil {
+		return ""
+	}
+	var sev string
+	if err := s.db.QueryRow(ctx,
+		`SELECT COALESCE(severity, '') FROM core_tickets WHERE id = $1::uuid`, ticketID).Scan(&sev); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sev)
 }
 
 // dispatchNotify 是唯一出口。接收者 = 当班人（值班表）+ 群兜底。
@@ -147,12 +184,34 @@ func (s *Server) notifyRecipients(ctx context.Context) []notify.Recipient {
 
 // incidentURL 拼故障实例详情页链接。没配 base URL 就返回空 ——
 // 通知模板在 URL 为空时不放按钮（别给一个点不动的按钮）。
+//
+// ⚠️ 前端是 **hash 路由**（`createWebHashHistory`），而且实例列表页在
+// `/alert/incidents` 子页下（实例详情的抽屉由页面打开，没有独立路由）。
+// 所以路径必须是 `/#/alert/incidents?inc=<id>`：
+//
+//   - 少了 `#` 或写错段名（如 "/incidents/<id>"），nginx 的 try_files 会
+//     回 index.html，Vue Router 拿到的路径匹配不上任何路由 → 落进
+//     catch-all 重定向回「概览」。用户在飞书里点「查看故障实例」，
+//     打开的是首页 —— 通知的入口等于没做。
+//   - `?inc=` 让页面自动把那一条实例的抽屉打开；不带的话要人在列表里自己找。
 func (s *Server) incidentURL(id string) string {
 	base := strings.TrimRight(strings.TrimSpace(s.cfg.NotifyBaseURL), "/")
 	if base == "" || id == "" {
 		return ""
 	}
-	return base + "/incidents/" + id
+	return base + "/#/alert/incidents?inc=" + url.QueryEscape(id)
+}
+
+// ticketURL 拼工单详情页链接。同 incidentURL：没配 base 就返回空，
+// 让模板决定不放按钮，而不是给一个 "/tickets/xxx" 在 IM 里点不开。
+//
+// 段名是 `/ticket/`（路由表里 `pattern: '/ticket/:id?'`），不是 `/tickets/`。
+func (s *Server) ticketURL(id string) string {
+	base := strings.TrimRight(strings.TrimSpace(s.cfg.NotifyBaseURL), "/")
+	if base == "" || id == "" {
+		return ""
+	}
+	return base + "/#/ticket/" + url.PathEscape(id)
 }
 
 // severityOfGroup 取故障实例的严重度：取该实例下工单里最高的那个。

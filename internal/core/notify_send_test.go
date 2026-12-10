@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/haobinfei/ops-hub/internal/core/notify"
@@ -99,8 +100,48 @@ func TestIncidentURL(t *testing.T) {
 		t.Errorf("未配 base URL 应返回空，得到 %q", got)
 	}
 	s.cfg.NotifyBaseURL = "https://ops.example.com/"
-	if got := s.incidentURL("i-1"); got != "https://ops.example.com/incidents/i-1" {
-		t.Errorf("URL 拼接错误（末尾斜杠应被去掉）：%q", got)
+	want := "https://ops.example.com/#/alert/incidents?inc=i-1"
+	if got := s.incidentURL("i-1"); got != want {
+		t.Errorf("URL 拼接错误（末尾斜杠应去掉、且必须带 hash 与子页路径）：\n得到 %q\n期望 %q", got, want)
+	}
+}
+
+// 深链必须落在**前端真实存在的路由**上，否则 nginx try_files 回 index.html、
+// Vue Router 匹配不上就落进 catch-all 重定向回「概览」——
+// 用户在飞书点「查看故障实例」打开的是首页，通知的入口等于没做。
+//
+// 断言两条路径必须与 web/src/domains.js 的路由模式一致：
+//
+//	实例子页  pattern '/alert/:page?'  → /#/alert/incidents?inc=<id>
+//	工单详情  pattern '/ticket/:id?'   → /#/ticket/<id>
+//
+// 曾经写错成 /incidents/<id> 与 /tickets/<id>（段名不对、且没有 #）。
+func TestDeepLinksAreHashRoutes(t *testing.T) {
+	// 用被公开的两个方法取值，测试不自己拼一遍 URL ——
+	// 自己拼的话两边能一起错，测了等于没测。
+	inc := &Server{}
+	tk := &Server{}
+	inc.cfg.NotifyBaseURL = "https://ops.example.com"
+	tk.cfg.NotifyBaseURL = "https://ops.example.com"
+
+	gotInc, gotTk := inc.incidentURL("i-1"), tk.ticketURL("t-1")
+	if want := "https://ops.example.com/#/alert/incidents?inc=i-1"; gotInc != want {
+		t.Errorf("实例深链:\n得到 %q\n期望 %q", gotInc, want)
+	}
+	if want := "https://ops.example.com/#/ticket/t-1"; gotTk != want {
+		t.Errorf("工单深链:\n得到 %q\n期望 %q", gotTk, want)
+	}
+	// 明确挡住曾经写错的两种拼法
+	for _, bad := range []string{"/incidents/", "/tickets/"} {
+		if strings.Contains(gotInc, bad) || strings.Contains(gotTk, bad) {
+			t.Errorf("深链里出现了 %q —— 前端没有这个路由，点开会落到概览页", bad)
+		}
+	}
+	// hash 路由少了 # 解析不出来
+	for _, u := range []string{gotInc, gotTk} {
+		if !strings.Contains(u, "/#/") {
+			t.Errorf("hash 路由的深链必须含 /#/，得到 %q", u)
+		}
 	}
 }
 

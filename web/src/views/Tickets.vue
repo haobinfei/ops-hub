@@ -479,6 +479,17 @@ const KIND_META = {
   close: { label: '关闭', cls: 'idle' },
   comment: { label: '评论', cls: 'idle' },
   reopen: { label: '重开', cls: 'warn' },
+  // 订阅者（研发/业务）的申请接手（US-302）。与 acknowledge（接手，已改状态）
+  // 必须用不同的标签：申请**不改状态、不停升级倒计时**，显示成「接手」
+  // 会让运维以为这单已经有人管了。
+  claim_request: { label: '申请接手', cls: 'idle' },
+  // 拆分（迁移 0047 的 kind，feedback_api.go 真的往时间线写它 —— 见
+  // `VALUES ($1::uuid, 'split', ...)`）。少了这一条会渲染成生词 "split"。
+  //
+  // 刻意**不列 merge_wrong**：0047 的 CHECK 允许它，但代码里从没往
+  // core_ticket_events 写过（它只落在 core_merge_feedback 表）。加一条
+  // 永远走不到的分支，比不加以后更难查。
+  split: { label: '拆出实例', cls: 'warn' },
   rca: { label: 'AI 分析', cls: 'run' },
   rca_failed: { label: 'AI 失败', cls: 'warn' },
   rca_accepted: { label: 'AI 采纳', cls: 'ok' },

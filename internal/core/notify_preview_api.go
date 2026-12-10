@@ -38,7 +38,7 @@ func (s *Server) handleNotifyPreview(w http.ResponseWriter, r *http.Request) {
 			"email":    notify.EmailPreviewHTML(msg),
 			"title":    msg.Title,
 			"body":     msg.Body,
-			"kinds":    []string{"firing", "update", "escalated", "resolved"},
+			"kinds":    []string{"firing", "update", "escalated", "resolved", "claim_request"},
 		})
 	})(w, r)
 }
@@ -74,6 +74,15 @@ func sampleNotifyMessage(kind notify.Kind, severity string) notify.Message {
 	case notify.KindResolved:
 		m.Title = "已恢复 · pg-prod-01 连接打满"
 		m.Body = "pg-prod-01 已恢复，受影响的 3 个应用应随之恢复。"
+	case notify.KindClaimRequest:
+		// 申请接手是唯一一条发往**一线值班**的 研发 → 运维 通知：
+		// RootName 是工单号 + 标题（不是实例名），URL 指向工单页。
+		m.RootName = "T-20261210-001 pg-prod-01 连接打满"
+		m.URL = "https://ops.example.com/tickets/t-demo-0001"
+		m.Actor = "张伟"
+		m.Title = "申请接手 · T-20261210-001 pg-prod-01 连接打满"
+		m.Body = "张伟 申请接手（T-20261210-001 pg-prod-01 连接打满）。申请不改状态、不停升级倒计时，是否转给他由你定。"
+		m.Affected = nil // 申请针对的是单，不列受影响应用清单
 	}
 	return m
 }
