@@ -184,6 +184,12 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 
 	// 1) 静默 → 正则映射：Postgres 没有 glob，规则模式在 Go 里转成正则后按行查 jsonb。
 	//    这也保证与 path.Match（建单侧判定）语义一致。
+	//
+	// ⚠️ 下面几处 join 静默表用的是 `e.team_name`，**不是** `e.busi_group_id`：
+	// core_alert_events 的那一列在迁移 0023 就改名了（同批改的还有 core_tickets
+	// 的 busi_group_id → team_name）。写旧名不会报"列不存在"以外的任何提示，
+	// 症状是整条 SQL 报错、接口只回一句"度量查询失败"。
+	// 2026-12-11 生产实测抓到过：/api/v1/alerts/metrics 500，三处都是旧名。
 	reMap, err := s.silenceRegexps(ctx, since)
 	if err != nil {
 		return nil, fmt.Errorf("读取静默: %w", err)
@@ -197,7 +203,7 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 		           SELECT 1 FROM core_alert_silences s
 		           WHERE e.at >= s.starts_at AND e.at <= s.ends_at
 		             AND (s.rule_pattern = '' OR e.rule_name ~ (($2::jsonb) ->> s.rule_pattern))
-		             AND (s.team = '' OR e.busi_group_id = s.team)
+		             AND (s.team = '' OR e.team_name = s.team)
 		             AND (s.label_key = '' OR COALESCE(e.labels ->> s.label_key, '') = s.label_value)
 		       ))::int,
 		       count(*) FILTER (WHERE e.app_id = '')::int,
@@ -233,7 +239,7 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 		           SELECT 1 FROM core_alert_silences s
 		           WHERE e.at >= s.starts_at AND e.at <= s.ends_at
 		             AND (s.rule_pattern = '' OR e.rule_name ~ (($2::jsonb) ->> s.rule_pattern))
-		             AND (s.team = '' OR e.busi_group_id = s.team)
+		             AND (s.team = '' OR e.team_name = s.team)
 		             AND (s.label_key = '' OR COALESCE(e.labels ->> s.label_key, '') = s.label_value)
 		       ))::int
 		FROM core_alert_events e
@@ -405,7 +411,7 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 		    SELECT 1 FROM core_alert_events e
 		    WHERE e.status = 'firing' AND e.at >= $1 AND e.at >= s.starts_at AND e.at <= s.ends_at
 		      AND (s.rule_pattern = '' OR e.rule_name ~ (($2::jsonb) ->> s.rule_pattern))
-		      AND (s.team = '' OR e.busi_group_id = s.team)
+		      AND (s.team = '' OR e.team_name = s.team)
 		      AND (s.label_key = '' OR COALESCE(e.labels ->> s.label_key, '') = s.label_value)
 		)`, since, string(raw)).Scan(&silEffective); err != nil {
 		return nil, fmt.Errorf("统计生效静默: %w", err)

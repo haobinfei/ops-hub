@@ -158,7 +158,7 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 			AnchorTo:   incResolved.AnchorTo,
 		})
 	}
-	return s.onFiring(ctx, ev, labels, appID, appService, appTier, dec, incID, incCreated)
+	return s.onFiring(ctx, ev, labels, appID, appService, appOwner, appTier, dec, incID, incCreated)
 }
 
 // dimsOf 从告警标签里取合并维度。只取引擎认识的那几个键：
@@ -323,7 +323,7 @@ func openTicketOf(ctx context.Context, tx pgx.Tx, fingerprint string) (id, statu
 }
 
 func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
-	appID, appService, appTier string, dec routeDecision,
+	appID, appService, appOwner, appTier string, dec routeDecision,
 	incidentID string, incidentCreated bool) (string, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -353,7 +353,7 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 			}
 			return host, false, nil
 		}
-		return s.createEvidenceOrphan(ctx, tx, ev, labels, dec, appID, appService, appTier)
+		return s.createEvidenceOrphan(ctx, tx, ev, labels, dec, appID, appService, appOwner, appTier)
 	}
 
 	// ② 抑制检查：上游顶事件已经成立时，下游降级为证据，不建新单。
@@ -394,13 +394,13 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		err = tx.QueryRow(ctx, `
 			INSERT INTO core_tickets (id, code, title, description, status, severity, source,
 				team_name, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
-				app_id, app_service, app_tier, fault_class, needs_eval, needs_eval_at, incident_id)
+				app_id, app_service, app_owner, app_tier, fault_class, needs_eval, needs_eval_at, incident_id)
 			VALUES (gen_random_uuid(),
 			        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, now(), $15)
+			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, now(), $16)
 			RETURNING id::text`,
 			ev.Title, ev.Description, ev.Severity, ev.TeamName, "告警系统",
-			ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier,
+			ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appOwner, appTier,
 			dec.class, nullableUUID(incidentID)).Scan(&newID)
 		if err != nil {
 			return "", false, fmt.Errorf("建单失败: %w", err)
@@ -619,7 +619,7 @@ func (s *Store) attachEvidence(ctx context.Context, tx pgx.Tx, host string, ev A
 // createEvidenceOrphan 没有宿主时建一张安静的孤儿单，等宿主出现后再被吸收。
 // 丢弃是不行的：它可能是某个还没建单的故障的第一条线索。
 func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEvent, labels []byte,
-	dec routeDecision, appID, appService, appTier string) (string, bool, error) {
+	dec routeDecision, appID, appService, appOwner, appTier string) (string, bool, error) {
 	// 同一 fingerprint 已经有未关闭的孤儿单 → 复用它，别再插一张。
 	// 直接 INSERT 会撞 uk_core_tickets_open_fp，整条告警就丢了。
 	if id, _, _, err := openTicketOf(ctx, tx, ev.Fingerprint); err != nil {
@@ -637,13 +637,13 @@ func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEve
 	err := tx.QueryRow(ctx, `
 		INSERT INTO core_tickets (id, code, title, description, status, severity, source,
 			team_name, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
-			app_id, app_service, app_tier, fault_class, needs_eval, needs_eval_at)
+			app_id, app_service, app_owner, app_tier, fault_class, needs_eval, needs_eval_at)
 		VALUES (gen_random_uuid(),
 		        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-		        $1, $2, 'open', $3, 'alert_evidence', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, now())
+		        $1, $2, 'open', $3, 'alert_evidence', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, now())
 		RETURNING id::text`,
 		ev.Title, evidenceWhy(dec, "证据暂存：未找到宿主工单，等宿主出现后并入"), ev.Severity, ev.TeamName, "告警系统",
-		ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appTier,
+		ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appOwner, appTier,
 		dec.class).Scan(&id)
 	if err != nil {
 		return "", false, fmt.Errorf("建证据单失败: %w", err)

@@ -140,13 +140,28 @@ func unsupportedComponents(normalized string) []string {
 // playbookCols 是管理页的列清单。
 // 单独抽出来是为了让 SELECT 的列清单只有一处（本项目在
 // "列清单与 scan 不匹配"上出过 500 级事故，见 PRD 05 #19）。
+//
+// ⚠️ 两个时间列**必须走 to_char**：PlaybookRow 里它们声明成 string，
+// 而 pgx 的 timestamptz codec 只认 TimestamptzScanner（只有 *time.Time 实现），
+// 裸列扫进 *string 得到的是 scanPlanFail —— 整条查询直接报
+// "cannot scan timestamptz into *string"，接口只回一句"查询失败"。
+//
+// 这是 2026-12-11 生产实测抓到的真实缺陷（/api/v1/config/playbooks 500）：
+// 全仓其它 8 处 string 接时间列都是 to_char，只有这里漏了；
+// 同批上线的 config/branches 没炸，是因为 fault_branches 压根没有时间列 ——
+// 抄它的写法不会暴露这个问题，所以别照抄隔壁。
 const playbookCols = `id::text, name, match_pattern, body, priority, enabled,
-	depends_on, updated_by, created_at, updated_at`
+	depends_on, updated_by,
+	to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at,
+	to_char(updated_at, 'YYYY-MM-DD HH24:MI:SS') AS updated_at`
 
 // ListPlaybooks 读全部手册（含停用的）—— 停用的也要能在页面上看到并重新启用。
 func (s *Service) ListPlaybooks(ctx context.Context) ([]PlaybookRow, error) {
+	// ORDER BY 限定表名：不加的话会解析到上面 to_char 的输出别名，
+	// 排序就变成"按格式化后的字符串"——此刻恰好等价，但那是依赖
+	// 格式可字典序排列，改格式（比如加时区后缀）就会静默改变顺序。
 	rows, err := s.db.Query(ctx, `SELECT `+playbookCols+`
-		FROM rca_playbook ORDER BY priority DESC, updated_at DESC`)
+		FROM rca_playbook ORDER BY priority DESC, rca_playbook.updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
