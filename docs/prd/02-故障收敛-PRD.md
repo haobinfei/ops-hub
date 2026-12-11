@@ -312,15 +312,33 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 
 | 批次 | ID | 用户故事 | 验收要点 | 优先级 |
 |---|---|---|---|---|
-| 一（配置生成） | US-801 | 作为运维，我拿到 playbook 初稿建议 | 按类别/组件生成，人工审核后入库 | P1 |
-| 一 | US-802 | 作为运维，我拿到「规则 → 类别」映射建议 | 输入规则名称/expr/说明，输出 pattern/class/notify 建议 | P1 |
-| 一 | US-803 | 作为运维，我拿到分支条件建议 | 基于历史共现建议 AND 门组合与 metric 条件 | P1 |
-| 二（补洞） | US-804 | 作为值班人，多候选时我拿到合并消歧建议 | 给候选与理由，人工确认 | P1 |
-| 二 | US-805 | 作为运维，verdict 转成可执行处置建议 | `threshold` → 调阈值 / 加静默 / 改 notify，一键采纳 | P1 |
-| 二 | US-806 | 作为运维，我拿到误报识别建议 | 结合 `RuleNote` 与当前指标 | P2 |
-| 三（树自进化） | US-807 | 作为运维，我拿到因果边 / 抑制边挖掘建议 | 基于共现、时间先后、已采纳 root_cause | P2 |
-| 三 | US-808 | 作为运维，我看到每条边的置信度 | 由采纳/驳回与 verdict 统计得出，标记存疑边 | P2 |
-| 三 | US-809 | 作为值班人，我拿到跨单合并建议 | 「是否同一次故障」+ 依据，人工确认 | P2 |
+| 一（配置生成） | US-801 | 作为运维，我拿到 playbook 初稿建议 | 按类别/组件生成，人工审核后入库 —— ✅ **2026-12-11 完成**：`model.GeneratePlaybook`（输入=类别 id/中文名/描述 + 该类别**已有**规则模式 + `rca.SupportedComponents()`；prompt 里把支持组件清单**下发**，否则模型给的 `depends_on` 会被 `ValidatePlaybook` 拒、而拒的理由只有日志里能看到）。落地出口 `rca.UpsertPlaybookFromSuggestion` → 复用 `UpsertPlaybook` → `ValidatePlaybook`（**不另写一份校验**，另写会让「能存进去的」与「运行时能加载的」成为两个集合，差集里的手册**保存成功、永远不加载**：读路径对非法正则是静默返回 nil）。来源写进 `updated_by`（`model:<人>（采纳模型建议）`）——不记的话，事后看到一份写得奇怪的手册无从判断是人写的还是模型写的。**属 `EffectConfig`，过两道门后可一键采纳** | P1 |
+| 一 | US-802 | 作为运维，我拿到「规则 → 类别」映射建议 | 输入规则名/expr/说明，输出 pattern/class/notify 建议 —— ✅ **2026-12-11 完成**：`model.GenerateRuleMapping`（下发**已有 pattern 清单**避免重复建议 + 类别 id/中文名对照，**模型不能自创类别**）。`notify` 值域**只有 `ticket`/`evidence`**：`page` 已于迁移 `0039` 删除（它与 ticket 在建单层行为完全一样），DB 的 CHECK 也只认这两个 —— 校验里若放行 `page`，建议会入库、采纳时被 `notifyOf` **静默回落成 evidence**，页面上写着 page、实际得到 evidence 且没有任何报错（这正是本轮抓到并修掉的一处）。落地出口 `faultTree.UpsertRule`。**属 `EffectConfig`** | P1 |
+| 一 | US-803 | 作为运维，我拿到分支条件建议 | 基于历史共现建议 AND 门组合与 metric 条件 —— ✅ **2026-12-11 完成**：`model.GenerateBranch`（输入=`ruleCoOccurrence(类别)` 的真实共现统计 + `snap.Branches` 已有分支 id 清单，避免重复建议同一道门）。落地出口 `faultTree.UpsertBranch`，**先校验后写**（复用 `ParseBranch` 那套求值判据，见 #17）。**属 `EffectConfig`** | P1 |
+| 二（补洞） | US-804 | 作为值班人，多候选时我拿到合并消歧建议 | 给候选与理由，人工确认 —— ✅ **2026-12-11 完成**：`model.GenerateDisambiguation`；输入组装在 core 侧 `disambiguationInput`（候选取自**该实例的活告警**，维度描述走 `dimsText(anchor_level, dims)` 从 `core_incidents.dims` jsonb 拼 —— 原实现读的是**不存在的** `anchor_value` 列，是本轮抓到的一处 schema 偏差）。**属 `EffectMerge`：永不自动**，页面显示后端下发的理由"误并极难发现，自动化收益远小于风险" | P1 |
+| 二 | US-805 | 作为运维，verdict 转成可执行处置建议 | `threshold` → 调阈值 / 加静默 / 改 notify，一键采纳 —— ⚠️ **2026-12-11 完成，但「一键采纳」的落点与原验收要点不同**：`model.GenerateVerdictAction` 能给出三种动作，而 **`ActionTuneThreshold`/`ActionChangeNotify` 属 `EffectRouting`** —— 纪律上它们不危险，但**平台根本没有写入口**（告警规则目录 `ALERT_RULES_DIR` 全仓只读、无 `os.WriteFile`，规则改动走 PR），所以 `AutoAppliable` 判 false、`AdoptionFor` 给 `never`，`AdoptionNote` 单写一条理由（**"平台不写规则文件"而不是"没权限"**，说成没权限会让人去找管理员要一个不存在的权限）。`ActionAddSilence` 属禁区。改动：原计划的"一键采纳"落地为"**给出可执行建议 + 手工照做**"，`AutoAppliable(kind, action)` 是唯一判据 | P1 |
+| 二 | US-806 | 作为运维，我拿到误报识别建议 | 结合 `RuleNote` 与当前指标 —— ✅ **2026-12-11 完成**：`model.GenerateFalsePositive`；输入组装 `falsePositiveInput`（触发事件数取 `core_alert_events` 的 **`status='firing'`** —— 原实现写成 `kind='firing'`，而该表**没有 `kind` 列**，是本轮抓到的另一处 schema 偏差）；已有的静默记录从 `core_alert_silences.rule_pattern` 读后按 `path.Match` glob 比对（原实现读**不存在的** `rule_name` 列、且用等值 —— 与建单侧 `ticket/silence.go` 的判据不一致，会导致"页面说有静默、实际没静默"）。**属 `EffectSilence`：永不自动** | P2 |
+| 三（树自进化） | US-807 | 作为运维，我拿到因果边 / 抑制边挖掘建议 | 基于共现、时间先后、已采纳 root_cause —— ✅ **2026-12-11 完成**：`model.GenerateEdgeMining`；`edgeInput` 从 `fault_edges` 现况 + 共现统计组装。`acceptedRoots` 的注释已**改成如实说明**：它取的不是"人确认的因果"，而是**引擎判出的 root/symptom 类别**（原注释写的比实际实现强，属于会误导后人的一类）。**属 `EffectTree`：永不自动** —— 因果边同时是合并判定、角色降级、抑制边的输入，改一条边等于改这三处判据（与 US-603 维度集只读同一口径） | P2 |
+| 三 | US-808 | 作为运维，我看到每条边的置信度 | 由采纳/驳回与 verdict 统计得出，标记存疑边 —— ✅ **2026-12-11 完成，口径与原计划不同（用户拍板）**：置信度是**派生值**，只做纯函数 `model.ComputeEdgeConfidence(from, to, accepted, rejected)`，**刻意不加 `fault_edges.confidence` 列**。理由是"派生值不落列"：落一列等于把同一件事实存两份，迟早对不上（"页面 7 条、判据按别的数"）。采纳/驳回数从 `core_model_suggestions` 的 `edge_mining` 记录现算 | P2 |
+| 三 | US-809 | 作为值班人，我拿到跨单合并建议 | 「是否同一次故障」+ 依据，人工确认 —— ✅ **2026-12-11 完成**：`model.GenerateCrossMerge`；`crossMergeInput` **本轮重写**：原实现 LEFT JOIN 出多行、丢掉三列，且 `DimsA`/`DimsB` 恒空 —— 而"两侧维度是否相容"正是这条建议的**核心判据**，页面上的依据会是一句无信息量的话。新增 `ticketDims` 辅助：优先取所属实例的 `anchor_level + dims`（走同一个 `dimsText`），无实例时退回告警的 `fault_class + app_service` 并**注明是兜底**；无任何信息时返回"（无维度信息…）"而不是空串。**属 `EffectMerge`：永不自动** | P2 |
+
+**E8 采纳纪律（用户 2026-12-11 拍板：分级 + 默认影子）**
+
+判据**只有一处**：`internal/model` 的 `AdoptionFor`，四条规则顺序不可换 ——
+① 落禁区（合并 `merge`/抑制 `silence`/因果边 `tree`）→ `never`，**与一致率无关**
+（若把一致率判在前面，一个"合并建议 100% 被采纳"的系统会给合并建议开一键采纳）；
+② 没有服务端落出口（`effect = routing`）→ `never`；③ 样本 < 20 → `shadow`；④ 一致率 < 80% → `shadow`；都过了才是 `one_click`。
+
+关键设计：**按 `Effect` 判而不按 `Kind`**。同一个 `KindVerdictAction` 下，「调阈值」（安全）与「加静默」（会压掉告警，正是 PRD 说的"涉及抑制的决策"）必须分开判。散成 `if kind == ...` 的表现是加一类建议时默认落 `else`，而 `else` 的写法决定了"默认允许"还是"默认拒绝"——本实现的默认是**拒绝**（未登记类型与未知 action 一律归 `EffectSilence`）。
+
+三道落地检查（`model_contract_test.go` + `model_web_contract_test.go` 钉住）：
+① `applySuggestion` 的落地分支集合 == `AutoAppliable` 放行的集合（不一致的症状是"按钮亮着、点了 400"）；
+② 采纳入口**每次重判** `AdoptionOneClick`（一致率随处置累积变化，用页面下发的缓存结论会分叉）；
+③ 落地**必须在标 `accepted` 之前**（反了会在落地失败时留下一条"已采纳但配置没变"的建议，而它看起来和成功的一模一样）。
+
+**离线评估集（用户 2026-12-11 拍板：先回放后灰度）**：迁移 `0055` 的 `core_model_eval_cases`（`label` **可空**——导出与标注是两件事，NOT NULL 会逼着导出时硬填假标签，比空着危险得多；`source` 区分 `replay`/`gray`）。导出走 `SeedReplay` 的 `ON CONFLICT (ticket_id) DO NOTHING`：覆盖的话每跑一次导出就清空一次人工标注，而页面上看不出区别（case 还在、只是标签没了）。三个标签的说明由后端下发且必须给**判据**而不是字面翻译（"real_incident = 真实故障"等于没说）。**未标注的 case 不进一致率分母**（没标 ≠ 模型错，沿用 US-702 口径）。
+
+**离线路上的 API**：`GET /api/v1/model/suggestions`（含派生出的采纳方式 + 按 effect 分档的一致率 + 类型清单 + `generate_ready`）、`POST .../suggestions/{id}/accept`、`POST .../suggestions/{id}/reject`、`POST /api/v1/model/generate`、`GET /api/v1/model/eval-cases`（统计**随列表一起下发**，不另开接口——分开取会出现"列表刷新了、一致率还是旧的"）、`POST .../eval-cases/seed`、`PUT .../eval-cases/{ticketID}`。前端 `Model.vue` 两子页（`/model/suggestions`、`/model/eval`）。
 
 ---
 
@@ -372,11 +390,11 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 | **M4 RCA 闭环** | 结论跟上证据变化 | E4（US-401~406） | M1 | 重跑策略 + stale 机制 + 快照对比 | 合并/升级后必重跑；无并发双跑；已采纳不被覆盖 |
 | **M5 事件型告警** | 孤立节点不再误报 | E5（US-501~505） | M1、M2 | 分档规则 + 双向节点 + 事件型窗口 | pod 重启类不再「每次都建单叫人」 |
 | **M6 配置管理** | 关键配置不用写 SQL | E6（US-601~604） | 无（**可与 M1~M5 并行**） | 分支 / playbook / 维度集管理页 | 运维能在页面上完成全部配置 —— ✅ **2026-12-11 完成**：`Config.vue` 三子页（分支可写 / 手册可写 / 维度集**只读**）+ 7 条 `/api/v1/config/*` 路由；US-604 顺带把死配置 `fault_classes.notify` 从代码里清掉。**口径变更**：US-603 原写"配置维度集"，实落为**只读展示**（链条在合并热路径上，改它走 PR）；US-603 的"边可覆盖"未做 |
-| **M7 模型批次一** | 配置生成 | E8（US-801~803）+ 离线评估集 | M0、M6 | playbook / 映射 / 分支建议 + 评估集 | 建议采纳率与准确率可度量 |
-| **M8 模型批次二** | 补洞 | E8（US-804~806） | M1、M4、M7 | 多候选消歧 + verdict 回流 + 误报识别 | 多候选不再一律放弃；verdict 能产生处置建议 |
-| **M9 模型批次三** | 树自进化 | E8（US-807~809） | M8 + 足够历史数据 | 边挖掘 + 置信度 + 跨单合并建议 | 树边正确率可度量并提升 |
+| **M7 模型批次一** | 配置生成 | E8（US-801~803）+ 离线评估集 | M0、M6 | playbook / 映射 / 分支建议 + 评估集 | 建议采纳率与准确率可度量 —— ✅ **2026-12-11 完成**（与 M8/M9 一次做完，用户拍板）：新包 `internal/model` + 迁移 `0054`/`0055` + `core/model_api.go`/`model_eval_api.go`/`model_gen.go`/`model_inputs.go` + 7 条 `/api/v1/model/*` 路由 + `Model.vue` 两子页 |
+| **M8 模型批次二** | 补洞 | E8（US-804~806） | M1、M4、M7 | 多候选消歧 + verdict 回流 + 误报识别 | 多候选不再一律放弃；verdict 能产生处置建议 —— ✅ **2026-12-11 完成**。**与原计划的偏差**：US-805 的"一键采纳"落地为"给出可执行建议 + 手工照做"，理由见 US-805 行（平台不写告警规则文件） |
+| **M9 模型批次三** | 树自进化 | E8（US-807~809） | M8 + 足够历史数据 | 边挖掘 + 置信度 + 跨单合并建议 | 树边正确率可度量并提升 —— ✅ **2026-12-11 完成**。**US-808 的置信度是派生值**，只做纯函数、不落列（用户拍板） |
 
-**关键路径**：M0 → M1 → M2 / M3 / M4 → M5 → M7 → M8 → M9
+**关键路径**：M0 → M1 → M2 / M3 / M4 → M5 → M7 → M8 → M9 —— ✅ 全线走完（M7/M8/M9 于 2026-12-11 一次做完）
 
 **可并行**：M6 全程可与 M1~M5 并行；M0 可与 M1 并行（但 M7 依赖 M0 的基线）
 
@@ -412,7 +430,7 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 | 4 | 抖动冷却期时长 | 影响 E2 参数 |
 | 5 | 无 owner 告警的默认值班组 | 影响 E3 兜底 |
 | 6 | 事件型告警时间窗（建议 15~30 分钟） | 影响 E5 参数 |
-| 7 | 模型建议采纳方式：全部人工审核，还是高置信度自动执行（阈值定多少） | 影响 E8 风险与实现 |
-| 8 | 离线评估集怎么建：历史工单回放 + 人工标注，还是灰度积累 | 影响 M7 排期 |
+| 7 | 模型建议采纳方式：全部人工审核，还是高置信度自动执行（阈值定多少） | ✅ **2026-12-11 已拍板（用户）**：**分级 + 默认影子**。阶段一影子跑 4 周；阶段二「配置类」且过两道门（一致率 ≥ 80% + 样本 ≥ 20 条）才允许一键采纳；涉及合并/抑制/因果边**永不自动**。判据收口在 `model.AdoptionFor`，按**落地影响 `Effect`** 判而不按 `Kind` |
+| 8 | 离线评估集怎么建：历史工单回放 + 人工标注，还是灰度积累 | ✅ **2026-12-11 已拍板（用户）**：**先回放后灰度**。迁移 `0055` `core_model_eval_cases`（`label` 可空、`source` 区分 replay/gray）；导出走 `SeedReplay` 的 `ON CONFLICT DO NOTHING`（不覆盖人工标注） |
 | 9 | playbook 管理页是否纳入 M6 | 影响 M6 范围 |
 | 10 | 是否需要我把这些 Epic / 用户故事在 HiFox 里建成任务（当前空间无迭代） | 影响后续跟踪方式 |

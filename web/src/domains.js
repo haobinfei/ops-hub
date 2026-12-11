@@ -76,6 +76,21 @@ export const DOMAINS = [
     group: 'admin', kind: 'service', cap: 'iam:manage', pages: PAGES.config,
     view: () => import('./views/Config.vue'),
   },
+  {
+    // 模型建议（PRD 05 #18 / M7~M9，US-801~809）。
+    //
+    // 为什么与「配置管理」分成两页而不是塞进去当子页：
+    //   - 配置管理页是"人写配置"，这一页是"模型出建议、人审"。混在一起的话，
+    //     页面上分不清哪些配置是人定的、哪些是模型建议来的 —— 而后者默认
+    //     处于影子模式、**没有生效**，这是最需要说清的一件事。
+    //   - 采纳会真的改配置表，但**纪律判定完全不同**（禁区永不自动）。
+    //     放在配置页的"新建"旁边，人会以为它和手填是同一种操作。
+    //
+    // 权限沿用 iam:manage（与配置管理、故障树同档）：能改配置的人才能采纳。
+    key: 'model', name: '模型建议', path: '/model', pattern: '/model/:page?', icon: 'sparkles',
+    group: 'admin', kind: 'service', cap: 'iam:manage', pages: PAGES.model,
+    view: () => import('./views/Model.vue'),
+  },
 ];
 
 export const GROUPS = [

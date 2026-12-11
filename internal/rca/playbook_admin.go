@@ -183,6 +183,24 @@ func (s *Service) UpsertPlaybook(ctx context.Context, p PlaybookRow, updatedBy s
 	return err
 }
 
+// UpsertPlaybookFromSuggestion 是一键采纳模型建议时的入口（US-801）。
+//
+// 与 UpsertPlaybook 的**唯一**差别是 updated_by 的写法：采纳落地必须能看出
+// "这份手册是模型写的、谁点的采纳"。不记的话，事后看到一份写得奇怪的手册
+// 无从判断是人写的还是模型写的 —— 而这正是评估模型质量时需要的数据。
+//
+// 校验与写入完全复用 UpsertPlaybook（**不另写一份**）：模型给的 payload
+// 同样要过 ValidatePlaybook（空正文、非法正则、不支持的 depends_on 都要拦）。
+// 另写一份的话，管理页能拦住的坏值从采纳这条路就漏进去了，
+// 而症状是"手册存进去了、运行时永远不加载"（读路径对非法正则是静默返回 nil）。
+func (s *Service) UpsertPlaybookFromSuggestion(ctx context.Context, p PlaybookRow, adoptedBy string) error {
+	by := strings.TrimSpace(adoptedBy)
+	if by == "" {
+		by = "unknown"
+	}
+	return s.UpsertPlaybook(ctx, p, "model:"+by+"（采纳模型建议）")
+}
+
 // DeletePlaybook 按 name 删除一份手册。
 //
 // 返回受影响行数：调用方要能区分"删掉了"和"这个名字本来就不存在"。

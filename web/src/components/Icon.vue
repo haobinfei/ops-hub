@@ -6,7 +6,7 @@ import {
   House, Bell, Terminal, Rocket, Server, Users, Shield, Inbox,
   Search, Ticket, Layers, Cloud, GitBranch,
   TriangleAlert, Lock, RefreshCw, Plus, Download, Settings,
-  Radar, SlidersHorizontal,
+  Radar, SlidersHorizontal, Sparkles,
 } from '@lucide/vue';
 
 const ICONS = {
@@ -35,6 +35,9 @@ const ICONS = {
   // 配置管理（#17）：滑杆 = "把写死的参数变成可见/可调的配置"。
   // 不用 settings（那个是齿轮，语义偏"应用设置"，容易与用户偏好混淆）。
   'sliders-horizontal': SlidersHorizontal,
+  // 模型建议（#18）：闪光 = "机器给出的草稿，等人审"。
+  // 不用灯泡（那是"提示/想法"，偏被动），也不用机器人（过于直白且不好看）。
+  sparkles: Sparkles,
 };
 
 const props = defineProps({

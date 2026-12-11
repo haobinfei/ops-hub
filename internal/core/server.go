@@ -31,6 +31,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
+	"github.com/haobinfei/ops-hub/internal/model"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
@@ -94,13 +95,17 @@ type Server struct {
 	oncallWebhook string
 	devWebhook    string
 	rca           *rca.Service
-	iac           *iac.Store
-	exchange      *cloudauth.Exchange
-	exOnce        sync.Once
-	artifacts     artifact.Store
-	mux           *http.ServeMux
-	db            *pgxpool.Pool
-	cache         *identityCache
+	// model 是「模型建议」域（PRD 05 #18 / US-801~809）。
+	// 与 rca 分开：那个跑**调查**（多轮带工具、几分钟），这个出**建议**
+	// （一次问答、十几秒）。两者失败模式与成本完全不同，不该共命运。
+	model     *model.Service
+	iac       *iac.Store
+	exchange  *cloudauth.Exchange
+	exOnce    sync.Once
+	artifacts artifact.Store
+	mux       *http.ServeMux
+	db        *pgxpool.Pool
+	cache     *identityCache
 	// agentNonces 防重放。进程内状态 —— 多副本时要换成共享存储，
 	// 否则请求落到另一个副本就查不到重复。
 	agentNonces *nonceCache
@@ -141,6 +146,10 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		faultTree:   ft,
 		incidents:   incStore,
 		rca:         rca.New(pool, ts, rcaConfig()),
+		// 模型建议：生成器不可用时（HOLMES_URL 空）传 nil，
+		// Service.CanGenerate() 为 false，页面把生成按钮置灰并说明原因。
+		// **列表与采纳不受影响** —— 已生成的建议还等着人看。
+		model:       model.New(pool, newModelGenerator()),
 		iac:         iac.NewStore(pool),
 		artifacts:   openArtifacts(),
 		mux:         http.NewServeMux(),
@@ -321,6 +330,22 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/config/playbooks", s.handleSavePlaybook)
 	s.mux.HandleFunc("DELETE /api/v1/config/playbooks/{name}", s.handleDeletePlaybook)
 	s.mux.HandleFunc("GET /api/v1/config/dimensions", s.handleListDimensions)
+
+	// 模型建议（PRD 05 #18 / M7~M9，US-801~809）。
+	// 读只要求登录（页面要渲染列表与一致率），写要求 iam:manage ——
+	// 与配置管理页同一口径：采纳会真的改配置表。
+	// 生成单独一个接口而不是按类型分八条：八个并行的调用路径会让
+	// 失败提示文案慢慢分叉（见 genRequestHTTP 的注释）。
+	s.mux.HandleFunc("GET /api/v1/model/suggestions", s.handleListSuggestions)
+	s.mux.HandleFunc("POST /api/v1/model/suggestions/{id}/accept", s.handleAcceptSuggestion)
+	s.mux.HandleFunc("POST /api/v1/model/suggestions/{id}/reject", s.handleRejectSuggestion)
+	s.mux.HandleFunc("POST /api/v1/model/generate", s.handleGenerateSuggestion)
+	// 离线评估集（PRD 05 §六.6「先回放后灰度」）：导出 → 标注 → 统计。
+	// 统计不单独开接口：它跟着列表一起下发（页面上是同一屏的两个区块，
+	// 分两次请求会出现"列表已刷新、一致率还是旧的"）。
+	s.mux.HandleFunc("GET /api/v1/model/eval-cases", s.handleListEvalCases)
+	s.mux.HandleFunc("POST /api/v1/model/eval-cases/seed", s.handleSeedEvalCases)
+	s.mux.HandleFunc("PUT /api/v1/model/eval-cases/{ticketID}", s.handleLabelEvalCase)
 
 	s.mux.HandleFunc("POST /api/v1/teams", s.handleCreateTeam)
 	s.mux.HandleFunc("POST /api/v1/teams/{id}/namespaces", s.handleAttachNamespace)
