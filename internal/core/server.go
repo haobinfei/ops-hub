@@ -312,6 +312,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/fault-tree/rules", s.requireIAMManage(s.faultTree.HandleUpsertRule))
 	s.mux.HandleFunc("DELETE /api/v1/fault-tree/rules/{pattern}", s.requireIAMManage(s.faultTree.HandleDeleteRule))
 
+	// 配置管理页（PRD 05 #17 / M6）：分支 / 排查手册 / 维度回退链。
+	// 读只要求登录（页面要渲染），写要求 iam:manage —— 与故障树页同一口径。
+	s.mux.HandleFunc("GET /api/v1/config/branches", s.handleListBranches)
+	s.mux.HandleFunc("PUT /api/v1/config/branches/{id}", s.handleSaveBranch)
+	s.mux.HandleFunc("DELETE /api/v1/config/branches/{id}", s.handleDeleteBranch)
+	s.mux.HandleFunc("GET /api/v1/config/playbooks", s.handleListPlaybooks)
+	s.mux.HandleFunc("PUT /api/v1/config/playbooks", s.handleSavePlaybook)
+	s.mux.HandleFunc("DELETE /api/v1/config/playbooks/{name}", s.handleDeletePlaybook)
+	s.mux.HandleFunc("GET /api/v1/config/dimensions", s.handleListDimensions)
+
 	s.mux.HandleFunc("POST /api/v1/teams", s.handleCreateTeam)
 	s.mux.HandleFunc("POST /api/v1/teams/{id}/namespaces", s.handleAttachNamespace)
 	s.mux.HandleFunc("DELETE /api/v1/teams/{id}/namespaces/{ns}", s.handleDetachNamespace)

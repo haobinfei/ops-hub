@@ -6,7 +6,7 @@ import {
   House, Bell, Terminal, Rocket, Server, Users, Shield, Inbox,
   Search, Ticket, Layers, Cloud, GitBranch,
   TriangleAlert, Lock, RefreshCw, Plus, Download, Settings,
-  Radar,
+  Radar, SlidersHorizontal,
 } from '@lucide/vue';
 
 const ICONS = {
@@ -32,6 +32,9 @@ const ICONS = {
   // 订阅视图（US-301）：雷达 = "我关心的那片范围里有没有东西在动"，
   // 与告警的 bell（一条一条响）刻意区分开。
   radar: Radar,
+  // 配置管理（#17）：滑杆 = "把写死的参数变成可见/可调的配置"。
+  // 不用 settings（那个是齿轮，语义偏"应用设置"，容易与用户偏好混淆）。
+  'sliders-horizontal': SlidersHorizontal,
 };
 
 const props = defineProps({

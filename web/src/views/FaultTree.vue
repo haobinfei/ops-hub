@@ -132,7 +132,7 @@ async function onConnect(params) {
 }
 
 // ---------- 加节点 ----------
-const newClass = ref({ id: '', name: '', layer: 'app', bidirectional: false, action: '', notify: 'ticket', description: '' });
+const newClass = ref({ id: '', name: '', layer: 'app', bidirectional: false, action: '', description: '' });
 const adding = ref(false);
 
 async function addClass() {
@@ -141,7 +141,7 @@ async function addClass() {
   try {
     await api.upsertFaultClass(c.id, { ...c });
     toast('已添加类别');
-    newClass.value = { id: '', name: '', layer: 'app', bidirectional: false, action: '', notify: 'ticket', description: '' };
+    newClass.value = { id: '', name: '', layer: 'app', bidirectional: false, action: '', description: '' };
     adding.value = false;
     await load();
   } catch (e) {

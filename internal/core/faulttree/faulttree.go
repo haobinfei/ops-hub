@@ -63,9 +63,21 @@ type FaultClass struct {
 	// 所以单开一列，语义与 layer **正交**：layer 定位置，本字段定可变性。
 	Bidirectional bool   `json:"bidirectional"`
 	Action        string `json:"action"`
-	Notify        string `json:"notify"`
-	Description   string `json:"description"`
-	Position      int    `json:"position"`
+	// ⚠️ 这里**刻意没有** Notify 字段（US-604，2026-12-11 移除）。
+	//
+	// 表上有 fault_classes.notify 这一列，但它是**死配置**：判定只用
+	// fault_rule_map.notify（见 Route），类别上的那份从来没有被任何判定读过。
+	// 迁移 0039 已经给它加了 COMMENT 说明、并把值域收口成与规则表一致，
+	// 但结构体仍在读写它 —— 于是 /fault-tree 把它当"可配项"下发，
+	// 页面（历史版本）也能改它，而改完什么都不会发生。
+	//
+	// 移除的是**代码里的读写**，不是列本身：滚动发布期间删列会出现
+	// "新代码读旧表 / 旧代码读新表"的窗口（0039 已说明这一点），
+	// 列留在那里、只是不再有人当它是配置。这与 PRD 05 #17 里
+	// 「要么赋予语义、要么移除」的取舍一致，选后者是因为赋予语义会造出
+	// 第二套分诊判据（规则未显式配时用类别默认）—— 两套判据必然漂移。
+	Description string `json:"description"`
+	Position    int    `json:"position"`
 }
 
 // Edge 类别间关系。
@@ -120,15 +132,17 @@ func NewResolver(pool *pgxpool.Pool) *Resolver {
 // reload 从 DB 重载全部配置。
 func (r *Resolver) reload(ctx context.Context) error {
 	classes := map[string]FaultClass{}
+	// 列清单里没有 notify：它是死配置（见 FaultClass 的注释）。
+	// 不查它比查了不用好 —— 读回来放着，迟早有人以为它在起作用。
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, name, layer, bidirectional, action, notify, description, position
+		SELECT id, name, layer, bidirectional, action, description, position
 		FROM fault_classes ORDER BY position`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var c FaultClass
-		if err := rows.Scan(&c.ID, &c.Name, &c.Layer, &c.Bidirectional, &c.Action, &c.Notify, &c.Description, &c.Position); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Layer, &c.Bidirectional, &c.Action, &c.Description, &c.Position); err != nil {
 			rows.Close()
 			return err
 		}
@@ -381,11 +395,14 @@ func (r *Resolver) Snapshot(ctx context.Context) (*Snapshot, error) {
 // ---------- 写入（页面编辑） ----------
 
 func (r *Resolver) UpsertClass(ctx context.Context, c FaultClass) error {
+	// 不写 notify（死配置，见 FaultClass 的注释）：新类别会落到列的默认值
+	// 'ticket'，既有行的 notify 保持原样、不被覆盖 —— 这正是我们要的，
+	// 因为在它被移除之前，页面发上来的那个值本来也不参与任何判定。
 	_, err := r.pool.Exec(ctx, `
-		INSERT INTO fault_classes (id, name, layer, bidirectional, action, notify, description, position)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-		ON CONFLICT (id) DO UPDATE SET name=$2, layer=$3, bidirectional=$4, action=$5, notify=$6, description=$7, position=$8`,
-		c.ID, c.Name, c.Layer, c.Bidirectional, c.Action, c.Notify, c.Description, c.Position)
+		INSERT INTO fault_classes (id, name, layer, bidirectional, action, description, position)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (id) DO UPDATE SET name=$2, layer=$3, bidirectional=$4, action=$5, description=$6, position=$7`,
+		c.ID, c.Name, c.Layer, c.Bidirectional, c.Action, c.Description, c.Position)
 	if err == nil {
 		r.loaded = time.Time{} // 失效缓存，下次访问重载
 	}

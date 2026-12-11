@@ -292,10 +292,10 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 
 | ID | 用户故事 | 验收要点 |
 |---|---|---|
-| US-601 | 作为运维，我在页面上编辑 `fault_branches` | 条件（rule/any/patterns/metric）、runbook、优先级、启用；替代 SQL |
-| US-602 | 作为运维，我在页面上管理 `rca_playbook` | 现在只能 SQL（README 已列为缺口）；含匹配模式、优先级、启用 |
-| US-603 | 作为运维，我在页面上配置维度集与回退链 | 全局默认 + 边可覆盖；替代逐条手填 `fault_edges.equal` |
-| US-604 | 作为运维，我能识别并清理死配置 | `fault_classes.notify` 要么赋予语义要么移除 |
+| US-601 | 作为运维，我在页面上编辑 `fault_branches` | 条件（rule/any/patterns/metric）、runbook、优先级、启用；替代 SQL。✅ **2026-12-11 完成**：`faulttree/branch.go` 的 `ValidateBranch` / `ListBranches` / `UpsertBranch` / `DeleteBranch` + `Config.vue` 分支子页。**写路径先校验再落库**，且校验**直接调 `ParseBranch`**（求值那套判据）—— 另写一套"看着差不多"的会让「能存进去的」与「能被求值读懂的」成为两个集合，差集里的分支保存成功、刷新还在、**永远不命中**，与"这次故障确实不是这一类"完全同形。前端做了**结构化条件编辑器**（不是 JSON 文本框），多条件分支标 `complex` **拒绝编辑**（摊平会丢条件）；阈值输入用 `Number` 而非 `parseInt`（`0.5` 会被 parseInt 成 `0` → 变成恒成立阈值）。 |
+| US-602 | 作为运维，我在页面上管理 `rca_playbook` | 现在只能 SQL（README 已列为缺口）；含匹配模式、优先级、启用。✅ **2026-12-11 完成**：`rca/playbook_admin.go` 的 `ValidatePlaybook` / `ListPlaybooks` / `UpsertPlaybook`（按 name 冲突键）/ `DeletePlaybook` + `Config.vue` 手册子页。三处防静默失效：① `SupportedComponents()` **从 `componentKeywords` 直接导出**（校验清单 == 运行时清单，后端加组件时两边一起变）；② `validateRegexp` 用 `regexp.Compile` —— 正则写错在读路径只是 `logx.Error` + 返回 nil（手册静默不加载），只有写入侧编译一次才能把它变成看得见的报错；③ `normalizeComponents` 与读路径同做 ToLower + TrimSpace + 去重。**偏差如实记录**：Go 的 `regexp` 与 PG 正则**不完全等价**，校验可能拒绝一个 PG 能用的模式（**误报方向**，不会静默放行）。 |
+| US-603 | 作为运维，我在页面上配置维度集与回退链 | 全局默认 + 边可覆盖；替代逐条手填 `fault_edges.equal`。✅ **2026-12-11 完成（口径变更：只读）**：原验收要点写的是"**配置**"，但用户拍板落为**只读展示** —— 链条是合并算法的一部分（`MergeKey`/`dimOverlap`/`anchorLevel` 三处消费），运行期改它等于绕过全部回放测试，与冷却期/重启分档阈值同一口径（改它走 PR）。`incident/engine.go` 暴露 `DimensionChain()`（**返回副本**，防止调用方改到内部状态）/ `WeakestDimension()` / `DimensionNote` / `DimensionNotes()`；`GET /api/v1/config/dimensions` 下发并显式 `editable:false` + `editable_note`。**"边可覆盖"未做**（`fault_edges.equal` 仍靠 SQL）—— 如实记录，非本轮范围。 |
+| US-604 | 作为运维，我能识别并清理死配置 | `fault_classes.notify` 要么赋予语义要么移除。✅ **2026-12-11 完成（走"移除代码读写"）**：迁移 0039 早已把该列标成死配置（加 `COMMENT` + 值域收口），但结构体一直在读写它 —— `/fault-tree` 把它当"可配项"下发、页面能改，改完不参与任何判定（**"看起来能配、实际不生效"**）。本轮清掉 `FaultClass.Notify` 字段、`reload` 的 SELECT/Scan、`UpsertClass` 的 INSERT/UPDATE、`FaultTree.vue` 的 `newClass.notify`；**列保留**（滚动发布期删列有窗口）。判定只用 `fault_rule_map.notify`（活配置，保留不动）。 |
 
 ### E7 度量（P0，模型应用的前置）
 
@@ -371,7 +371,7 @@ DB 告警走自己的**资源实例（父）**（`dep:rds:<id>`），那些业�
 | **M3 订阅与通知** | 症状可见、通知不吵 | E3（US-301~306） | M1 | 订阅视图 + 聚合通知 + 兜底值班组 | 受影响团队能看到自己的症状；通知无重复 |
 | **M4 RCA 闭环** | 结论跟上证据变化 | E4（US-401~406） | M1 | 重跑策略 + stale 机制 + 快照对比 | 合并/升级后必重跑；无并发双跑；已采纳不被覆盖 |
 | **M5 事件型告警** | 孤立节点不再误报 | E5（US-501~505） | M1、M2 | 分档规则 + 双向节点 + 事件型窗口 | pod 重启类不再「每次都建单叫人」 |
-| **M6 配置管理** | 关键配置不用写 SQL | E6（US-601~604） | 无（**可与 M1~M5 并行**） | 分支 / playbook / 维度集管理页 | 运维能在页面上完成全部配置 |
+| **M6 配置管理** | 关键配置不用写 SQL | E6（US-601~604） | 无（**可与 M1~M5 并行**） | 分支 / playbook / 维度集管理页 | 运维能在页面上完成全部配置 —— ✅ **2026-12-11 完成**：`Config.vue` 三子页（分支可写 / 手册可写 / 维度集**只读**）+ 7 条 `/api/v1/config/*` 路由；US-604 顺带把死配置 `fault_classes.notify` 从代码里清掉。**口径变更**：US-603 原写"配置维度集"，实落为**只读展示**（链条在合并热路径上，改它走 PR）；US-603 的"边可覆盖"未做 |
 | **M7 模型批次一** | 配置生成 | E8（US-801~803）+ 离线评估集 | M0、M6 | playbook / 映射 / 分支建议 + 评估集 | 建议采纳率与准确率可度量 |
 | **M8 模型批次二** | 补洞 | E8（US-804~806） | M1、M4、M7 | 多候选消歧 + verdict 回流 + 误报识别 | 多候选不再一律放弃；verdict 能产生处置建议 |
 | **M9 模型批次三** | 树自进化 | E8（US-807~809） | M8 + 足够历史数据 | 边挖掘 + 置信度 + 跨单合并建议 | 树边正确率可度量并提升 |

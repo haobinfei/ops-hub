@@ -116,7 +116,6 @@ const (
 	ActionMerge     = "merge"
 	ActionCreate    = "create"
 	ActionAmbiguous = "ambiguous"
-	levelOrderDims  = "cluster,node,service,namespace"
 	scopeGlobal     = "global"
 	// roleAffected 是 core_incident_links.role 目前唯一合法值（迁移 0051 的 CHECK）。
 	//
@@ -127,6 +126,59 @@ const (
 
 // levels 是回退链的顺序：越靠前越强。
 var levels = []string{"cluster", "node", "service", "namespace"}
+
+// weakestLevel 是回退链里最弱的一级，靠它兜底合并的实例要标「低置信」。
+//
+// 抽成常量而不是在判定处写两遍字面量：`cands[0].level == weakestLevel` 这样的
+// 比较在文件里有两处（单候选与多候选各一处），任一处拼错都是**静默**的 ——
+// 表现是某个实例没被标成低置信，而页面上"没标"与"这次确实是强维度合并"
+// 完全同形。命名之后，拼错会变成编译错误。
+const weakestLevel = "namespace"
+
+// DimensionChain 返回合并回退链（从强到弱）—— 给配置页做**只读**展示。
+//
+// 这是链条的权威来源：MergeKey / dimOverlap / anchorLevel 三处都遍历它。
+// 返回副本，调用方拿不到内部 slice。
+//
+// 为什么只读而不是可配：这三处都在合并判定的热路径上，链条的顺序变化会
+// 直接改变"哪条告警并进哪个实例"的结果，而现有测试（回放/纯函数）全部
+// 按这个顺序写死。运行期改它等于绕过测试覆盖 —— 与抖动冷却期、重启分档
+// 阈值同一处理方式（PRD 05 §三：写死在代码里，改它走 PR）。
+func DimensionChain() []string {
+	return append([]string(nil), levels...)
+}
+
+// DimensionNote 返回某一级维度的人话说明（给配置页展示）。
+//
+// 说明跟着链条一起住在同一个包，而不是让接口层写一份 map：
+// 那样接口层的 key 集合就是 levels 的第二份抄写 —— 链条加了新一级，
+// 页面上会漏掉它的说明；链条删了一级，接口还留着一个永远不会被显示的 key。
+// 两个方向都不报错，只是"说明少了一条"或"多了一条没人看"。
+func DimensionNote(level string) string {
+	switch level {
+	case "cluster":
+		return "硬边界：跨集群绝不合并"
+	case "node":
+		return "根因层主键：同一台机器上的故障"
+	case "service":
+		return "症状层主键：同一个服务出问题"
+	case "namespace":
+		return "弱兜底：按命名空间兜底合并的会标「低置信」"
+	}
+	return ""
+}
+
+// DimensionNotes 按链条顺序返回「级别 → 说明」，供页面直接渲染。
+func DimensionNotes() map[string]string {
+	out := make(map[string]string, len(levels))
+	for _, lv := range levels {
+		out[lv] = DimensionNote(lv)
+	}
+	return out
+}
+
+// WeakestDimension 返回回退链里最弱的一级。配置页据此标注哪一级是弱兜底。
+func WeakestDimension() string { return weakestLevel }
 
 // DefaultWindow 是「多久没动静的实例就不再吸收新告警」（**状态型**告警用）。
 //
@@ -317,7 +369,7 @@ func (e *Engine) decideInner(ctx context.Context, in Alert, openIncidents []Inci
 		d.IncidentID = cands[0].inc.ID
 		d.Edge = cands[0].edge
 		d.Reason = mergeReason(cands[0].inc, cands[0].level)
-		d.LowConfidence = cands[0].level == "namespace"
+		d.LowConfidence = cands[0].level == weakestLevel
 		e.anchorUp(ctx, &d, in.Class, cands[0].inc.Class)
 		return d
 	}
@@ -344,7 +396,7 @@ func (e *Engine) decideInner(ctx context.Context, in Alert, openIncidents []Inci
 	d.IncidentID = best.inc.ID
 	d.Edge = best.edge
 	d.Reason = mergeReason(best.inc, best.level)
-	d.LowConfidence = best.level == "namespace"
+	d.LowConfidence = best.level == weakestLevel
 	e.anchorUp(ctx, &d, in.Class, best.inc.Class)
 	return d
 }

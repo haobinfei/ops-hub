@@ -65,6 +65,17 @@ export const DOMAINS = [
     key: 'fault-tree', name: '故障树', path: '/fault-tree', pattern: '/fault-tree', icon: 'git-branch', group: 'admin', kind: 'shell',
     cap: 'iam:manage', pages: [], view: () => import('./views/FaultTree.vue'),
   },
+  {
+    // 配置管理（PRD 05 #17 / M6）：判定分支、排查手册、合并维度。
+    //
+    // 为什么不塞进「故障树」页当子页：那边是一张画布（类别怎么连），
+    // 这里是三类表单（每类怎么判定、RCA 看哪些手册、按什么维度合并）。
+    // 混在一起会让人以为它们是一件事，而三块的修改频率与影响面完全不同。
+    // 权限沿用 iam:manage（与故障树同档）：能改树的人才能改这些。
+    key: 'config', name: '配置管理', path: '/config', pattern: '/config/:page?', icon: 'sliders-horizontal',
+    group: 'admin', kind: 'service', cap: 'iam:manage', pages: PAGES.config,
+    view: () => import('./views/Config.vue'),
+  },
 ];
 
 export const GROUPS = [

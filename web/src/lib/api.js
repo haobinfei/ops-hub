@@ -47,6 +47,22 @@ export const api = {
     request('/api/v1/fault-tree/rules', { method: 'PUT', body: JSON.stringify(payload) }),
   deleteFaultRule: (pattern) =>
     request(`/api/v1/fault-tree/rules/${encodeURIComponent(pattern)}`, { method: 'DELETE' }),
+
+  // 配置管理页（PRD 05 #17 / M6）：三块原本"只能写 SQL"的配置。
+  // 分支与手册的写失败一律是 400 + 原因（后端校验），页面直接把 error 显示出来 ——
+  // 文案就是"哪个条件不合法"，比"保存失败"有用得多。
+  configBranches: () => request('/api/v1/config/branches'),
+  saveConfigBranch: (id, payload) =>
+    request(`/api/v1/config/branches/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteConfigBranch: (id) =>
+    request(`/api/v1/config/branches/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  configPlaybooks: () => request('/api/v1/config/playbooks'),
+  saveConfigPlaybook: (payload) =>
+    request('/api/v1/config/playbooks', { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteConfigPlaybook: (name) =>
+    request(`/api/v1/config/playbooks/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  // 维度回退链是**只读**的（在合并热路径上，改它等于改语义，走 PR）
+  configDimensions: () => request('/api/v1/config/dimensions'),
   searchUsers: (q) => request(`/api/v1/users/search?q=${encodeURIComponent(q)}`),
   addTeamMember: (teamId, ref, role) =>
     request(`/api/v1/teams/${teamId}/members`, { method: 'POST', body: JSON.stringify({ ref, role }) }),

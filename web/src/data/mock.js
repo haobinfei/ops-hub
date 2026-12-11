@@ -136,6 +136,26 @@ export const PAGES = {
     ]},
     { k: 'middleware', n: '中间件', done: true },
   ],
+  // 配置管理（PRD 05 #17 / M6）：把原本"只能写 SQL"的三块配置搬上页面。
+  // 与故障树页的分工：故障树页管"有哪些类别、它们怎么连"，
+  // 这里管"每类怎么判定、RCA 该看哪些手册、按什么维度合并"。
+  config: [
+    { k: 'branches', n: '判定分支', done: true, d: [
+      '一个类别可以有多条分支（与门），第一个命中且指标校验通过的决定类别',
+      '条件支持 规则名 / 任一 / glob 模式 / 指标阈值（gt/lt），可配禁止门 unless',
+      '改完半分钟内生效（进程内缓存 30 秒失效），不发版',
+    ]},
+    { k: 'playbooks', n: '排查手册', done: true, d: [
+      'RCA 按告警规则名正则匹配手册，最多带 2 条进 prompt',
+      'depends_on 声明组件 → 探测到该组件异常时补上它的手册',
+      '正文写"该看什么、常见误判"；空正文会被拒绝（想停用请关掉启用）',
+    ]},
+    { k: 'dimensions', n: '合并维度', done: true, d: [
+      '合并回退链：cluster → node → service → namespace（只读）',
+      '靠 namespace 兜底合并的实例会被标「低置信」',
+      '改回退链等于改合并语义，走 PR —— 与冷却期/分档阈值同一口径',
+    ]},
+  ],
 };
 
 export const ALERTS = [
