@@ -190,6 +190,15 @@ export const api = {
   createOncallShift: (payload) =>
     request('/api/v1/oncall-shifts', { method: 'POST', body: JSON.stringify(payload) }),
   deleteOncallShift: (id) => request(`/api/v1/oncall-shifts/${id}`, { method: 'DELETE' }),
+  // 轮换规则（#7 后半）：写一条规则，平台按固定间隔把班次铺出来。
+  // ⚠️ 页面**不要**自己算"现在该谁" —— current / next 由后端按服务端时刻算好下发。
+  // 前端算要用浏览器时钟 + 本地时区，与后端不一致时会出现"页面说张三、
+  // 通知发给李四"，而这类偏差没有任何报错。
+  oncallRosters: () => request('/api/v1/oncall-rosters'),
+  saveOncallRoster: (payload) =>
+    request('/api/v1/oncall-rosters', { method: 'POST', body: JSON.stringify(payload) }),
+  applyOncallRoster: (id) => request(`/api/v1/oncall-rosters/${id}/apply`, { method: 'POST' }),
+  deleteOncallRoster: (id) => request(`/api/v1/oncall-rosters/${id}`, { method: 'DELETE' }),
   listAssets: () => request('/api/v1/assets'),
   listMiddleware: () => request('/api/v1/assets/middleware'),
   listNodes: () => request('/api/v1/assets/nodes'),

@@ -658,6 +658,225 @@ async function removeShift(s) {
 
 useEsc(() => showShiftForm.value, () => { showShiftForm.value = false; });
 
+// ---------- 轮换规则（#7 后半） ----------
+// 值班不同的人不重复手排：写一条规则（起点 + 每人值多久 + 成员顺序），
+// 平台按固定间隔把班次铺出来。
+//
+// 两条纪律：
+//  ① **「现在该谁 / 下一班是谁」一律读后端下发的 roster.current / next**，
+//     前端一个时间比较都不做。前端算要用浏览器时钟与本地时区，与后端
+//     （服务端时钟 + 库里的 timestamptz）不一致时会出现"页面说张三、
+//     通知发给李四"，而这类偏差不会有任何报错。
+//  ② **轮换顺序就是表单里成员的排列顺序**，不额外传 idx —— 让前端同时给出
+//     两个判据（顺序 + 序号），两者不一致时没人能回答"到底按哪个轮"。
+const rosters = ref([]);
+const rosterErr = ref('');
+const rosterLoading = ref(true);
+const showRosterForm = ref(false);
+const rosterSaving = ref(false);
+const rosterForm = ref(emptyRosterForm());
+
+// 周期用「人话单位 + 数字」，不用秒：让人填 604800 是让人算错的地方。
+// 换算只在这里做一次，展示时也走同一个单位表反算。
+const UNIT_OPTIONS = [
+  { label: '8 小时', seconds: 8 * 3600 },
+  { label: '12 小时', seconds: 12 * 3600 },
+  { label: '1 天', seconds: 24 * 3600 },
+  { label: '1 周', seconds: 7 * 24 * 3600 },
+  { label: '2 周', seconds: 14 * 24 * 3600 },
+];
+
+function emptyRosterForm() {
+  return {
+    id: '',
+    role: 'oncall',
+    name: '',
+    unit_seconds: 7 * 24 * 3600,
+    // 默认从「下周一 09:00」起：按周轮换最常见的起点，也是交接时刻。
+    anchor_at: nextMondayInput(),
+    skip_dates: '',
+    horizon_days: 30,
+    enabled: true,
+    note: '',
+    members: [emptyRosterMember()],
+  };
+}
+
+function emptyRosterMember() {
+  return { person: '', email: '', im_webhook: '', phone: '' };
+}
+
+// 下周一的 09:00（本地时间，给 datetime-local 用）。
+// 用「下周一」而不是「现在」：现在多半在某个槽位中间，从中间起算的话
+// 第一班只有半天，看起来像算法算错了。
+function nextMondayInput() {
+  const d = new Date();
+  const add = ((8 - d.getDay()) % 7) || 7;
+  d.setDate(d.getDate() + add);
+  d.setHours(9, 0, 0, 0);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T09:00`;
+}
+
+async function loadRosters() {
+  rosterLoading.value = true;
+  rosterErr.value = '';
+  try {
+    const d = await api.oncallRosters();
+    rosters.value = d.rosters || [];
+  } catch (e) {
+    rosterErr.value = e.message || '加载轮换规则失败';
+  } finally {
+    rosterLoading.value = false;
+  }
+}
+
+// 已是「当前槽位」的那一条规则（用来判断谁在班，与班次表的 active_now 是同一个来源）
+function rosterNowOf(r) {
+  return r.current || null;
+}
+
+function unitLabel(sec) {
+  const hit = UNIT_OPTIONS.find((u) => u.seconds === sec);
+  if (hit) return hit.label;
+  // 自定义周期照实显示 —— 不要四舍五入成"1 周"：那会让人以为存的是 7 天。
+  const h = sec / 3600;
+  return h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`;
+}
+
+// 成员渠道（与班次表的渠道口径同一套判据：有值才算有）
+function memberChannels(m) {
+  const out = [];
+  if (m.im_webhook) out.push('IM');
+  if (m.email) out.push('邮箱');
+  if (m.phone) out.push('电话');
+  return out;
+}
+
+function openRosterForm(r) {
+  if (r) {
+    rosterForm.value = {
+      id: r.id,
+      role: r.role,
+      name: r.name,
+      unit_seconds: r.unit_seconds,
+      anchor_at: localInput(new Date(r.anchor_at)),
+      skip_dates: (r.skip_dates || []).join(', '),
+      horizon_days: r.horizon_days,
+      enabled: r.enabled,
+      note: r.note || '',
+      members: (r.members || []).map((m) => ({
+        person: m.person, email: m.email || '', im_webhook: m.im_webhook || '', phone: m.phone || '',
+      })),
+    };
+    if (!rosterForm.value.members.length) rosterForm.value.members = [emptyRosterMember()];
+  } else {
+    rosterForm.value = emptyRosterForm();
+  }
+  showRosterForm.value = true;
+}
+
+function addRosterMember() {
+  rosterForm.value.members.push(emptyRosterMember());
+}
+
+function removeRosterMember(i) {
+  // 至少留一个：全删光的话保存必然被后端拒（"没有成员就轮不起来"），
+  // 不如在这里就挡住，省一轮往返。
+  if (rosterForm.value.members.length <= 1) { toast('至少要有一个轮换成员', 'bad'); return; }
+  rosterForm.value.members.splice(i, 1);
+}
+
+function moveRosterMember(i, dir) {
+  const ms = rosterForm.value.members;
+  const j = i + dir;
+  if (j < 0 || j >= ms.length) return;
+  const t = ms[i];
+  ms[i] = ms[j];
+  ms[j] = t;
+}
+
+// 跳过日期：允许逗号 / 空格 / 换行分隔，统一成后端要的 YYYY-MM-DD 数组。
+// 前端只做**分隔**，格式校验交给后端（skipSet 用 time.Parse 真校验）；
+// 这里自己写一份正则的话，两处口径迟早不一致 —— 而跳过日期写错是
+// "那天照常排班、排班人以为跳过了"的静默失效。
+function parseSkipDates(v) {
+  return String(v || '')
+    .split(/[\s,，、]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function submitRoster() {
+  const f = rosterForm.value;
+  if (!f.name.trim()) { toast('规则名不能为空', 'bad'); return; }
+  if (!f.anchor_at) { toast('请填写轮换起点（同时决定交接时刻）', 'bad'); return; }
+  const members = f.members.map((m) => ({
+    person: m.person.trim(),
+    email: m.email.trim(),
+    im_webhook: m.im_webhook.trim(),
+    phone: m.phone.trim(),
+  }));
+  if (!members.length || members.some((m) => !m.person)) { toast('每个轮换成员都要填名字', 'bad'); return; }
+  // 与后端 ValidateRoster 同口径的**必要**拦截（不是第二份判据：后端仍是权威，
+  // 这里只是省一次往返）。真正复杂的判据（重复序号、间隔上限）留给后端。
+  if (members.some((m) => !m.email && !m.im_webhook && !m.phone)) {
+    toast('每个成员至少要填一个联系方式，否则轮到他那班叫不到人', 'bad');
+    return;
+  }
+  const anchor = toRFC3339(f.anchor_at);
+  if (!anchor) { toast('轮换起点格式不对', 'bad'); return; }
+  rosterSaving.value = true;
+  try {
+    const d = await api.saveOncallRoster({
+      id: f.id || undefined,
+      role: f.role,
+      name: f.name.trim(),
+      unit_seconds: Number(f.unit_seconds),
+      anchor_at: anchor,
+      skip_dates: parseSkipDates(f.skip_dates),
+      horizon_days: Number(f.horizon_days) || 30,
+      enabled: !!f.enabled,
+      note: f.note.trim(),
+      members,
+    });
+    showRosterForm.value = false;
+    await loadRosters();
+    await loadShifts();
+    if (d && d.warning) toast(d.warning, 'warn');
+    else toast(`已保存并铺了 ${d.applied || 0} 班`);
+  } catch (e) {
+    toast(e.message || '保存失败', 'bad');
+  } finally {
+    rosterSaving.value = false;
+  }
+}
+
+async function applyRoster(r) {
+  try {
+    const d = await api.applyOncallRoster(r.id);
+    await loadRosters();
+    await loadShifts();
+    toast(d.applied ? `新铺了 ${d.applied} 班` : '没有新班次需要铺（已铺到 ' + r.horizon_days + ' 天后）');
+  } catch (e) {
+    toast(e.message || '铺班失败', 'bad');
+  }
+}
+
+async function removeRoster(r) {
+  if (!confirm(`删除规则「${r.name}」？\n会清掉它铺的、还没开始的班次（已过去的保留）；人工排的班次不受影响。`)) return;
+  try {
+    const d = await api.deleteOncallRoster(r.id);
+    await loadRosters();
+    await loadShifts();
+    toast(d.removed_shifts ? `已删除，清掉 ${d.removed_shifts} 条未开始的班次` : '已删除');
+  } catch (e) {
+    toast(e.message || '删除失败', 'bad');
+  }
+}
+
+useEsc(() => showRosterForm.value, () => { showRosterForm.value = false; });
+
 const fmtTime = (t) => (t ? new Date(t).toLocaleString() : '—');
 
 // glob 匹配（和 Go path.Match 同语义：* ? 和 \ 转义），用来判断告警是否落在某条静默里
@@ -848,7 +1067,7 @@ onMounted(() => {
   // 而那个字段随度量接口一起回来 —— 所以 qPolicies 的加载是给配置卡片用的，
   // 不是给健康度行用的（健康度行读的是 metrics.quality，不读 qPolicies）。
   load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies();
-  loadTemplate(); loadShifts(); loadQuality();
+  loadTemplate(); loadShifts(); loadRosters(); loadQuality();
 });
 // 切事件/严重度立刻重取，不用手动刷新
 watch([tplKind, tplSeverity], loadTemplate);
@@ -1643,6 +1862,96 @@ watch([tplKind, tplSeverity], loadTemplate);
           </div>
         </div>
 
+        <!-- 轮换规则（#7 后半）：写一条规则，平台按间隔把班次铺出来。
+             放在班次表之前 —— 这一页真正要回答的是"现在是谁、下一班是谁"，
+             而那是规则算出来的；班次表是产物，排在后面。
+             当前/下一班一律读后端下发的 current/next，前端不自己算轮次。 -->
+        <div class="card mb-3">
+          <div class="rhead">
+            <div>
+              <b>轮换规则</b>
+              <span class="tiny">写一条规则（起点 + 每人值多久 + 成员顺序），平台按固定间隔自动铺班</span>
+            </div>
+            <button class="btn ghost sm" @click="openRosterForm(null)">新建规则</button>
+          </div>
+
+          <div v-if="rosterErr" class="pad">
+            <StateBlock kind="error" title="轮换规则加载失败" :desc="rosterErr">
+              <button class="btn ghost sm" @click="loadRosters">重试</button>
+            </StateBlock>
+          </div>
+          <div v-else-if="rosterLoading" class="pad"><StateBlock kind="loading" :rows="2" /></div>
+          <div v-else-if="!rosters.length" class="pad">
+            <p class="tiny">
+              还没有轮换规则 —— 现在只能一班班手排。配一条规则后，平台会按固定间隔把班次铺出来，
+              并且每刷一次页面都能看到"此刻该谁、下一班是谁"。
+            </p>
+          </div>
+          <div v-else class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:64px">状态</th><th style="width:72px">角色</th><th>规则名</th>
+                  <th style="width:78px">周期</th><th style="width:88px">成员</th>
+                  <th style="width:150px">此刻该谁</th><th style="width:150px">下一班</th>
+                  <th style="width:72px">已铺</th><th style="width:160px"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in rosters" :key="r.id">
+                  <td>
+                    <span v-if="!r.enabled" class="pill idle">未启用</span>
+                    <span v-else-if="rosterNowOf(r) && rosterNowOf(r).skipped" class="pill warn">今日跳过</span>
+                    <span v-else-if="rosterNowOf(r)" class="pill run">生效中</span>
+                    <span v-else class="pill idle">无成员</span>
+                  </td>
+                  <td>{{ r.role === 'oncall' ? '值班' : '研发' }}</td>
+                  <td>
+                    <b>{{ r.name }}</b>
+                    <div class="cell-sub mono">{{ fmtTime(r.anchor_at) }} 起 · 每次铺 {{ r.horizon_days }} 天</div>
+                  </td>
+                  <td class="tiny">{{ unitLabel(r.unit_seconds) }}</td>
+                  <td class="tiny">
+                    {{ (r.members || []).map((m) => m.person).join(' → ') || '—' }}
+                  </td>
+                  <td>
+                    <!-- 被跳过的槽位**也显示**（后端标了 skipped）：规则表里写着
+                         "现在该轮到张三"、页面上却是空的，看的人只会以为规则没生效。 -->
+                    <template v-if="r.current">
+                      <b>{{ r.current.person }}</b>
+                      <div class="cell-sub">
+                        {{ r.current.skipped ? '今天被跳过，不排班' : '轮到第 ' + (r.current.idx + 1) + " 位" }}
+                      </div>
+                    </template>
+                    <span v-else class="dim tiny">—</span>
+                  </td>
+                  <td>
+                    <template v-if="r.next">
+                      <b>{{ r.next.person }}</b>
+                      <div class="cell-sub mono">{{ fmtTime(r.next.starts_at) }}</div>
+                    </template>
+                    <!-- 没有下一班要照实说清是哪一种：全被跳过、还是压根没成员。
+                         写成一个短横线的话，读的人分不清"没配"与"跳完了"。 -->
+                    <span v-else class="dim tiny">后续全被跳过</span>
+                  </td>
+                  <td class="num tiny">{{ r.slot_count || 0 }}</td>
+                  <td class="num">
+                    <button class="btn ghost sm" @click="applyRoster(r)">续铺</button>
+                    <button class="btn ghost sm" @click="openRosterForm(r)">编辑</button>
+                    <button class="btn ghost sm" @click="removeRoster(r)">删除</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="rosters.length" class="tiny notifynote">
+            轮换判据只有三个数：<b>起点</b>（同时是交接时刻）、<b>每人值多久</b>、<b>第几轮</b>。
+            所以"今天该谁"随时可复算。「跳过日期」只让那天不排班，<b>不改变轮次下标</b> ——
+            否则"今天该谁"会取决于历史上跳过过哪几天，事后没人算得出来。
+            自动铺的班次带规则名；人工排的班次不受规则管辖，续铺与删除都不会碰它们。
+          </p>
+        </div>
+
         <!-- 全部班次（含历史）：交接记录要能回查，所以不隐藏过去 -->
         <div v-if="!shifts.length" class="card">
           <StateBlock kind="empty" title="还没有排班" desc="点右上角「排班」建第一班；排上之后，告警升级会优先通知当班的人。" />
@@ -1775,6 +2084,87 @@ watch([tplKind, tplSeverity], loadTemplate);
           <div class="mf">
             <button class="btn ghost sm" @click="showShiftForm = false">取消</button>
             <button class="btn sm" @click="submitShift">保存</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- ============ 轮换规则弹窗 ============ -->
+    <Transition name="md">
+      <div v-if="showRosterForm" class="modal-bg" @click.self="showRosterForm = false">
+        <div class="modal wide" role="dialog" aria-modal="true">
+          <h3>{{ rosterForm.id ? '编辑轮换规则' : '新建轮换规则' }}</h3>
+          <div class="mb">
+            <div class="fld">
+              <label for="roster-role">角色</label>
+              <select id="roster-role" v-model="rosterForm.role">
+                <option value="oncall">值班（一线，可收电话）</option>
+                <option value="dev">研发（二线，升级才找）</option>
+              </select>
+            </div>
+            <div class="fld">
+              <label for="roster-name">规则名</label>
+              <input id="roster-name" v-model="rosterForm.name" placeholder="如：一线运维值班" />
+            </div>
+            <div class="fld">
+              <label for="roster-unit">每人值多久</label>
+              <select id="roster-unit" v-model.number="rosterForm.unit_seconds">
+                <option v-for="u in UNIT_OPTIONS" :key="u.seconds" :value="u.seconds">{{ u.label }}</option>
+              </select>
+            </div>
+            <div class="fld">
+              <label for="roster-anchor">轮换起点（同时是交接时刻）</label>
+              <input id="roster-anchor" type="datetime-local" v-model="rosterForm.anchor_at" />
+            </div>
+            <div class="fld">
+              <label for="roster-horizon">每次铺多少天</label>
+              <input id="roster-horizon" type="number" min="1" max="366" v-model.number="rosterForm.horizon_days" />
+            </div>
+            <div class="fld">
+              <label for="roster-skip">跳过日期</label>
+              <input id="roster-skip" v-model="rosterForm.skip_dates" placeholder="YYYY-MM-DD，多个用逗号分隔（如 2027-01-01, 2027-02-17）" />
+            </div>
+            <div class="fld">
+              <label for="roster-note">备注</label>
+              <input id="roster-note" v-model="rosterForm.note" placeholder="如：大小周，节假日在「跳过日期」里排" />
+            </div>
+            <label class="rosterchk">
+              <input type="checkbox" v-model="rosterForm.enabled" />
+              <span>启用（保存后立即按上述规则铺班）</span>
+            </label>
+
+            <div class="rostermembers">
+              <div class="rmhead">
+                <b>轮换成员</b>
+                <span class="tiny">顺序即轮次：第 1 个人值第 1 班，依次轮。可上下调整。</span>
+                <button class="btn ghost sm" @click="addRosterMember">加一个人</button>
+              </div>
+              <div v-for="(m, i) in rosterForm.members" :key="i" class="rmrow">
+                <div class="rmidx">{{ i + 1 }}</div>
+                <input v-model="m.person" placeholder="姓名" aria-label="成员姓名" />
+                <input v-model="m.email" placeholder="邮箱" aria-label="成员邮箱" />
+                <input v-model="m.im_webhook" placeholder="IM webhook（留空用群兜底）" aria-label="成员 IM webhook" />
+                <input v-model="m.phone" placeholder="电话（只值班角色用）" aria-label="成员电话" />
+                <div class="rmops">
+                  <button class="btn ghost sm" @click="moveRosterMember(i, -1)" :disabled="i === 0" title="上移">↑</button>
+                  <button class="btn ghost sm" @click="moveRosterMember(i, 1)" :disabled="i === rosterForm.members.length - 1" title="下移">↓</button>
+                  <button class="btn ghost sm" @click="removeRosterMember(i)">删</button>
+                </div>
+              </div>
+            </div>
+
+            <p class="tiny">
+              保存后会**立刻铺一次班**（从现在起，铺 {{ rosterForm.horizon_days }} 天），
+              不铺的话规则看着配好了、通知却叫不到人。之后点「续铺」可以接着往后铺。
+              「跳过日期」只让那些天不排班，不改变轮次 —— 所以"今天该谁"随时能复算。
+              每个成员至少要有一个联系方式，否则轮到他那班叫不到人。
+            </p>
+          </div>
+          <div class="mf">
+            <button class="btn ghost sm" @click="showRosterForm = false">取消</button>
+            <button class="btn sm" :disabled="rosterSaving" @click="submitRoster">
+              {{ rosterSaving ? '保存中…' : '保存并铺班' }}
+            </button>
           </div>
         </div>
       </div>
@@ -1953,6 +2343,19 @@ watch([tplKind, tplSeverity], loadTemplate);
 .mapwarn { margin: -6px 0 12px; color: var(--warn); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .silnote { padding: 10px 18px 14px; line-height: 1.6; }
 .notifynote { padding: 10px 18px 14px; line-height: 1.6; }
+/* 轮换规则块（#7 后半）：标题行与工具栏同一条，右侧放「新建规则」 */
+.rhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.rhead .tiny { margin-left: 8px; }
+.rosterchk { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; font-size: var(--fs-cap); color: var(--text-2); }
+.rostermembers { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
+.rmhead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.rmhead .tiny { flex: 1; }
+/* 成员一行四列：姓名 / 邮箱 / IM / 电话 + 拖不动就上下移与删除。
+   窄屏挤不下时横向滚动，而不是把某一列压成 0 宽（那样等于这个渠道没法填）。 */
+.rmrow { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.rmrow input { flex: 1 1 0; min-width: 96px; }
+.rmidx { width: 22px; text-align: center; font-size: var(--fs-micro); color: var(--text-3); }
+.rmops { display: flex; gap: 2px; }
 /* 此刻在班：一行人 + 交接时间。值班人加粗，一眼扫到名字 */
 .onduty { padding: 14px 18px; }
 .odk { font-size: var(--fs-micro); color: var(--text-3); margin-bottom: 8px; }

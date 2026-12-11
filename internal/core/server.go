@@ -249,6 +249,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/oncall-shifts", s.handleListOncallShifts)
 	s.mux.HandleFunc("POST /api/v1/oncall-shifts", s.handleCreateOncallShift)
 	s.mux.HandleFunc("DELETE /api/v1/oncall-shifts/{id}", s.handleDeleteOncallShift)
+	// 轮换规则（#7 后半）：写一条规则，平台按固定间隔把班次铺出来。
+	// 保存时**同一个事务里铺一次班** —— 规则配好了但班次没铺出来的话，
+	// 页面显示成功、通知却永远叫不到人（原因与症状离得很远）。
+	s.mux.HandleFunc("GET /api/v1/oncall-rosters", s.handleListOncallRosters)
+	s.mux.HandleFunc("POST /api/v1/oncall-rosters", s.handleUpsertOncallRoster)
+	s.mux.HandleFunc("POST /api/v1/oncall-rosters/{id}/apply", s.handleApplyOncallRoster)
+	s.mux.HandleFunc("DELETE /api/v1/oncall-rosters/{id}", s.handleDeleteOncallRoster)
 	// 故障实例（方案 B）：只读，供工单页显示"这次故障还有哪些单"
 	s.mux.HandleFunc("GET /api/v1/incidents", s.handleListIncidents)
 	s.mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
