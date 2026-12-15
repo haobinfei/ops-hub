@@ -233,18 +233,40 @@ func (s *Server) severityOfTicket(ctx context.Context, ticketID string) string {
 // 但**同一时刻只有一个人当班**，所以次数不会随人数膨胀 —— 这正是值班表
 // 不破坏"10 个 app 只叫一次"的原因（见 dispatcher_test 的次数断言）。
 func (s *Server) dispatchNotify(ctx context.Context, ev notify.Event) {
-	if s.notifier == nil {
+	if _, err := s.dispatchNotifyResult(ctx, ev); err != nil {
+		// 通知失败只记日志，不影响主流程 —— 建单/合并已经提交了。
+		// 这里**不再**记一遍：dispatchNotifyResult 已经记过了。
 		return
+	}
+}
+
+// dispatchNotifyResult 与 dispatchNotify 同一条通路，但把分发结果交回调用方。
+//
+// 为什么需要这个变体：自愈终态通知要按"到底有没有人收到"决定是否落
+// 幂等标记（remediation_notified_at）。渠道没配时 Sent=0/Skipped=0 ——
+// 那种情况下落标记会把这条通知永久作废，而"渠道没配"是配置问题，
+// 配上之后这些单本该还能被通知到。
+//
+// 不走这个变体的调用方（firing/update/escalated/resolved 等）不需要，
+// 因为那些通知的"同一件事"还会被下一次事件重新触发（告警还在响、
+// 实例状态还会再变），漏一条不影响闭环。
+func (s *Server) dispatchNotifyResult(ctx context.Context, ev notify.Event) (notify.Result, error) {
+	var zero notify.Result
+	if s.notifier == nil {
+		// 没有渠道实现（本地开发）：返回零值且不报错 —— 调用方据此
+		// 走"没人收到"分支，这与真实情况的区别只是原因不同（一个是没配
+		// 渠道、一个是没配实现），处置都是"别落标记"。
+		return zero, nil
 	}
 	recips := s.notifyRecipients(ctx)
 	res, err := s.notifier.Dispatch(ctx, ev, recips)
 	if err != nil {
-		// 通知失败只记日志，不影响主流程 —— 建单/合并已经提交了
-		logx.Ctx(ctx).Error("发送通知失败", "err", err, "incident", ev.RootID, "kind", ev.Kind)
-		return
+		logx.Ctx(ctx).Error("发送通知失败", "err", err, "root", ev.RootID, "kind", ev.Kind)
+		return zero, err
 	}
-	logx.Ctx(ctx).Info("通知已处理", "incident", ev.RootID, "kind", ev.Kind,
+	logx.Ctx(ctx).Info("通知已处理", "root", ev.RootID, "kind", ev.Kind,
 		"sent", res.Sent, "skipped", res.Skipped, "recipients", len(recips))
+	return res, nil
 }
 
 // notifyRecipients 组装接收者：一线 = 当班人 + 运维群；研发升级 = 当班研发 + 研发群。

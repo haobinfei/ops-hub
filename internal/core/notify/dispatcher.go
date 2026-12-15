@@ -76,6 +76,40 @@ const (
 	// 它的正文来自 Event.Note（"由 X 升为 Y"），因为这句是判定当时算出来的，
 	// 事后从 merge_decision 反推做不到（那个字段会被后续并入覆盖）。
 	KindAnchorUp Kind = "anchor_up"
+	// 下面三条是自愈的**终态**通知：动作没跑成 / 跑成了但没解决问题 /
+	// 没解决且判断压不住（提级喊研发）。
+	//
+	// 为什么终态必须单独叫人、不能靠时间线事件凑：终态是**异步到达**的 ——
+	// 人按下「批准」时动作才刚开始跑，几十秒到几分钟后才有结论。
+	// 没有这条通知的话，那个结论只会静静写进工单时间线，
+	// 而值班人早去干别的了。这正是自愈最危险的失败形态：
+	// 平台以为通知到了，人以为平台会兜住。
+	//
+	// 为什么是**三条**而不是一条「自愈终态」带个状态字段：
+	//
+	//	① 收件人不同。escalated 要叫**研发**（自愈压不住了 = 该换人了），
+	//	   另两条叫一线（动作没成，仍在原来的路径上处理）。
+	//	   一条 kind 带状态的话，Dispatch 里就得再套一层 switch ——
+	//	   而收件人写反的后果是"该来的人没收到"。
+	//	② 按钮指的地方不同（工单处理记录 / 回滚说明 / 提级后的工单）。
+	//	   按钮文案与实际目标不符，是"每次都有人点错、但没人报 bug"的那类问题。
+	//	③ 失败**可以重批**（见 rca.ClaimRemediationApproval 允许从 failed 再批一次），
+	//	   所以同一条 finding 可能失败两次。去重键靠 kind 区分不够——
+	//	   这两条通知的 RootID 传的是 **finding id**（不是工单 id），
+	//	   见 notify_send.go 里 notifyRemediation 的说明。
+	//
+	// 为什么成功（succeeded）不在这里：成功会写根因并把单置为 resolved，
+	// resolved 走的是工单自己的那个通路。再发一条「自愈成功」等于同一件事
+	// 说两遍 —— 而重复打扰的代价是值班开始忽略通知。
+	//
+	// 为什么 rejected 不在这里：拒绝是**人**刚亲手做的动作，
+	// 再通知一遍等于告诉他自己刚才点了什么。
+	KindRemediationFailed Kind = "remediation_failed"
+	// KindRemediationRolledBack 动作生效了、指标没回来，需要按提案里的说明回滚。
+	// 注意"需要回滚"≠"已回滚"：平台不会自动回滚（回滚同样会改线上系统）。
+	KindRemediationRolledBack Kind = "remediation_rolled_back"
+	// KindRemediationEscalated 没解决、且判断压不住，已提级并叫研发。
+	KindRemediationEscalated Kind = "remediation_escalated"
 )
 
 // AllKinds 列出所有已定义的事件类型。
@@ -98,6 +132,9 @@ func AllKinds() []Kind {
 		KindQualityAlert,
 		KindQualityRecover,
 		KindAnchorUp,
+		KindRemediationFailed,
+		KindRemediationRolledBack,
+		KindRemediationEscalated,
 	}
 }
 
@@ -143,19 +180,32 @@ type Event struct {
 	// 消息里必须带名字，否则运维收到的是一条"有人申请接手了"——
 	// 还得回页面上翻是谁，等于没通知。
 	Actor string
-	// Round 是本条告警的**轮次**，进去重键（目前只有 KindQualityAlert 用）。
+	// Round 是本条告警的**轮次**，进去重键（目前数据质量告警与自愈终态用它）。
 	//
-	// 为什么需要它：数据质量告警没有 incident，它的"同一件事"不是靠
-	// 实例 id 区分的，而是靠"第几轮"。没有轮次的话只有两种结果 ——
+	// 为什么需要它：有些通知没有"实例 id"这种天然的唯一身份，它们的"同一件事"
+	// 不是靠实例区分的，而是靠"第几轮"。没有轮次的话只有两种结果 ——
 	// 要么每轮扫描都发（轰炸），要么键固定不变、发过一次就**永远不再发**
 	// （冷却期形同虚设）。Round=0 表示不带轮次，行为与旧键完全一致。
+	//
+	// 两个具体的用法（数值含义不同，但都满足"同一轮内稳定、跨轮必变"）：
+	//
+	//	数据质量告警 → 递增的轮次号（1、2、3…），同一轮重试幂等、冷却到点后必发。
+	//	自愈终态     → 该终态**落库时刻的 unix 秒**。用时间戳而不是递增轮次是因为
+	//	               自愈的"第几轮"要跨表算：一个人可以把同一条失败的提案
+	//	               重新批准（见 rca.ClaimRemediationApproval 允许从 failed 再批），
+	//	               于是同一条 finding 会失败两次。两次都该通知，而它们之间
+	//	               没有任何地方记着"这是第几次"，只有时间戳是可用的身份。
+	//	               同一个终态重复扫描时它不变 → 重试幂等；
+	//	               第二次失败时它是新的 → 发得出去。
 	Round int
-	// Note 是"这次事件说明了什么变化"的一句话（目前只有 KindAnchorUp 用：
-	// "由「服务」升级为「依赖」"）。
+	// Note 是"这次事件说明了什么变化"的一句话（KindAnchorUp 用来带
+	// "由「服务」升级为「依赖」"；自愈终态三条用来带失败原因 / 验收摘要）。
 	//
 	// 不进 Title/Body 而是单列一个字段，是因为它**同时要进模板的两处**
 	// （卡片正文 + 邮件正文），而两处模板各写一遍拼串迟早不一致。
-	// 更关键的是：这句话在事件发生时才算得出来，事后重建不了。
+	// 更关键的是：这句话在事件发生时才算得出来，事后重建不了 ——
+	// 自愈的失败原因是那一轮 sweep 算出来的，事后再去查库已经查不到
+	// "当时是因为哪一步没批才失败的"。
 	Note string
 }
 
@@ -275,6 +325,46 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 		title = fmt.Sprintf("锚点升级：%s", ev.RootName)
 		body = fmt.Sprintf("%s 的锚点已上移：%s。依据是根因层类别到了、且同维度的下游症状在响 —— "+
 			"处置方向与负责人应随之变化。", ev.RootName, ev.Note)
+	case KindRemediationFailed:
+		// 自愈动作没跑成（建作业失败 / 作业失败 / 超时 / 验收服务不可用）。
+		//
+		// 只叫一线、不给电话：这不是一次新的故障 —— 故障早就叫过了（它可能
+		// 还打过电话）。这条说的是"针对那个故障做的一个动作没成"，
+		// 而线上系统在 `failed` 这个分支下**什么都没变**（动作没生效）。
+		// 再占用一次电话，只会把这个渠道贬值。
+		allowPhone = false
+		title = fmt.Sprintf("自愈未完成：%s", ev.RootName)
+		body = fmt.Sprintf("%s 的自愈动作没有完成。%s 故障本身还在，而平台不会自动重试 —— "+
+			"要么人工接手处理，要么重新触发分析再出一版提案（失败的提案可以重新批准）。",
+			ev.RootName, ev.Note)
+	case KindRemediationRolledBack:
+		// 动作执行了、指标没回来。这条比 failed 严重一档的原因很具体：
+		// failed 是"什么都没变"，这里是"**线上被动过了**，而且没变好"。
+		// 所以正文必须说清两件事：动作已经生效、以及回滚**不会**自动发生。
+		//
+		// 权责同上：只叫一线、不给电话。动作已经结束了，没有正在恶化的东西
+		// 需要立刻打断一个人。
+		allowPhone = false
+		title = fmt.Sprintf("需要回滚：%s", ev.RootName)
+		body = fmt.Sprintf("%s 的自愈动作已执行，但验收判定**没有恢复**：%s。\n"+
+			"⚠️ 平台不会自动回滚 —— 回滚同样会改线上系统，需要另行审批。"+
+			"请按工单里的回滚说明人工处理，或重新触发分析。",
+			ev.RootName, ev.Note)
+	case KindRemediationEscalated:
+		// 没恢复、且判断压不住 → 提级到 S1 并叫研发介入。
+		//
+		// role 是**研发**（与 KindEscalated 同一条理由）：自愈这条路已经走到头了，
+		// 剩下的是"这个故障本身的机制问题"，正是研发该看的。叫给一线等于
+		// 把一封已经说过"我处理不了"的信寄回给寄信人。
+		//
+		// allowPhone=false：研发本来就不打电话（且 PhoneOnlyOncall 也会挡），
+		// 但写出来是为了和 KindEscalated 保持同一形状 —— 少一行的话，
+		// 将来有人改 PhoneOnlyOncall 的默认值，这条会静默地开始打给研发。
+		role, allowPhone = RoleDev, false
+		title = fmt.Sprintf("自愈失败·已提级：%s", ev.RootName)
+		body = fmt.Sprintf("%s 的自愈未解决问题，已提级为 S1 并通知研发：%s。\n"+
+			"处置仍由运维牵头，研发介入分析根因；相关动作与验收证据在工单上。",
+			ev.RootName, ev.Note)
 	default:
 		return res, fmt.Errorf("未知事件类型 %q", ev.Kind)
 	}
@@ -342,7 +432,7 @@ func effectiveChannels(chs []Channel, allowPhone, phoneOnlyOncall bool) []Channe
 // 张三申请接手之后李四再申请，第二次会被判成"同一条"而**静默丢掉** ——
 // 运维只看到一个人申请过。同一个人的重复申请仍然被幂等挡住。
 //
-// Round 只在 > 0 时进键（目前只有数据质量告警会带）：
+// Round 只在 > 0 时进键（数据质量告警的自愈终态会带）：
 //   - 不带：冷却期到点后的再提醒键不变，会被当成"发过了"而永久丢弃，
 //     表现是"再也没响过"；
 //   - 恒定带：第一轮的键变成 `...|0`，与升级前的历史记录对不上，

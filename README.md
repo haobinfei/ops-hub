@@ -111,21 +111,27 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 **不是「一键出结论」，三个角色刻意分开：**
 
 - `cored` 只做短动作：手动触发插一行 `rca_finding`（pending）、读结果、采纳
-- `rcad` 常驻 worker：给最近 30 分钟内、还没有调查记录的 S1/S2 告警单自动入队 → 排队期间反推症状起点 → 到点领取 → 调 Holmes → 写结果
+- `rcad` 常驻 worker：给最近 30 分钟内、还没有调查记录的 S1/S2 告警单自动入队 → 排队期间反推症状起点 → 到点领取 → 调分析引擎 → 写结果
 - 前端只轮询：有 pending/running 时每 5 秒拉一次，全部终态就停
+
+分析引擎可选（`RCA_ENGINE`）：默认 `holmes`（单体模型服务，行为不变）；设为 `multi_agent` 则改调独立的 Python 多 Agent 服务 [`rca-agent/`](./rca-agent)（白泽分诊 → 烛阴/谛听/后土并行取证 → 獬豸裁决 → 神农开方 → 司命验收），并可产出结构化自愈提案（写入 `rca_finding.remediation`）。切换只改配置，Holmes 随时可回退。
 
 为什么拆进程：调查几十秒到几分钟，放在 API 进程里任何一个外部依赖变慢都会拖住工单接口，而且 cored 每次发版都会打断正在跑的调查。两者只通过 PG 通信，不引消息队列。
 
 **平台自己先查一遍**（不消耗模型的工具预算）：preflight（集群标签 / Redis / PG / Pod / 节点 / 重启 / 熔断日志）、服务拓扑（Istio 或 OTel）、症状起点反推（规则 `expr` + `for` 反查 VM）、按规则名匹配排查手册、同团队历史根因。
 
-降级是逐项的：没配 VM 就没有拓扑 / preflight / 反推；没配 Loki 就跳过熔断探测；`HOLMES_URL` 为空则整块关闭，建单与工单流程完全不受影响。
+降级是逐项的：没配 VM 就没有拓扑 / preflight / 反推；没配 Loki 就跳过熔断探测；对应的服务地址为空则整块关闭，建单与工单流程完全不受影响。
 
 运维注意：`rca_finding` 里 `status='pending' AND not_before < now() - 10min` 持续大于 0，说明 rcad 没在跑（或 Holmes 不可达），应当告警——否则表现只是「AI 分析怎么不出了」。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `HOLMES_URL` | 必填（rcad） | 模型服务地址；为空 = 整块关闭（cored 的接口返回 503） |
-| `HOLMES_MODEL` | `deepseek` | modelList 里的别名 |
+| `RCA_ENGINE` | `holmes` | 执行引擎：`holmes`（默认，行为与升级前一致）或 `multi_agent`（独立 Python 多 Agent 服务） |
+| `HOLMES_URL` | 必填（holmes 引擎） | Holmes 模型服务地址；`holmes` 引擎下为空 = 整块关闭（cored 的接口返回 503） |
+| `HOLMES_MODEL` | `deepseek` | Holmes 的 modelList 别名 |
+| `AGENT_URL` | 必填（multi_agent 引擎） | 多 Agent 服务地址（如 `http://rca-agent:8090`） |
+| `AGENT_MODEL` | 服务端默认 | 多 Agent 的模型全名（litellm 形式，如 `deepseek/deepseek-chat`）；空则用服务端 `DEFAULT_MODEL` |
+| `AGENT_SHARED_SECRET` | 空 | rcad 与多 Agent 服务间的共享密钥（Header `X-Agent-Token`）；两端都空则不校验 |
 | `RCA_MIN_SEVERITY` | `S2` | 自动调查的最低级别；S1 立即跑，S2 排队 |
 | `RCA_DELAY` | `90s` | S2 的排队延迟，等同一团队的并列告警到齐 |
 | `RCA_TIMEOUT` | `180s` | 单次调查上限 |

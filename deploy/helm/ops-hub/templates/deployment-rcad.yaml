@@ -41,11 +41,21 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.opsHub.auth.dbSecret }}
                   key: DATABASE_DSN
+            # 引擎选择：holmes（默认）| multi_agent。决定下面用哪个地址。
+            - name: RCA_ENGINE
+              value: {{ .Values.opsHub.rcad.engine | default "holmes" | quote }}
             # 空 = 整体关闭：rcad 启动即退出，cored 的 RCA 接口返回 503。
             - name: HOLMES_URL
               value: {{ .Values.opsHub.rcad.holmesURL | quote }}
             - name: HOLMES_MODEL
               value: {{ .Values.opsHub.rcad.holmesModel | default "deepseek" | quote }}
+            # multi_agent 引擎使用；模型全名留空则由服务端 DEFAULT_MODEL 决定
+            - name: AGENT_URL
+              value: {{ .Values.opsHub.rcad.agentURL | quote }}
+            - name: AGENT_MODEL
+              value: {{ .Values.opsHub.rcad.agentModel | quote }}
+            - name: AGENT_SHARED_SECRET
+              value: {{ .Values.opsHub.rcad.agentSharedSecret | quote }}
             # 自动触发门槛与排队延迟：S1 立即跑，S2 等 delay 让并列告警到齐。
             - name: RCA_MIN_SEVERITY
               value: {{ .Values.opsHub.rcad.minSeverity | default "S2" | quote }}

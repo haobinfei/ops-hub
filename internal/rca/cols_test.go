@@ -107,6 +107,17 @@ func TestRCadWaitsForEveryNewColumn(t *testing.T) {
 	text := string(src)
 	for _, col := range []string{
 		"stale", "rerun_of", "anchor_up_seen", "review_skip_reason", "anchor_up_count",
+		// 0058 多 Agent 引擎：engine / remediation 结果落库要用，
+		// 缺了会让「跑完写回」整条 UPDATE 失败。
+		"engine", "remediation",
+		// 0059 自愈执行生命周期。缺 remediation_status 时 sweep 的
+		// 「扫非终态」整轮报错，自愈永远停在 executing；
+		// 缺后面几个会让落回执的 UPDATE 失败（列不存在）——
+		// 表现为司命明明给了结论，页面却一直转圈。
+		"remediation_status", "remediation_job_ids", "remediation_verify",
+		"remediation_error", "remediation_finished_at", "remediation_notified_at",
+		// 司命验收要拿它当「原故障背景」，缺了只能现拼（那时告警已恢复）。
+		"original_ask",
 	} {
 		// 检查的是「有一步 SELECT ... column_name = '<col>'」，不是注释里提了就算
 		if !strings.Contains(text, "column_name = '"+col+"'") {

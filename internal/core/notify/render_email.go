@@ -123,6 +123,12 @@ func emailAccent(msg Message) string {
 		return "#ba7517" // amber
 	case KindClaimRequest:
 		return "#378add" // blue，同飞书：请求不是火警
+	case KindRemediationFailed:
+		return "#d85a30" // orange，同飞书：动作没生效，线上未被改动
+	case KindRemediationRolledBack, KindRemediationEscalated:
+		// 红：线上被动过且没变好 / 已提级 S1。与 failed 同色的话，
+		// 邮件列表里两条长得一样 —— 而它们的处置动作完全不同。
+		return "#e24b4a"
 	}
 	switch msg.Severity {
 	case "S1", "S2":
@@ -153,6 +159,12 @@ func emailKicker(msg Message) string {
 	case KindAnchorUp:
 		// 与飞书同一句：这不是新故障、也不是影响扩大，是故障性质变了。
 		return "锚点升级 · 故障性质变化"
+	case KindRemediationFailed:
+		return "自愈未完成 · 动作未生效"
+	case KindRemediationRolledBack:
+		return "自愈未恢复 · 需要人工回滚"
+	case KindRemediationEscalated:
+		return "自愈失败 · 已提级 S1"
 	}
 	// 落到这里说明新加了 kind 没登记 —— 用 kind 本值兜住，别静默成"通知"
 	// （TestEveryKindHasTitle 钉住所有已登记的 kind）。
@@ -178,6 +190,15 @@ func emailFooter(msg Message) string {
 		return "指标已回到阈值以内。若与实际不符，请确认这一轮样本是否够——样本不足时不做判定，也不该被当成已恢复。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	case KindAnchorUp:
 		return "锚点只上移不回落：如果根因告警恢复了而症状仍在，会标待人工复核，不会自动降级（US-104）。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
+	case KindRemediationFailed:
+		// 邮件是隔几小时复盘时才看的，所以这里必须写明"线上处于什么状态"
+		// 与"接下来谁来做"。只写"自愈失败"的话，读邮件的人无从判断
+		// 该不该现在动手。
+		return "自愈动作未生效，线上系统未被改动，故障本身仍未解决。平台不会自动重试：可在工单上重新批准该提案，或重新触发分析。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
+	case KindRemediationRolledBack:
+		return "自愈动作已生效，但验收判定未恢复。平台不会自动回滚（回滚同样改线上系统），需人工按工单上的回滚说明处理。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
+	case KindRemediationEscalated:
+		return "自愈未能解决问题，已提级为 S1 并通知研发；故障本身仍在发生。处置仍由运维牵头，研发介入分析根因。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	default:
 		return "同类告警已并入同一故障实例，处置入口见平台。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	}

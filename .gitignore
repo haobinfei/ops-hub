@@ -21,5 +21,12 @@ agent/target/
 web/public/agent/*
 !web/public/agent/.gitkeep
 
+# Python（rca-agent）：只忽略字节码与虚拟环境。
+# 注意别把 rca-agent/ 整个忽略掉 —— 它是服务源码，必须进 git
+# （.env 上面那条裸模式已经覆盖任意层级的 .env 了）
+__pycache__/
+*.py[cod]
+.venv/
+
 # 本地会话笔记，不进仓库
 .workbuddy/

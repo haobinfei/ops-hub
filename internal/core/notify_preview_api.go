@@ -3,10 +3,11 @@ package core
 // 通知模板预览（GET /api/v1/notify/preview）。
 //
 // 为什么必须做这个：模板错了只有真出事时才会发现 —— 而那时候你在救火，
-// 没空看卡片好不好看。预览接口让人在配置阶段就能看到四种事件长什么样。
+// 没空看卡片好不好看。预览接口让人在配置阶段就能看到各样事件长什么样。
 //
-// 四种事件 × 三种严重度，覆盖所有颜色分支；返回飞书卡片 JSON（可直接粘贴
-// 到机器人调试工具）与邮件 HTML（可直接在浏览器里打开）。
+// 样例覆盖全部 Kind（列表直接来自 notify.AllKinds），三种严重度覆盖
+// 所有颜色分支；返回飞书卡片 JSON（可直接粘贴到机器人调试工具）
+// 与邮件 HTML（可直接在浏览器里打开）。
 
 import (
 	"net/http"
@@ -121,6 +122,39 @@ func sampleNotifyMessage(kind notify.Kind, severity string) notify.Message {
 		m.Body = m.RootName + " 的锚点已上移：由「服务」升级为「依赖」。依据是根因层类别到了、" +
 			"且同维度的下游症状在响 —— 处置方向与负责人应随之变化。"
 		m.Note = "由「服务」升级为「依赖」"
+	case notify.KindRemediationFailed, notify.KindRemediationRolledBack,
+		notify.KindRemediationEscalated:
+		// 自愈终态三条：RootID 是 finding id（只进去重键，不进标题），
+		// RootName 是工单号 + 标题，URL 指向工单页。
+		//
+		// 三条的差别就在 Note（失败原因 / 验收摘要）与底部说明上，
+		// 所以样例必须把三种 Note 写清楚 —— 预览页上看不出差别的模板，
+		// 到了真实场景里也分不出该先看哪条。
+		m.Affected = nil // 受影响面已由原故障的告警说过，这里不重复
+		switch kind {
+		case notify.KindRemediationFailed:
+			m.RootName = "T-20261215-001 pg-prod-01 连接打满"
+			m.Title = "自愈未完成 · T-20261215-001 pg-prod-01 连接打满"
+			m.Note = "自愈作业全部失败或取消，没有可验收的动作"
+			m.Body = m.RootName + " 的自愈动作没有完成。" + m.Note +
+				"。故障本身还在，而平台不会自动重试 —— 要么人工接手处理，" +
+				"要么重新触发分析再出一版提案（失败的提案可以重新批准）。"
+		case notify.KindRemediationRolledBack:
+			m.RootName = "T-20261215-002 pg-prod-01 磁盘打满"
+			m.Title = "需要回滚 · T-20261215-002 pg-prod-01 磁盘打满"
+			m.Note = "清理日志后 node_filesystem_avail 仍低于 5%，且写入延迟继续升高"
+			m.Body = m.RootName + " 的自愈动作已执行，但验收判定**没有恢复**：" + m.Note +
+				"。\n⚠️ 平台不会自动回滚 —— 回滚同样会改线上系统，需要另行审批。" +
+				"请按工单里的回滚说明人工处理，或重新触发分析。"
+		default:
+			m.RootName = "T-20261215-003 pg-prod-01 连接打满"
+			m.Title = "自愈失败·已提级 · T-20261215-003 pg-prod-01 连接打满"
+			m.Note = "重启服务后连接数回落但 30 秒内再次打满，判定为应用侧连接泄漏"
+			m.Body = m.RootName + " 的自愈未解决问题，已提级为 S1 并通知研发：" + m.Note +
+				"。\n处置仍由运维牵头，研发介入分析根因；相关动作与验收证据在工单上。"
+			m.Severity = "S1" // 已提级，样例按提级后的级别着色
+		}
+		m.URL = "https://ops.example.com/#/ticket/t-demo-0001"
 	}
 	return m
 }

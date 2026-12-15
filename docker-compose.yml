@@ -40,5 +40,33 @@ services:
       BACKEND_PORT: "8080"
     ports: ["8080:8080"]
 
+  # 多 Agent 根因分析服务（白泽/烛阴/谛听/后土/獬豸/神农/司命）。
+  #
+  # 挂在 profile「rca」下：默认 `docker compose up` 不起它，本地只调前端/认证时
+  # 不必为它装 Python 依赖。要用时 `docker compose --profile rca up -d --build`。
+  #
+  # 与 rcad 的分工：rcad 负责工单状态机与事实编排（Go），本服务只负责推理与
+  # 自愈规划（Python）。两者通过 HTTP 通信，rcad 侧用 AGENT_URL 指向它。
+  rca-agent:
+    profiles: ["rca"]
+    build:
+      context: ./rca-agent
+      dockerfile: Dockerfile
+    environment:
+      # 与 rcad 的 AGENT_SHARED_SECRET 对齐；两端都空则不校验（仅本地联调这么用）
+      AGENT_SHARED_SECRET: ${AGENT_SHARED_SECRET:-}
+      # litellm 全名（如 deepseek/deepseek-chat），不是 Holmes 的裸别名
+      DEFAULT_MODEL: ${AGENT_MODEL:-deepseek/deepseek-chat}
+      LITELLM_API_BASE: ${LITELLM_API_BASE:-}
+      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
+      # 只读观测数据源：指向 compose 网络内的 VM / Loki（没有就留空，能力逐项降级）
+      VM_QUERY_URL: ${VICTORIAMETRICS_URL:-}
+      LOKI_URL: ${LOKI_URL:-}
+      # 回连控制面查故障树/拓扑；容器内用服务名
+      OPS_HUB_BASE_URL: http://auth:8080
+      # 自愈开关：默认只出提案、不自动执行
+      AUTO_HEAL_ALLOWED: "false"
+    expose: ["8090"]
+
 volumes:
   pgdata:

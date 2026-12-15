@@ -1,0 +1,1 @@
+{"id": "eval-001", "ticket_id": "t-1001", "severity": "S1", "expected_verdict": "real_incident", "ask": "## 工单\n- 编号：t-1001\n- 标题：order-service HTTP 5xx 激增\n- 级别：S1\n- 影响对象：serving/order-service\n\n## 异常起点\n- 真实异常起点：2026-12-15 14:02:00（距触发早 3 分钟）\n\n## 关联告警\n1. [S1] HighHttp5xxRate（对象：serving/order-service，开始：2026-12-15 14:05:00）"}

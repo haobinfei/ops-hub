@@ -23,10 +23,33 @@ import (
 
 // rcaConfig 从环境变量装配。core 只用到 URL（判断是否启用）与读接口，
 // 其余参数是给 rcad 的，这里保持一致以免两边默认值不同。
+//
+// URL 必须按引擎解析：切换到 multi_agent 后 HOLMES_URL 可能为空，若这里仍只读
+// HOLMES_URL，cored 会把 RCA 判成「未启用」，前端入口消失、接口返回 503——
+// 而 rcad 那边明明跑得好好的。两边读同一套判据（引擎 → 地址）才不会分叉。
 func rcaConfig() rca.Config {
+	engine := os.Getenv("RCA_ENGINE")
+	if engine != rca.EngineMultiAgent {
+		engine = rca.EngineHolmes
+	}
+	url := os.Getenv("HOLMES_URL")
+	// 模型别名与共享密钥同样按引擎解析，理由与 URL 一致：
+	// 多 Agent 的模型名走 litellm 全名（如 deepseek/deepseek-chat），
+	// 套用 Holmes 的裸别名（deepseek）会让每次调用都报 provider 未找到；
+	// 而 AgentToken 必须与 rcad 读同一个变量，否则 cored 调 /v1/verify
+	// 时被 401 拒掉，表现为「司命从不回执、自愈永远停在执行中」。
+	model := envOr("HOLMES_MODEL", "deepseek")
+	var token string
+	if engine == rca.EngineMultiAgent {
+		url = os.Getenv("AGENT_URL")
+		model = envOr("AGENT_MODEL", "")
+		token = os.Getenv("AGENT_SHARED_SECRET")
+	}
 	return rca.Config{
-		URL:         os.Getenv("HOLMES_URL"),
-		Model:       envOr("HOLMES_MODEL", "deepseek"),
+		URL:         url,
+		Engine:      engine,
+		AgentToken:  token,
+		Model:       model,
 		Timeout:     durEnv("RCA_TIMEOUT", 180*time.Second),
 		MinSeverity: envOr("RCA_MIN_SEVERITY", "S2"),
 		MetricsURL:  os.Getenv("VICTORIAMETRICS_URL"),

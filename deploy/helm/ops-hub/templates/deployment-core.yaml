@@ -80,10 +80,29 @@ spec:
                   key: DATABASE_DSN
             # 根因分析的入口开关：cored 只据此判断「是否展示/接受触发」，
             # 真正的模型调用在 rcad。为空时 RCA 接口返回 503，工单流程不受影响。
+            # 必须与 rcad 用同一套引擎判据，否则切 multi_agent 后 cored 会误判为
+            # 「未启用」（前端入口消失），而 rcad 那边其实跑得好好的。
+            - name: RCA_ENGINE
+              value: {{ .Values.opsHub.rcad.engine | default "holmes" | quote }}
             - name: HOLMES_URL
               value: {{ .Values.opsHub.rcad.holmesURL | quote }}
             - name: HOLMES_MODEL
               value: {{ .Values.opsHub.rcad.holmesModel | default "deepseek" | quote }}
+            - name: AGENT_URL
+              value: {{ .Values.opsHub.rcad.agentURL | quote }}
+            # 自愈审批 / 拒绝 / **验收回调** 都由 cored 发起：
+            #
+            #   ① 人按下「批准」时，cored 调 rca.GetFinding 校验提案、建作业；
+            #   ② 派完作业后由 rcad 的 sweep 叫司命验收（POST /v1/verify）——
+            #      但 cored 这一侧同样要能调通 Agent（校验/拒绝路径也会打它）。
+            #
+            # 少了这两个变量，cored 拿空 token 去调 Agent 会被 401 拒掉，
+            # 表现为「点批准没反应 / 司命从不回执」，而 rcad 那边一切正常。
+            # 必须与 rcad 读同一组值（都取自 opsHub.rcad.*）。
+            - name: AGENT_MODEL
+              value: {{ .Values.opsHub.rcad.agentModel | quote }}
+            - name: AGENT_SHARED_SECRET
+              value: {{ .Values.opsHub.rcad.agentSharedSecret | quote }}
             # 效能页要查指标（app 维度的内存/CPU/重启）
             - name: VICTORIAMETRICS_URL
               value: {{ .Values.opsHub.core.vmURL | default "http://vmselect.victoriametrics.svc:8481/select/0/prometheus" | quote }}

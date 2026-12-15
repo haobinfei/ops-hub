@@ -146,18 +146,27 @@ opsHub:
       requests: { cpu: 100m, memory: 256Mi }
       limits: { cpu: "2", memory: 2Gi }
 
-  # 根因分析执行器。空 holmesURL = 整体关闭（cored 的 RCA 接口返回 503），
+  # 根因分析执行器。空地址 = 当前引擎整体关闭（cored 的 RCA 接口返回 503），
   # 建单、工单流程完全不受影响。
   #
   # Holmes 是带工具集的模型服务，部署在 gitops 的 templates/80-holmes.yaml
   # （namespace holmes，只有 ClusterIP）。模型调用是长任务，所以单独一个
   # Deployment：cored 发版重启不打断调查，告警高峰时可以单独加副本
   # （领取任务用 FOR UPDATE SKIP LOCKED，多副本天然安全）。
+  #
+  # engine 决定调哪个地址：holmes 用 holmesURL；multi_agent 用 agentURL
+  # （rca-agent 多 Agent 服务）。切换只改这一个值，Holmes 随时可回退。
   rcad:
     replicas: 1
     configVersion: "1"
+    engine: "holmes"
     holmesURL: "http://holmes-holmes.holmes.svc"
     holmesModel: "deepseek"
+    # 多 Agent 服务地址（engine=multi_agent 时使用）与模型全名（litellm 形式）
+    agentURL: "http://ops-hub-rca-agent:8090"
+    agentModel: ""
+    # 与 rca-agent 的 AGENT_SHARED_SECRET 对齐（留空则不校验，仅联调这么用）
+    agentSharedSecret: ""
     # 自动调查的最低级别：S1 立即跑，S2 排队 delay 等同一团队的并列告警。
     # S3 只能手动触发——避免把模型额度花在大量低优先级告警上。
     minSeverity: "S2"

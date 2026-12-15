@@ -44,7 +44,75 @@ var (
 	ErrNoConclusion = errors.New("该调查没有可用结论")
 	// ErrAccepted 这条候选根因已经被采纳过。
 	ErrAccepted = errors.New("该候选根因已被采纳")
+	// ErrVerifyUnsupported 当前引擎（Holmes）没有自愈验收能力。
+	// 与「服务调用失败」分开：这是配置事实，重试多少次都一样。
+	ErrVerifyUnsupported = errors.New("当前引擎不支持自愈验收")
+	// ErrVerifyNoActions 没有任何已批准的动作却要求验收。
+	// 这不是「没问题」，是上游状态不一致（approved_actions 空），
+	// 放给模型只会得到一个凭空编出来的结论。
+	ErrVerifyNoActions = errors.New("没有已执行的动作，无法验收")
+	// ErrRemediationNotFound 该调查没有可审批/可执行的自愈提案。
+	ErrRemediationNotFound = errors.New("该调查没有自愈提案")
+	// ErrRemediationState 生命周期状态不允许这个操作（重复批准、已拒绝后再批等）。
+	ErrRemediationState = errors.New("自愈提案当前状态不允许该操作")
 )
+
+// 执行引擎标识。Engine 决定 run() 调 Holmes 还是独立的多 Agent 服务。
+const (
+	// EngineHolmes 调 Holmes /api/chat（默认，保持现有行为）。
+	EngineHolmes = "holmes"
+	// EngineMultiAgent 调 ops-rca-agent（白泽/烛阴/谛听/后土/獬豸/神农/司命）。
+	EngineMultiAgent = "multi_agent"
+)
+
+// 自愈生命周期状态。与 0059 迁移的 CHECK 约束逐字对应 ——
+// 这里多一个、那里少一个，写库时会直接报约束冲突，而不是静静漂移。
+//
+// 状态机的形状（谁写、谁读）：
+//
+//	proposed  → 神农出了方，rcad 落状态；cored 的审批接口是唯一出口
+//	approved  → cored 批准后先写、再派作业；派失败转 failed
+//	executing → rcad 的 sweep 在等作业终态（每 5 秒看一次）
+//	verifying → 作业已终态，正在等司命（它自己会 sleep wait_seconds）
+//	succeeded / rolled_back / escalated / failed / rejected → 终态，sweep 不再碰
+//
+// 终态一律带 remediation_finished_at：sweep 与页面都靠它区分
+// 「卡住了」和「结束了」—— 没有它的话，失败态和运行态在页面上长得一样。
+const (
+	RemediationProposed   = "proposed"
+	RemediationApproved   = "approved"
+	RemediationExecuting  = "executing"
+	RemediationVerifying  = "verifying"
+	RemediationSucceeded  = "succeeded"
+	RemediationRolledBack = "rolled_back"
+	RemediationEscalated  = "escalated"
+	RemediationFailed     = "failed"
+	RemediationRejected   = "rejected"
+)
+
+// RemediationSettled 该状态是不是终态（终态不再需要 sweep 推进）。
+//
+// 单独一个函数而不是散落各处比字符串：判断口径只能有一处，
+// 否则「加了个新状态但 sweep 忘了把它算作终态」会让那些行每 5 秒被扫一遍、
+// 永远查不到作业，最后被超时兜底转 failed —— 一个已经在等人工处理的单
+// 被系统改写成「执行失败」。
+func RemediationSettled(status string) bool {
+	switch status {
+	case RemediationSucceeded, RemediationRolledBack, RemediationEscalated,
+		RemediationFailed, RemediationRejected:
+		return true
+	}
+	return false
+}
+
+// RemediationActive 该状态是「正在走流程」的中间态（sweep 要管的就是这些）。
+func RemediationActive(status string) bool {
+	switch status {
+	case RemediationApproved, RemediationExecuting, RemediationVerifying:
+		return true
+	}
+	return false
+}
 
 const defaultTimeout = 180 * time.Second
 
@@ -55,10 +123,16 @@ var cst = time.FixedZone("CST", 8*3600)
 // Config 模型服务与外部数据源的连接参数。空值一律表示「该能力关闭」，
 // 降级而不是报错：某个数据源没配，调查仍然能跑，只是证据少一块。
 type Config struct {
-	URL         string        // Holmes 地址，如 http://holmes-holmes.holmes.svc；空=关闭
+	URL         string        // 分析服务地址；空=关闭（Holmes 或多 Agent 服务共用这一处）
 	Model       string        // modelList 里的别名，如 deepseek
 	Timeout     time.Duration // 单次调查上限
 	MinSeverity string        // 自动触发的最低级别（S1/S2/S3）
+	// Engine 选择执行引擎：EngineHolmes（默认）或 EngineMultiAgent。
+	// 空 = EngineHolmes，保证老部署升级后行为不变（Holmes 仍是可回退的兜底）。
+	Engine string
+	// AgentToken 调多 Agent 服务时的共享密钥（Header: X-Agent-Token）。
+	// 仅 Engine=multi_agent 时使用；空 = 不校验（服务端也留空才行）。
+	AgentToken string
 	// MetricsURL VictoriaMetrics 的 query 端点前缀（含 /select/N/prometheus）。
 	// 空 = 不做服务拓扑、preflight、症状起点反推。
 	MetricsURL string
@@ -87,7 +161,13 @@ type Finding struct {
 	TicketID string `json:"ticket_id"`
 	Trigger  string `json:"trigger"` // auto | manual
 	Status   string `json:"status"`  // pending | running | done | failed
-	Model    string `json:"model"`
+	// Model 实际使用的模型别名（Holmes 的 modelList 别名 / 多 Agent 的 DEFAULT_MODEL）。
+	Model string `json:"model"`
+	// Engine 本次调查实际使用的执行引擎：holmes | multi_agent。
+	//
+	// 必须落库逐条记录而不是只存全局配置：同一张单可能先用了 Holmes、后来切到
+	// 多 Agent，复盘时「这条结论是谁给的」只能看记录本身。
+	Engine   string `json:"engine"`
 	Analysis string `json:"analysis"`
 	// Brief 摘要（结论 + 各条候选），由 Summary() 生成。
 	// 单独一个字段是因为方法不会被 encoding/json 序列化，
@@ -129,6 +209,37 @@ type Finding struct {
 	// 系统看过，判的是资源/容量类，所以没标待复核」—— 只显示「什么都没发生」
 	// 的话，值班人分不清是判过还是漏了。它与 NeedsReview 互斥。
 	ReviewSkipReason string `json:"review_skip_reason"`
+	// Remediation 神农（shennong）产出的自愈提案快照（JSONB）。
+	//
+	// nil 有两种含义，页面上必须区分：本次以 Holmes 为引擎（无自愈能力），
+	// 或裁决为非真实故障。前端要显示的是「有没有提案」，不是「字段在不在」。
+	Remediation *RemediationPlan `json:"remediation,omitempty"`
+	// ---------------------------------------------------------------- 自愈生命周期
+	//
+	// 下面这一段与 Remediation 严格分开：上面是**当时怎么说**（神农的原始提案，
+	// 写入后永不改动），这里是**后来做了什么**（谁的批、派了哪些作业、验收如何）。
+	// 混在一起的话，「神农原本建议回滚、人只批了第一步」这个复盘时最该看到的事实
+	// 会被后来的处置覆盖掉。
+	//
+	// RemediationStatus 见 RemediationProposed 等常量；空 = 无提案或老数据。
+	RemediationStatus string `json:"remediation_status,omitempty"`
+	// RemediationApprovedActions 人**实际批准并下发**的动作子集。
+	// 司命验收时必须拿它而不是拿提案原文 —— 提案里没批的步骤根本没执行过，
+	// 让它进 executed_actions 等于对模型撒谎。
+	RemediationApprovedActions []RemediationAction `json:"remediation_approved_actions,omitempty"`
+	RemediationApprovedBy      string              `json:"remediation_approved_by,omitempty"`
+	RemediationApprovedAt      *time.Time          `json:"remediation_approved_at,omitempty"`
+	// RemediationJobIDs 这次自愈派出的核心作业 run id，供追溯与 sweep 判终态。
+	RemediationJobIDs []string `json:"remediation_job_ids,omitempty"`
+	// RemediationVerify 司命的验收回执。succeeded / rolled_back / escalated
+	// 三种终态下非空。
+	RemediationVerify *VerifyResponse `json:"remediation_verify,omitempty"`
+	RemediationError  string          `json:"remediation_error,omitempty"`
+	// RemediationFinishedAt 生命周期走到终态的时刻。
+	RemediationFinishedAt *time.Time `json:"remediation_finished_at,omitempty"`
+	// RemediationNotifiedAt 终态是否已通知过人（cored 的 sweep 写）。
+	// 页面用它区分「刚结束、还没通知」与「通知过了」。
+	RemediationNotifiedAt *time.Time `json:"remediation_notified_at,omitempty"`
 	// AlertCount 本次调查冻结的告警条数（alert_snapshot 的长度）。
 	// 单独给一个数是为了让列表页不必解析整个快照就能显示「基于 N 条告警」。
 	AlertCount int `json:"alert_count"`
@@ -176,6 +287,14 @@ func (f Finding) Accepted() bool { return f.AcceptedAt != nil }
 
 // Summary 页面默认展示的精简结论：结论 + 各条候选根因，不含证据与验证方法。
 func (f Finding) Summary() string { return condenseAnalysis(f.Analysis, summaryChars) }
+
+// askSnapshotChars 事实包落库的字数上限。
+//
+// 12000 是个实测值：本地拼出来的完整 ask 通常在 3~8 千字，含手册与拓扑的
+// 复杂单能到 2 万字左右。司命判断「原来坏的是什么」只需要开头那段
+// （工单标题/级别/告警/症状起点），截到 12k 覆盖得到，也不至于让
+// rca_finding 变成一个存长文本的表。
+const askSnapshotChars = 12000
 
 // summaryChars 摘要区的字数上限（自由文本降级时用；结构化输出通常远低于它）。
 const summaryChars = 600
@@ -267,6 +386,10 @@ func New(db *pgxpool.Pool, ts *ticket.Store, cfg Config) *Service {
 	if cfg.RulesDir == "" {
 		cfg.RulesDir = "/etc/alerts"
 	}
+	// 引擎默认为 Holmes：老部署没配 RCA_ENGINE 时行为与升级前完全一致。
+	if cfg.Engine != EngineMultiAgent {
+		cfg.Engine = EngineHolmes
+	}
 	return &Service{
 		db:        db,
 		tickets:   ts,
@@ -312,17 +435,23 @@ func (s *Service) eligibleSeverities() []string {
 const findingCols = `id::text, ticket_id::text, trigger, status, model, analysis, evidence, error,
                      duration_ms, requested_by, started_at, finished_at, accepted_by, accepted_at,
                      alert_snapshot, verdict, stale, rerun_reason, rerun_of::text, needs_review,
-                     review_skip_reason, jsonb_array_length(alert_snapshot)`
+                     review_skip_reason, remediation, engine, jsonb_array_length(alert_snapshot),
+                     remediation_status, remediation_approved_actions, remediation_approved_by,
+                     remediation_approved_at, remediation_job_ids, remediation_verify,
+                     remediation_error, remediation_finished_at, remediation_notified_at`
 
 func scanFinding(row pgx.Row) (*Finding, error) {
 	var f Finding
-	var evidence, snapshot []byte
+	var evidence, snapshot, remediation, approvedActions, jobIDs, verify []byte
 	var rerunOf *string
 	err := row.Scan(&f.ID, &f.TicketID, &f.Trigger, &f.Status, &f.Model, &f.Analysis,
 		&evidence, &f.Error, &f.DurationMs, &f.RequestedBy, &f.StartedAt, &f.FinishedAt,
 		&f.AcceptedBy, &f.AcceptedAt, &snapshot, &f.Verdict,
 		&f.Stale, &f.RerunReason, &rerunOf, &f.NeedsReview, &f.ReviewSkipReason,
-		&f.AlertCount)
+		&remediation, &f.Engine, &f.AlertCount,
+		&f.RemediationStatus, &approvedActions, &f.RemediationApprovedBy,
+		&f.RemediationApprovedAt, &jobIDs, &verify,
+		&f.RemediationError, &f.RemediationFinishedAt, &f.RemediationNotifiedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -334,6 +463,33 @@ func scanFinding(row pgx.Row) (*Finding, error) {
 	}
 	_ = json.Unmarshal(evidence, &f.Evidence)
 	_ = json.Unmarshal(snapshot, &f.AlertSnapshot)
+	// 自愈提案：NULL / 空 JSON 都表示「没有提案」。解析失败不该让整条查询失败——
+	// 那会把一条已完成的调查显示成「查询失败」。
+	if len(remediation) > 0 && string(remediation) != "null" {
+		var plan RemediationPlan
+		if e := json.Unmarshal(remediation, &plan); e == nil {
+			f.Remediation = &plan
+		}
+	}
+	// 已批准的动作子集：同样的容错口径（解析失败只是这一段缺失，
+	// 不能让整条调查读不出来）
+	if len(approvedActions) > 0 && string(approvedActions) != "null" {
+		_ = json.Unmarshal(approvedActions, &f.RemediationApprovedActions)
+	}
+	// 作业 id：NULL 与 [] 都表示「没派作业」。扫进 []byte 后置 nil 数组
+	// 是为了让前端拿到 [] 而不是 null（少一处 null 判断）。
+	if len(jobIDs) > 0 && string(jobIDs) != "null" {
+		_ = json.Unmarshal(jobIDs, &f.RemediationJobIDs)
+	}
+	if f.RemediationJobIDs == nil {
+		f.RemediationJobIDs = []string{}
+	}
+	if len(verify) > 0 && string(verify) != "null" {
+		var v VerifyResponse
+		if e := json.Unmarshal(verify, &v); e == nil {
+			f.RemediationVerify = &v
+		}
+	}
 	if f.Evidence == nil {
 		f.Evidence = []map[string]any{}
 	}
@@ -499,6 +655,15 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 
 	logx.Infof("根因分析执行器已启动：模型 %s，排队延迟 %s，症状反推 %v",
 		s.cfg.Model, s.cfg.Delay, s.cfg.MetricsURL != "" && s.cfg.RulesDir != "")
+
+	// 自愈推进另起一个循环，**不**塞进下面这个 tick：它的节奏与失败模式不同。
+	// 那里有一次最长几十秒的验收调用（司命会 sleep 后再查指标），塞进主循环
+	// 会让「到期的调查」白等一轮 —— 那是 RCA 的主路径，不能因为一个验收请求被推后。
+	//
+	// 在这里启动而不是让调用方另调一次 StartXxx：那种写法一旦漏掉接线
+	// （这个仓库踩过好几次「纯函数写了没人调」），自愈就永远停在 executing。
+	// 放在这里，接线不可能漏。
+	s.startRemediationSweep(ctx)
 
 	go func() {
 		// 启动先跑一轮：重启期间新建的单也要被补上
@@ -687,14 +852,25 @@ func (s *Service) run(findingID, ticketID string) {
 	if snap, e := json.Marshal(alertSnapshotRows(alerts)); e == nil {
 		_, _ = s.db.Exec(ctx, `UPDATE rca_finding SET alert_snapshot = $2 WHERE id = $1`, findingID, snap)
 	}
+	// 同时冻结事实包本身：司命验收时要拿它当「原故障背景」，而那时告警
+	// 多半已经恢复，现拼一份只会显示「一切正常」。与 alert_snapshot 一起写、
+	// 也一起失败 —— 两者说的是同一件事的两种粒度。
+	//
+	// 逐个截断：事实包是几百 KB 级的文本，整个落库会让这条 UPDATE 变成大写入。
+	// 截到 askSnapshotChars 够司命判断「原来坏的是什么」，也不至于把库撑起来。
+	_, _ = s.db.Exec(ctx, `UPDATE rca_finding SET original_ask = $2 WHERE id = $1`,
+		findingID, truncate(ask, askSnapshotChars))
 
-	res, err := s.callHolmes(ctx, ask, meta)
+	res, plan, err := s.invoke(ctx, findingID, ticketID, ask, meta)
 	if err != nil && errors.Is(err, errToolMarkup) {
 		// 两种方言成因不同，修法也不同：
 		//  - tool_calls == 0：provider 格式漂移，本轮一个工具都没跑，重跑大概率正常；
 		//  - tool_calls > 0：步数预算耗尽，最后一次响应还在请求工具，**重跑会原样
 		//    再撞一次墙**，必须带历史让它收口——证据已在历史里，它只差写结论。
 		// 只处理这一种错误：超时/连接失败重试只是白花时间。
+		//
+		// 这类方言只出现在 Holmes 引擎（DeepSeek 直连）；多 Agent 服务在内部
+		// 归一化输出，不会把 DSML 漏到这里。
 		if res != nil && res.toolCallCount() > 0 && len(res.ConversationHistory) > 0 {
 			logx.Infof("步数预算耗尽（tool_calls=%d），改发收口请求 ticket=%s", res.toolCallCount(), ticketID)
 			res, err = s.callHolmesClosure(ctx, res.ConversationHistory, systemPrompt, closureAsk)
@@ -715,10 +891,27 @@ func (s *Service) run(findingID, ticketID string) {
 	}
 
 	evidence, _ := json.Marshal(res.evidence())
+	// 自愈提案：nil 时写 NULL 而不是 "null" 字符串，否则 scanFinding 里的
+	// len(...)>0 判据会把 "null" 当成有值。
+	var remediationJSON []byte
+	// 提案一落库就同时落生命周期状态 proposed，而不是留给审批接口去"首次创建"：
+	// 两处都写的话，一定会分叉成「有的行有状态、有的行没有」，
+	// 而页面判断「有没有待我批的自愈」只能有一种口径。
+	// 只有 eligible=true 的提案才进 proposed —— eligible=false 是神农明确说
+	// 「查不出可安全执行的动作」，给它一个待审批态会让页面出现批不动的卡片。
+	var remediationStatus string
+	if plan != nil && (plan.Eligible || len(plan.Actions) > 0) {
+		remediationJSON, _ = json.Marshal(plan)
+		if plan.Eligible && len(plan.Actions) > 0 {
+			remediationStatus = RemediationProposed
+		}
+	}
 	_, err = s.db.Exec(ctx, `
 		UPDATE rca_finding
-		SET status='done', analysis=$2, evidence=$3, duration_ms=$4, finished_at=now(), verdict=$5
-		WHERE id=$1`, findingID, res.Analysis, evidence, time.Since(started).Milliseconds(), res.Verdict)
+		SET status='done', analysis=$2, evidence=$3, duration_ms=$4, finished_at=now(),
+		    verdict=$5, remediation=$6, engine=$7, remediation_status=$8
+		WHERE id=$1`, findingID, res.Analysis, evidence, time.Since(started).Milliseconds(),
+		res.Verdict, remediationJSON, s.cfg.Engine, remediationStatus)
 	if err != nil {
 		logx.Errorf("保存根因分析结果失败 finding=%s: %v", findingID, err)
 		return

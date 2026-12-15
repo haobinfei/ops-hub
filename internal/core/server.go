@@ -206,6 +206,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startDepCollect(ctx)
 	s.startEscalationSweep(ctx)
 	s.startQualityAlertSweep(ctx)
+	s.startRemediationNotifySweep(ctx)
 	s.startOrphanAbsorb(ctx)
 }
 
@@ -232,6 +233,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/tickets/{id}/rca", s.handleListRCA)
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/rca", s.handleTriggerRCA)
 	s.mux.HandleFunc("POST /api/v1/tickets/{id}/rca/{fid}/accept", s.handleAcceptRCA)
+	// 自愈审批：批准（派作业）与拒绝。执行在 rcad，这里只做「人按下按钮」那一下。
+	// 需要 rca:analyze + job:execute 两级（理由见 rca_remediate.go 的头注释）。
+	s.mux.HandleFunc("POST /api/v1/tickets/{id}/rca/{fid}/remediate", s.handleRemediateRCA)
+	s.mux.HandleFunc("POST /api/v1/tickets/{id}/rca/{fid}/reject", s.handleRejectRemediate)
 	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
 	s.mux.HandleFunc("GET /api/v1/silences", s.handleListSilences)
 	s.mux.HandleFunc("POST /api/v1/silences", s.handleCreateSilence)

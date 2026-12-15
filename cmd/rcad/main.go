@@ -45,9 +45,33 @@ func main() {
 	if dsn == "" {
 		logx.Fatal("DATABASE_URL 未设置")
 	}
-	holmesURL := os.Getenv("HOLMES_URL")
-	if holmesURL == "" {
-		logx.Fatal("HOLMES_URL 未配置，rcad 没有可做的事")
+	// 引擎选择：holmes（默认）| multi_agent。决定下面用哪个地址、调哪条协议。
+	//
+	// 两个地址分开而不是共用一个变量：HOLMES_URL 还被 model_gen.go 那条
+	// 「模型建议生成」链路使用（它只认 Holmes 的 /api/chat），复用它会让
+	// 「切多 Agent」把那条链路一起改坏——而它跟多 Agent 服务无关。
+	engine := os.Getenv("RCA_ENGINE")
+	if engine != rca.EngineMultiAgent {
+		engine = rca.EngineHolmes
+	}
+	var serviceURL, token, model string
+	if engine == rca.EngineMultiAgent {
+		serviceURL = os.Getenv("AGENT_URL")
+		token = os.Getenv("AGENT_SHARED_SECRET")
+		// 多 Agent 服务的模型别名走 litellm 全名（如 deepseek/deepseek-chat），
+		// 与 Holmes 的别名（deepseek）不是一套。留空则由服务端 DEFAULT_MODEL 决定，
+		// 所以这里不套用 HOLMES_MODEL 的默认值——套了会传一个 litellm 解析不了的
+		// 裸名过去，表现为每次调用都报 provider 未找到。
+		model = env("AGENT_MODEL", "")
+		if serviceURL == "" {
+			logx.Fatal("RCA_ENGINE=multi_agent 但 AGENT_URL 未配置，rcad 没有可做的事")
+		}
+	} else {
+		serviceURL = os.Getenv("HOLMES_URL")
+		model = env("HOLMES_MODEL", "deepseek")
+		if serviceURL == "" {
+			logx.Fatal("HOLMES_URL 未配置，rcad 没有可做的事")
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -66,8 +90,10 @@ func main() {
 	}
 
 	svc := rca.New(pool, ticket.NewStore(pool), rca.Config{
-		URL:         holmesURL,
-		Model:       env("HOLMES_MODEL", "deepseek"),
+		URL:         serviceURL,
+		Engine:      engine,
+		AgentToken:  token,
+		Model:       model,
 		Timeout:     dur("RCA_TIMEOUT", 180*time.Second),
 		MinSeverity: env("RCA_MIN_SEVERITY", "S2"),
 		// 空 = 关闭对应能力（拓扑/preflight/症状反推各自降级，不报错）
@@ -123,10 +149,48 @@ func waitForSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			   AND EXISTS (SELECT 1 FROM information_schema.columns
 			               WHERE table_name = 'rca_finding'
 			                 AND column_name = 'review_skip_reason')
+			   -- 0058 多 Agent 引擎：engine / remediation 缺了，
+			   -- 结果落库的 UPDATE 会整条报错（列不存在），
+			   -- 表现为「调查跑完但结论永远不写回、页面一直转圈」
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'engine')
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'remediation')
 			   -- #9 锚点计数：重跑判定「锚点升级过没有」要读它
 			   AND EXISTS (SELECT 1 FROM information_schema.columns
 			               WHERE table_name = 'core_incidents'
-			                 AND column_name = 'anchor_up_count')`).Scan(&ok)
+			                 AND column_name = 'anchor_up_count')
+			   -- 0059 自愈执行生命周期：remediation_status 缺了，sweep 的
+			   -- 「扫非终态」查询整轮报错，自愈会永远停在 executing、
+			   -- 工单卡在「执行中」而没人知道（静默，最难查的形态）。
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'remediation_status')
+			   -- 验收回执与失败原因：司命回调要写这两列
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'remediation_verify')
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'remediation_job_ids')
+			   -- 落回执的 UPDATE 同时写 error/finished_at，缺一个就整条失败
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'remediation_error')
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'remediation_finished_at')
+			   -- 通知幂等标记：缺了它，终态通知只能靠内存记，
+			   -- 重启后重复打扰人（或漏发）
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'remediation_notified_at')
+			   -- 事实包落库（司命验收的原故障背景）
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'original_ask')`).Scan(&ok)
 		if err == nil && ok {
 			return nil
 		}

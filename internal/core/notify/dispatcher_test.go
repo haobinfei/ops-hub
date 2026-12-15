@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -364,6 +365,163 @@ func TestQualityAlertNeverPhones(t *testing.T) {
 			if ch == ChannelPhone {
 				t.Errorf("%s 不该走电话：它不紧急，用电话会把这个渠道贬值", kind)
 			}
+		}
+	}
+}
+
+// ---------- 自愈终态的三条通知 ----------
+
+// TestRemediationEscalatedGoesToDev 钉住"提级叫研发"。
+//
+// 写反（落到 RoleOncall）的后果很具体：自愈这条路已经走到头了，剩下的是
+// "这个故障本身的机制问题"，正是研发该看的。叫给一线等于把一封已经说过
+// "我处理不了"的信寄回给寄信人 —— 而研发那边**从来不知道有这回事**。
+//
+// 之所以要单独一条测试而不是靠 TestEveryKindHasTitle：那个守门人只断言
+// "Dispatch 认得这个 kind"，它用的接收者里只有一线（RoleOncall），
+// 所以 role 写反也照样全绿。
+func TestRemediationEscalatedGoesToDev(t *testing.T) {
+	ev := Event{RootID: "f-1", RootName: "T-001 连接打满",
+		Kind: KindRemediationEscalated, At: time.Now(),
+		Note: "重启后 30 秒内连接数再次打满"}
+	recs := []Recipient{
+		{ID: "ops-oncall", Role: RoleOncall, Channels: []Channel{ChannelIM, ChannelPhone}},
+		{ID: "dev-group", Role: RoleDev, Channels: []Channel{ChannelIM}},
+	}
+	res, err := newDispatcher(&recSender{}).Dispatch(context.Background(), ev, recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ByRecip["dev-group"] != 1 {
+		t.Errorf("自愈提级必须叫到研发（剩下的是机制问题，正该研发看），实际 %d 条",
+			res.ByRecip["dev-group"])
+	}
+	if res.ByRecip["ops-oncall"] != 0 {
+		t.Errorf("提级不该再叫一线（那封信已经说过「我处理不了」），实际 %d 条",
+			res.ByRecip["ops-oncall"])
+	}
+	if res.ByChannel[ChannelPhone] != 0 {
+		t.Errorf("提级不该打电话，实际电话 %d 条", res.ByChannel[ChannelPhone])
+	}
+}
+
+// TestRemediationFailedAndRollbackGoToOncall 另两条**必须**留给一线。
+//
+// 与 escalated 分开的理由：动作没成 / 需要回滚，仍然是原来那条处置路径上的事
+// （重批、按说明回滚），该由一线做。发给研发的话，一线会以为这事已经交出去了
+// —— 而实际上没有任何动作在等研发。
+func TestRemediationFailedAndRollbackGoToOncall(t *testing.T) {
+	for _, kind := range []Kind{KindRemediationFailed, KindRemediationRolledBack} {
+		ev := Event{RootID: "f-1", RootName: "T-001", Kind: kind,
+			At: time.Now(), Note: "作业全部失败"}
+		recs := []Recipient{
+			{ID: "ops-oncall", Role: RoleOncall, Channels: []Channel{ChannelIM}},
+			{ID: "dev-group", Role: RoleDev, Channels: []Channel{ChannelIM}},
+		}
+		res, _ := newDispatcher(&recSender{}).Dispatch(context.Background(), ev, recs)
+		if res.ByRecip["ops-oncall"] != 1 {
+			t.Errorf("%s 必须叫一线（重批/回滚仍在原处置路径上），实际 %d 条",
+				kind, res.ByRecip["ops-oncall"])
+		}
+		if res.ByRecip["dev-group"] != 0 {
+			t.Errorf("%s 不该叫研发 —— 会让一线以为这事已经交出去了，实际 %d 条",
+				kind, res.ByRecip["dev-group"])
+		}
+	}
+}
+
+// TestRemediationNeverPhones 三条终态都不打电话。
+//
+// failed 与 rolled_back：动作已经结束了，没有正在恶化的东西需要立刻打断
+// 一个人；而原故障早就用自己的电话叫过了。再占用一次电话只会把它贬值 ——
+// 真正 S1 打来的那通就少一分可信度。
+//
+// escalated 本来就不打给研发（且 PhoneOnlyOncall 也会挡），但这条断言
+// 同时钉住：将来有人改 PhoneOnlyOncall 的默认值，它不会静默地开始
+// 打到研发手机上（那是要半夜把人叫起来的事）。
+func TestRemediationNeverPhones(t *testing.T) {
+	kinds := []Kind{KindRemediationFailed, KindRemediationRolledBack, KindRemediationEscalated}
+	for _, kind := range kinds {
+		s := &recSender{}
+		d := newDispatcher(s)
+		ev := Event{RootID: "f-1", RootName: "T-001", Kind: kind, At: time.Now()}
+		// 一线与研发都给电话渠道 —— 两边都不该被拨出去。
+		recs := []Recipient{
+			{ID: "ops", Role: RoleOncall, Channels: []Channel{ChannelIM, ChannelPhone}},
+			{ID: "dev", Role: RoleDev, Channels: []Channel{ChannelIM, ChannelPhone}},
+		}
+		if _, err := d.Dispatch(context.Background(), ev, recs); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		for _, ch := range s.chs {
+			if ch == ChannelPhone {
+				t.Errorf("%s 不该走电话：动作已经收口，占用紧急渠道会让真 S1 贬值", kind)
+			}
+		}
+		if len(s.chs) == 0 {
+			t.Fatalf("%s 一条都没发出去", kind)
+		}
+	}
+}
+
+// TestRemediationKindsAreDistinct 三条通知的标题/颜色/按钮必须互不相同。
+//
+// 合成一条「自愈终态」再带个状态字段的写法，会把三件完全不同的事
+// （什么都没变 / 线上被动过且没变好 / 已换人接手）压进同一句话。
+// 值班在通知列表里读标题就是全部信息 —— 分不出来就等于三条都没有价值。
+//
+// 断言的是"两两不同"，而不是具体文案：文案还会调，而"必须能分开"是设计约束。
+func TestRemediationKindsAreDistinct(t *testing.T) {
+	kinds := []Kind{KindRemediationFailed, KindRemediationRolledBack, KindRemediationEscalated}
+	titles := map[string]Kind{}
+	colors := map[string]Kind{}
+	buttons := map[string]Kind{}
+	for _, k := range kinds {
+		m := sampleMsg(k, "S2")
+		if prev, dup := titles[feishuTitle(m)]; dup {
+			t.Errorf("%s 与 %s 的飞书标题相同（%q）—— 值班在通知列表里分不出这是哪一件事",
+				k, prev, feishuTitle(m))
+		}
+		titles[feishuTitle(m)] = k
+		if prev, dup := buttons[feishuButtonText(m)]; dup {
+			t.Errorf("%s 与 %s 的按钮文案相同（%q）—— 两件事该点去的地方不同",
+				k, prev, feishuButtonText(m))
+		}
+		buttons[feishuButtonText(m)] = k
+		colors[feishuColor(m)] = k // 颜色允许重复，只是记录下来
+	}
+	// 邮箱 kicker 与飞书标题同理：邮件是隔几小时复盘时看的，
+	// 顶部小字重复的话，收件箱列表里两条长得一样。
+	kickers := map[string]Kind{}
+	for _, k := range kinds {
+		if got := emailKicker(sampleMsg(k, "S2")); got == string(k) {
+			t.Errorf("%s 没登记邮件 kicker（顶部小字成了 kind 原值 %q）", k, got)
+		} else if prev, dup := kickers[got]; dup {
+			t.Errorf("%s 与 %s 的邮件 kicker 相同（%q）", k, prev, got)
+		} else {
+			kickers[got] = k
+		}
+	}
+}
+
+// TestRemediationNoteIsInBody 终态通知的 Note 必须进正文（两个渠道都要）。
+//
+// Note 带的是失败原因 / 验收摘要 —— 这条通知唯一的信息量所在。
+// 字段加了但模板没接线的话，值班收到的是一条"自愈未完成"而**不说为什么**的
+// 卡片，等于把最有价值的一句静默丢掉。
+func TestRemediationNoteIsInBody(t *testing.T) {
+	for _, k := range []Kind{KindRemediationFailed, KindRemediationRolledBack, KindRemediationEscalated} {
+		m := sampleMsg(k, "S2")
+		m.Note = "复查 6 个指标，磁盘仍低于 5%"
+		card, err := json.Marshal(feishuCard(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(card), "复查 6 个指标") {
+			t.Errorf("%s 的飞书卡片丢了 Note：%s", k, card)
+		}
+		if html := renderEmailHTML(m); !strings.Contains(html, "复查 6 个指标") {
+			t.Errorf("%s 的邮件丢了 Note", k)
 		}
 	}
 }
