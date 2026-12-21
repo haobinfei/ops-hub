@@ -84,21 +84,16 @@ func TestFaultTreePageExposesBidirectional(t *testing.T) {
 	}
 }
 
-// TestRoleForIsTheOnlyJudgement 断言"双向 + 上游在响 ⇒ 降级"只有一处实现。
+// TestRoleForIsGone 断言"上游在响 ⇒ 降级为 evidence"的判定已彻底移除（ADR 0002 Q7）。
 //
-// 判据若在 ticket 包内被抄第二份（比如有人为了"顺手"在 route 里再判一次），
-// 两处一定漂移：一处认双向、另一处不认，于是同一条告警在不同路径上
-// 一会儿是根因一会儿是症状，而两处代码单看都对。
-func TestRoleForIsTheOnlyJudgement(t *testing.T) {
-	src := readCoreFile(t, "ticket/ingest.go")
-	// 剥注释：注释里必然提到双向（交代为什么这么改）
-	code := stripLineComments(src)
-	if n := strings.Count(code, "func roleFor("); n != 1 {
-		t.Errorf("roleFor 必须恰好定义一次，发现 %d 次", n)
-	}
-	// 建单路径只允许一处调用点（linkAlert）
-	if n := strings.Count(code, "roleFor("); n != 2 { // 1 处定义 + 1 处调用
-		t.Errorf("roleFor 在全文件里应出现 2 次（定义 1 + 调用 1），发现 %d 次：\n"+
-			"多于 2 次说明有第二处判据在长出来，它会与 linkAlert 里的那份漂移", n)
+// 原来这条断言锁的是「roleFor 只允许一处实现 + 一处调用」。改判后它不该存在：
+// 留着定义但没人调用是更坏的状态 —— 下一个人会以为它还是判据并把调用接回去。
+// 所以这里要求整个 ticket 包的非测试代码里**零出现**。
+func TestRoleForIsGone(t *testing.T) {
+	code := stripLineComments(readCoreFile(t, "ticket/ingest.go"))
+	for _, banned := range []string{"func roleFor(", "func upstreamFiring(", "roleFor(", "upstreamFiring("} {
+		if strings.Contains(code, banned) {
+			t.Errorf("ticket/ingest.go 里仍出现 %s —— ADR 0002 Q7 已删除角色降级，必须连定义一起删", banned)
+		}
 	}
 }

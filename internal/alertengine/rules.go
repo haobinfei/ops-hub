@@ -67,6 +67,13 @@ type ruleFile struct {
 
 var severityRe = regexp.MustCompile(`^S[1-3]$`)
 
+// DefaultRecover 是规则没写 recover 时的默认防抖时长（ADR 0001 障碍 5 / ADR 0002）。
+//
+// 以前默认 0（「与夜莺的 recover_duration=0 一致，双跑对比时行为可比」）——
+// 那是迁移期的可比性理由，不是防抖理由。恢复通知接线后，recover=0 的规则
+// 会在指标回落那一轮立刻发 resolved、下一轮又 firing → 一片假「复发」。
+const DefaultRecover = 5 * time.Minute
+
 // LoadRules 读目录下所有 *.yaml。
 //
 // 校验是硬失败：id 重复、表达式为空、severity 非法都直接返回错误。
@@ -120,9 +127,18 @@ func LoadRules(dir string) ([]Rule, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s/%s：for %q 非法: %w", name, id, r.For, err)
 			}
+			// ADR 0001 障碍 5 / ADR 0002 决定三：recover 强制化。
+			// 缺省给默认值（防抖第一道防线不能默认失守），**显式写 0 判校验失败**
+			// —— 0 = 立即恢复，只会给抖动开后门（恢复通知一接线就是一片假「复发」）。
 			recoverDur, err := parseFor(r.Recover)
 			if err != nil {
 				return nil, fmt.Errorf("%s/%s：recover %q 非法: %w", name, id, r.Recover, err)
+			}
+			if strings.TrimSpace(r.Recover) == "" {
+				recoverDur = DefaultRecover
+			} else if recoverDur <= 0 {
+				return nil, fmt.Errorf("%s/%s：recover 不能为 0（防抖第一道防线；"+
+					"要立即恢复会催生抖动的假「复发」通知）", name, id)
 			}
 
 			// 数据源：规则级优先，其次文件级（一个文件通常是同一类）

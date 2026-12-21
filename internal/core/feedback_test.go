@@ -342,14 +342,14 @@ func TestPlanMergeBackBackToOpenOrigWithoutReopen(t *testing.T) {
 }
 
 func TestPlanMergeBackResolvedOrigNeedsReopen(t *testing.T) {
-	// resolved 的实例**仍占着唯一槽位**（索引谓词是 status <> 'closed'），
-	// 所以它不会出现在"同键新实例"里，也必须被重开才能接收告警。
+	// resolved 的实例仍是「同键未关闭实例」，必须被重开才能接收告警。
+	// （ADR 0002 Q5 已去掉唯一索引，这条断言的是语义：resolved → open。）
 	p := PlanMergeBack("t1", "", "i-orig", "resolved", "i-orig")
 	if !p.OK {
 		t.Fatalf("resolved 的原实例应能并回，得到 %+v", p)
 	}
 	if !p.ReopenOrig {
-		t.Fatal("resolved 的原实例必须重开为 open，否则新告警会被唯一槽位卡住")
+		t.Fatal("resolved 的原实例必须重开为 open，否则它不再是新告警的归并候选（live() 只认 open）")
 	}
 }
 

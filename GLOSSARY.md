@@ -1,0 +1,138 @@
+# GLOSSARY
+
+本仓库为 single-context（见 `docs/agents/domain.md`）。本文件只收录**在代码里有确切落点**的术语；每个条目给出定义与权威位置，避免同一概念在不同文件里被讲成两套。
+
+术语按「对象」而非字母序排列，因为读这套代码的顺序是从告警到工单。
+
+## 对象
+
+### 告警（alert）
+
+一条规则在某组标签上的一次 firing。标识是 `fingerprint`，由 `alertengine.Fingerprint(labels)` 计算。
+
+- 权威位置：`internal/alertengine/engine.go`
+- 注意：`fingerprint` **不含规则 ID**，而工单指纹 `ticketFingerprint` **含**（`rule.ID + "/" + fp`）。两者不是同一个东西，混用会算错去重。
+
+### 工单指纹（ticket fingerprint）
+
+告警进入工单侧后的并单键，写入 `core_tickets.alert_fingerprint`。
+
+- 权威位置：`internal/alertengine/apptags.go`（`ticketFingerprint`）
+- 唯一索引：`core_tickets` 上 `WHERE alert_fingerprint IS NOT NULL AND status <> 'closed'`（`0006_alerts.sql`）
+- 推论：同一实例可容纳多张不同 fingerprint 的工单 —— 实例是 1:N，工单是从属。
+
+### 故障实例（incident）
+
+对同一时刻、同一硬边界、语义相关的一组告警的**分组标注 + 派生摘要 + 通知单位**。不是现实实体，没有裁决权（不决定建单/并单、不拦通知、不做父子抑制、不做因果归因），可以重算——分错组只影响展示。
+
+- 权威位置：`internal/core/incident/engine.go`（`MergeKey`、`Decide`）
+- 权威决策：`docs/adr/0002-实例层职责与中间件身份.md`（Q1–Q8）
+- `merge_key` 两种形态：
+  - 集群内：`<维度名>:<值>|<故障类别>`，维度回退链写死为 `cluster → node → service → namespace`
+  - 集群外共享资源：`dep:<kind>:<id>`（故意不带 class）
+- 分组键**不是唯一约束**：`merge_key` 只是可重算的标注值（ADR 0002 Q5，去掉 `0036` 的 `core_incidents_live_key` 唯一索引）；「同键只能有一行」的假设不再成立。
+- **不是**「一次故障的完整生命周期」——它与工单独立，正常时序是「实例 resolved + 工单 open」。
+
+### 共享资源实例（resource incident / 父）
+
+`merge_key` 形如 `dep:...`、`scope='global'` 的实例，代表一个**集群外**中间件（PG / Redis / MQ）。通常**一张工单都没有**，受影响清单全靠子实例的工单聚合。
+
+- 权威位置：`internal/core/incident/engine.go`（`IsResourceKey`）
+- 前提：中间件一律按集群外部处理（ADR 0002 决定二）；`scope=global` 的判定是 `depOf(ev) != ""`，不再要求「`cluster` 为空」。
+- 通知语义：**不再抑制子实例**（ADR 0002 Q3 取消了 `ParentIDs > 0 && !IsResource` 的静默分支）。父与子各自按五类必发（首次/成员增加/全部恢复/复发/孤立）通知；父恢复而子仍在响时，父照发 `KindResolved` 且正文分两批。
+
+### 症状实例（symptom incident / 子）
+
+因依赖某个共享资源而受影响的业务实例。在 `core_incident_links` 里是被 `parent_id` 指向的那一端。
+
+- 权威位置：`internal/core/incident/store.go`（`linkIncidents`）
+- 通知语义：**照常单独通知**（ADR 0002 Q3）；照旧建单、照旧可见。降噪靠合并到一条通知，不靠不发。
+
+### 锚点（anchor）
+
+实例的判定层级（`anchor_level`）。「锚点只上移不回落」——根因类别到达时升级已有实例的类别，不新建实例。
+
+- 权威位置：`internal/core/incident/engine.go`（文件头三条硬规则）
+- 累计计数：`core_incidents.anchor_up_count`
+
+### 证据（evidence）
+
+只能解释「为什么响」、不该单独建单的告警。有宿主单就挂上去，没有就建孤儿单。
+
+- 权威位置：`internal/alertengine/rules.go` 的规则档位 `notify: evidence`（静态，逐规则声明）
+- ADR 0002 Q7 删除了 `linkAlert` 里 `roleFor` 的运行时角色降级（「上游当前是否在响」不再影响 role）——「规则级档位」与「运行时角色」这两个一词两义的用法已收束为前者。
+- 与「抑制边」同一口径：判据是「**它声明的上游**在响吗」，不是「同集群有没有 infra 在响」
+
+## 状态
+
+### 三层状态机（互相独立）
+
+| 层 | 表 | 取值 | 谁改变它 |
+|---|---|---|---|
+| 告警 | `core_ticket_alerts.status` | `firing` / `resolved` | 系统（告警事件驱动） |
+| 工单 | `core_tickets.status` | `open` / `in_progress` / `resolved` / `closed` | **只有人**（`Close` 允许暴力关闭） |
+| 实例 | `core_incidents.status` | `open` / `resolved` / `closed` | 系统：事实结束（sweep，ADR 0001/0002）+ 超时收尾（`ExpireStale`） |
+
+关键不变量：**告警恢复不改工单状态**（`onResolved` 只加评论）。「状态由人决定，告警只记事实」。
+
+### 事实结束（fact-end）
+
+「该实例下所有告警都不再 firing」。由**独立 sweep**（约 30s 周期）按实例统计 `core_ticket_alerts.status='firing'` 数归零判定，命中即 `MarkResolved` + `notifyResolved`（`KindResolved`）。
+
+- 见 `docs/adr/0001-收敛不丢通知.md` §1、`docs/adr/0002-实例层职责与中间件身份.md` 决定三
+- 触发点选 sweep（不挂 `onResolved`）：一条实例的告警分散在多张工单上，`onResolved` 每次只处理一个指纹，容易漏也容易重。
+- 与下面这个必须区分。
+
+### 账本结束（ledger-end）
+
+`ExpireStale` 的 4 小时无活动超时。作用是**把长期无活动的实例退场**，不是「故障真的结束了」——收尾**不发** `KindResolved`。
+
+- 权威位置：`internal/core/incident_expire.go`（`incidentExpireAfter = 4 * time.Hour`）
+- 不要用它做「已恢复」通知的依据。
+
+### 抖动（flap）
+
+人已把单标为 `resolved` 之后，同一 fingerprint 在 15 分钟内又 firing。
+
+- 权威位置：`internal/core/ticket/flap.go`
+- `FlapCooldown = 15 * time.Minute`，硬编码，页面只读（`alert_policy_api.go`）
+- 判据比较的是**人的动作时刻**与告警相位，不是抖动周期 —— 这是 15 分钟这个数的论证与实际作用对象不一致之处。
+
+### 复发（recur）
+
+故障结束过、又回来了。与抖动不同，它是**真故障**（过了冷却期，`FlapActionFor` 返回 `FlapReopen`）。
+
+- 通知：**必须说话**，且进入新代际 `Round+1`，通知文案注明「复发」（ADR 0001 §2、ADR 0002 Q3）
+- 判据是**故障状态转换**（实例 `KindResolved` 发过之后再出现 firing），不是 `IncidentEvent.Created`
+- 阈值：任一 firing 即算复发，不要求整轮子实例全部结束（ADR 0002 决定三）
+- 累计计数：`core_incidents.recur_count`（新列）
+- 自动重开仍**不累加** `reopen_count`（只有人工 `Reopen` 会）
+
+## 通知
+
+### 代际（round）
+
+同一实例的「第几轮故障」。进入去重键，用来区分「同一轮内重试」与「跨轮必发」。
+
+- 权威位置：`internal/core/notify/dispatcher.go`（`dedupKey`、`Event.Round`）
+- 故障实例的通知也用：每一轮故障一个代际号，`KindResolved` 之后再 firing 即 `Round+1`（ADR 0001 障碍 1、ADR 0002 Q3）
+- 现状：`core_notify_log` 无清理任务，键永久有效 —— 没有代际号时同实例第二次 firing 会被永久丢弃
+
+### 通知粒度（notification granularity）
+
+一次通知覆盖多少个工单。降噪靠**合并到实例粒度**，不靠「不发」。
+
+- 权威位置：`internal/core/incident_escalate.go` 文件头注释
+- `MIN(severity)` / `MAX(acknowledged_at)` 的聚合查询即为一对多的直接证据
+
+## 时间窗清单
+
+四个窗，档位、来源、可改性各不相同。
+
+| 窗 | 值 | 作用对象 | 可改性 | 权威位置 |
+|---|---|---|---|---|
+| 状态型合并窗 | 2 小时 | 实例吸收新告警 | 代码常量 | `incident/engine.go` `DefaultWindow` |
+| 事件型合并窗 | 20 分钟 | 重启/OOM 类聚合 | 代码常量（来自 `faulttree.EventWindow`） | `incident/engine.go` `DefaultEventWindow` |
+| 抖动冷却 | 15 分钟 | 已解决单是否重开 | 代码常量，页面只读 | `ticket/flap.go` `FlapCooldown` |
+| 实例超时收尾 | 4 小时 | 无活动实例退场 | 代码常量 | `incident_expire.go` `incidentExpireAfter` |
+| 升级时长 | S1 5m / S2 15m / S3 0 | 未确认 → 升研发 | **页面可配** | `notify/dispatcher.go` `DefaultPolicies` |

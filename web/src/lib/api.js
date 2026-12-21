@@ -144,11 +144,22 @@ export const api = {
   triggerRCA: (id) => request(`/api/v1/tickets/${id}/rca`, { method: 'POST' }),
   acceptRCA: (id, fid) =>
     request(`/api/v1/tickets/${id}/rca/${fid}/accept`, { method: 'POST' }),
+  // 实例级根因分析（ADR 0002 Q6）：一次调查覆盖该实例下全部成员工单的告警，
+  // 采纳后写回整组。与工单级是两套入口、两套口径（实例级 finding 带 incident_id）。
+  incidentRCA: (id) => request(`/api/v1/incidents/${id}/rca`),
+  triggerIncidentRCA: (id) =>
+    request(`/api/v1/incidents/${id}/rca`, { method: 'POST' }),
+  acceptIncidentRCA: (id, fid) =>
+    request(`/api/v1/incidents/${id}/rca/${fid}/accept`, { method: 'POST' }),
   createTicket: (payload) => request('/api/v1/tickets', { method: 'POST', body: JSON.stringify(payload) }),
   claimTicket: (id) => request(`/api/v1/tickets/${id}/claim`, { method: 'POST' }),
   assignTicket: (id, assignee_email, assignee_name) =>
     request(`/api/v1/tickets/${id}/assign`, { method: 'POST', body: JSON.stringify({ assignee_email, assignee_name }) }),
   ackTicket: (id) => request(`/api/v1/tickets/${id}/ack`, { method: 'POST', body: '{}' }),
+  // 整组确认接手（ADR 0002 Q6）：实例卡片上一个按钮，一次把该实例下 open
+  // 的工单全部置 in_progress。不是「一张张点」的批量版 —— 实例层只有这一个
+  // 接手动作，工单页的单张 ack 仍保留（拆出来的单不属于任何实例）。
+  ackIncident: (id) => request(`/api/v1/incidents/${id}/ack`, { method: 'POST', body: '{}' }),
   reopenTicket: (id, reason) =>
     request(`/api/v1/tickets/${id}/reopen`, { method: 'POST', body: JSON.stringify({ reason }) }),
 

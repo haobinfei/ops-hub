@@ -11,7 +11,10 @@ package ticket
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type TicketAlert struct {
@@ -43,21 +46,15 @@ type TicketAlert struct {
 	SymptomSource    string     `json:"symptom_source"`
 }
 
-// Alerts 取一张单关联的告警，正在响的排前面。
-func (s *Store) Alerts(ctx context.Context, ticketID string) ([]TicketAlert, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT fingerprint, rule_id, rule_name, app_id, app_service, status, value,
+// alertCols 是 TicketAlert 的列清单。工单级与实例级共用，避免两套 scan 漂移。
+const alertCols = `fingerprint, rule_id, rule_name, app_id, app_service, status, value,
 		       role, fault_class, first_seen, last_seen,
 		       severity, target, labels, fired_at, recovered_at,
-		       rule_for_seconds, rule_note, symptom_started_at, symptom_source
-		FROM core_ticket_alerts
-		WHERE ticket_id = $1
-		ORDER BY (status = 'firing') DESC, first_seen`, ticketID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+		       rule_for_seconds, rule_note, symptom_started_at, symptom_source`
 
+// scanAlerts 把行集扫成 TicketAlert 切片（工单级与实例级共用同一口径）。
+func scanAlerts(rows pgx.Rows) ([]TicketAlert, error) {
+	defer rows.Close()
 	out := make([]TicketAlert, 0, 4)
 	for rows.Next() {
 		var a TicketAlert
@@ -72,6 +69,45 @@ func (s *Store) Alerts(ctx context.Context, ticketID string) ([]TicketAlert, err
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// Alerts 取一张单关联的告警，正在响的排前面。
+func (s *Store) Alerts(ctx context.Context, ticketID string) ([]TicketAlert, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+alertCols+`
+		FROM core_ticket_alerts
+		WHERE ticket_id = $1
+		ORDER BY (status = 'firing') DESC, first_seen`, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	return scanAlerts(rows)
+}
+
+// AlertsByIncident 取一个故障实例下**全部成员工单**的告警（ADR 0002 Q6）。
+//
+// 实例级 RCA 一次分析要覆盖整组告警，不能只看宿主那一张单：5xx 单与
+// PG 连接数单在同一个实例里，只喂一张就等于让模型对着症状猜原因。
+func (s *Store) AlertsByIncident(ctx context.Context, incidentID string) ([]TicketAlert, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+prefixCols("ta.", alertCols)+`
+		FROM core_ticket_alerts ta
+		JOIN core_tickets t ON t.id = ta.ticket_id
+		WHERE t.incident_id = $1::uuid
+		ORDER BY (ta.status = 'firing') DESC, ta.first_seen`, incidentID)
+	if err != nil {
+		return nil, err
+	}
+	return scanAlerts(rows)
+}
+
+// prefixCols 给逗号分隔的列清单逐项加前缀（跨表 join 时避免歧义）。
+func prefixCols(prefix, cols string) string {
+	parts := strings.Split(cols, ",")
+	for i, p := range parts {
+		parts[i] = prefix + strings.TrimSpace(p)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // decodeLabels 把 jsonb 解成 map。解析失败当空：标签是增强信息，

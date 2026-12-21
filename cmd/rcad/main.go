@@ -190,7 +190,13 @@ func waitForSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			   -- 事实包落库（司命验收的原故障背景）
 			   AND EXISTS (SELECT 1 FROM information_schema.columns
 			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'original_ask')`).Scan(&ok)
+			                 AND column_name = 'original_ask')
+			   -- 实例级调查的覆盖面（0062）。缺了它，ListByIncident /
+			   -- triggerScoped / runDue 的查询整轮报错 —— 实例级调查
+			   -- 一条都跑不起来，且是静默的。
+			   AND EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_name = 'rca_finding'
+			                 AND column_name = 'incident_id')`).Scan(&ok)
 		if err == nil && ok {
 			return nil
 		}

@@ -9,7 +9,8 @@ package core
 // 这样 incident 包可以脱离 ticket 单独测（回放测试就是这么做的）。
 //
 // 父子关系（PRD 05 §#2）也在这层过一遍：ticket.IncidentEvent 需要知道
-// "这次是父还是子"，通知层才能执行「只发父、抑制子」。
+// "这次是父还是子"，供通知层拼受影响清单（父的清单来自子实例的工单）。
+// 注意 ADR 0002 Q3 已取消「只发父、抑制子」——父与子各自通知。
 
 import (
 	"context"
@@ -42,6 +43,7 @@ func (a incidentAdapter) Resolve(ctx context.Context, in ticket.IncidentAlert) (
 		ID: res.ID, Created: res.Created, IsResource: res.IsResource,
 		ParentIDs: res.ParentIDs, ChildIDs: res.ChildIDs,
 		AnchorUp: res.AnchorUp, AnchorFrom: res.AnchorFrom, AnchorTo: res.AnchorTo,
+		Round: res.Round, Recur: res.Recur,
 	}, nil
 }
 

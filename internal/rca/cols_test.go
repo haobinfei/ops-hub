@@ -118,6 +118,8 @@ func TestRCadWaitsForEveryNewColumn(t *testing.T) {
 		"remediation_error", "remediation_finished_at", "remediation_notified_at",
 		// 司命验收要拿它当「原故障背景」，缺了只能现拼（那时告警已恢复）。
 		"original_ask",
+		// 0062 实例级调查覆盖面：缺了它实例级查询/领取/补偿整轮报错。
+		"incident_id",
 	} {
 		// 检查的是「有一步 SELECT ... column_name = '<col>'」，不是注释里提了就算
 		if !strings.Contains(text, "column_name = '"+col+"'") {

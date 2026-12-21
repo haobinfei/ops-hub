@@ -49,7 +49,9 @@ func TestFindOnsetUsesThePureJudgement(t *testing.T) {
 // prompt 那边判的是 `a.SymptomSource == "range_expr"`，永远为假。
 func TestResolveSymptomStartDistinguishesRangeExpr(t *testing.T) {
 	src := readRCASrc(t, "symptom.go")
-	body := funcBodyRCA(t, src, "func (s *Service) ResolveSymptomStart(")
+	// 实例级调查落地后 ResolveSymptomStart 只剩一行转调，落库逻辑挪进了
+	// resolveSymptomStartScoped —— 断言跟着挪，否则测到的是空壳。
+	body := funcBodyRCA(t, src, "func (s *Service) resolveSymptomStartScoped(")
 	if !strings.Contains(body, "isRangeExpr(") {
 		t.Error("ResolveSymptomStart 必须用 isRangeExpr 区分落库值：\n" +
 			"不区分的话永远写 'rule_expr'，prompt 里的区间函数提醒永不出现")

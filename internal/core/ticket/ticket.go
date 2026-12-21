@@ -98,12 +98,13 @@ type IncidentEvent struct {
 	Severity   string
 	// IsResource 表示这个实例是共享资源实例（父子模型里的"父"）。
 	//
-	// 通知层据此决定谁叫人：共享资源故障只由**父**发一条（PRD 05 §#2 拍板
-	// 「只发父、抑制子」）。没有这一位的话，通知层只能自己查库反推
-	// "这个 id 是不是父" —— 那是把同一份判据写第二遍（PRD 02 §0 #11）。
+	// 它决定通知正文怎么拼受影响清单（父自己常没有工单，清单要来自子实例）。
+	// 注意 ADR 0002 Q3 已取消「只发父、抑制子」——父与子各自按五类必发通知，
+	// 所以这个字段**不再**用于抑制谁叫人。没有这一位的话，通知层只能自己
+	// 查库反推 "这个 id 是不是父" —— 那是把同一份判据写第二遍（PRD 02 §0 #11）。
 	IsResource bool
 	// ParentIDs 是本次挂上的父（非空表示它是某个共享资源故障的症状）。
-	// 通知层用它抑制本条自己的 firing，改为通知父的受影响面扩大。
+	// ADR 0002 Q3 起不再用它抑制本条 firing；保留用于日志留痕与展示。
 	ParentIDs []string
 	// ChildIDs 是本次认领的子（仅资源实例会有）。父的 firing 通知要用它
 	// 拼"影响了谁"，否则共享资源实例自己没有工单，清单会是空的。
@@ -116,6 +117,11 @@ type IncidentEvent struct {
 	AnchorUp   bool
 	AnchorFrom string
 	AnchorTo   string
+
+	// Round 是本次故障的代际（第几轮），进通知去重键（ADR 0001 障碍 1）。
+	Round int
+	// Recur 表示这是「此前已恢复、现在又回来」的复发（ADR 0001 §2）。
+	Recur bool
 }
 
 // IncidentResolved 是归属判定的结果。
@@ -134,6 +140,8 @@ type IncidentResolved struct {
 	AnchorUp   bool
 	AnchorFrom string
 	AnchorTo   string
+	Round      int
+	Recur      bool
 }
 
 // IncidentResolver 是 ticket 需要的归属于口，由 incident 包实现。

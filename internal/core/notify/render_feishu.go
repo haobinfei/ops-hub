@@ -138,6 +138,7 @@ func feishuTitle(msg Message) string {
 		KindUpdate:         "影响扩大",
 		KindEscalated:      "研发介入",
 		KindResolved:       "已恢复",
+		KindClosed:         "已收口",
 		KindClaimRequest:   "申请接手",
 		KindQualityAlert:   "数据质量",
 		KindQualityRecover: "数据质量恢复",
@@ -177,6 +178,8 @@ func feishuTitle(msg Message) string {
 // 说"查看故障实例"会让人在实例列表里白找一圈。
 func feishuButtonText(msg Message) string {
 	switch msg.Kind {
+	case KindClosed:
+		return "查看故障实例并复盘"
 	case KindClaimRequest:
 		return "去处理这张工单"
 	case KindQualityAlert, KindQualityRecover:
@@ -208,7 +211,7 @@ func feishuButtonText(msg Message) string {
 // feishuColor 决定卡片头部颜色。这是整个模板里最有信息量的一处。
 func feishuColor(msg Message) string {
 	switch msg.Kind {
-	case KindResolved, KindQualityRecover:
+	case KindResolved, KindQualityRecover, KindClosed:
 		return "green"
 	case KindEscalated, KindQualityAlert, KindAnchorUp:
 		// 橙：要人动，但不是"系统在烧"。
@@ -271,6 +274,8 @@ func feishuFooter(msg Message) string {
 		return "运维已确认需要研发介入；处置仍由运维牵头，" + time.Now().Format("01-02 15:04")
 	case KindResolved:
 		return "已恢复；如仍有异常，可能不是同一个根因 · " + time.Now().Format("01-02 15:04")
+	case KindClosed:
+		return "故障实例已收口（工单全部关闭或已拆空），可安排复盘 · " + time.Now().Format("01-02 15:04")
 	case KindUpdate:
 		return "只通知增量，不重复打扰 · " + time.Now().Format("01-02 15:04")
 	case KindClaimRequest:

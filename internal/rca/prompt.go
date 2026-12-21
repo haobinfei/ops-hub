@@ -18,11 +18,21 @@ import (
 )
 
 func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[string]any, []ticket.TicketAlert, error) {
+	return s.buildAskScoped(ctx, ticketID, "")
+}
+
+// buildAskScoped 组装事实包。incidentID 非空 = 实例级调查（ADR 0002 Q6）：
+// 告警取该实例下**全部成员工单**的，并在开头说明覆盖面，免得模型以为
+// 自己只看一张单。
+func (s *Service) buildAskScoped(ctx context.Context, ticketID, incidentID string) (string, map[string]any, []ticket.TicketAlert, error) {
 	t, err := s.tickets.Get(ctx, ticketID)
 	if err != nil {
 		return "", nil, nil, err
 	}
 	alerts, err := s.tickets.Alerts(ctx, ticketID)
+	if incidentID != "" {
+		alerts, err = s.tickets.AlertsByIncident(ctx, incidentID)
+	}
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -38,7 +48,15 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "工单 %s：%s\n", t.Code, t.Title)
+	if incidentID != "" {
+		// 实例级：先说清「这次看的是一次故障的全貌，不是一张单」。
+		// 不说的话模型会只盯宿主单（通常是 5xx 那张），把根因写成它的症状。
+		fmt.Fprintf(&b, "这是一次**故障实例**（一次故障的全貌）的根因分析，不是单张工单。\n")
+		fmt.Fprintf(&b, "该实例下共有 %d 条告警（来自多张工单，它们同属这一次故障）。\n", len(alerts))
+		fmt.Fprintf(&b, "宿主工单 %s：%s\n", t.Code, t.Title)
+	} else {
+		fmt.Fprintf(&b, "工单 %s：%s\n", t.Code, t.Title)
+	}
 	fmt.Fprintf(&b, "级别 %s，团队 %s，状态 %s\n", t.Severity, t.TeamName, t.Status)
 	if strings.TrimSpace(t.Description) != "" {
 		fmt.Fprintf(&b, "描述：%s\n", strings.TrimSpace(t.Description))
@@ -142,7 +160,7 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 	// 级联告警常常跨规则甚至落在别的工单上——超过并单窗口的会新开一张单。
 	// 只看本单的告警，等于把「先发生的原因」挡在证据之外，模型只能对着
 	// 结果告警（5xx/超时）说是业务代码 bug。
-	if siblings := s.siblingAlerts(ctx, t.TeamName, cluster, ticketID, 10*time.Minute); len(siblings) > 0 {
+	if siblings := s.siblingAlertsOf(ctx, t.TeamName, cluster, ticketID, incidentID, 10*time.Minute); len(siblings) > 0 {
 		b.WriteString("\n同集群最近 10 分钟的其他告警（可能与本单同属一次故障；**先发生的更可能是原因**，不要只看本单的告警就下结论。标了团队的是其他团队的单，结论里可以引用，但处置建议不要越界）：\n")
 		for _, a := range siblings {
 			fmt.Fprintf(&b, "- 工单 %s（%s）：[%s] %s", a.code, a.team, a.severity, a.rule)
@@ -163,7 +181,7 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 	//
 	// 标注「他队」是刻意的：模型可以把它当线索，但不该建议去改别人的资源。
 	if class := ticketClass(t.FaultClass, alerts); class != "" {
-		if up := s.upstreamAlerts(ctx, ticketID, class, cluster, 30*time.Minute); len(up) > 0 {
+		if up := s.upstreamAlertsOf(ctx, ticketID, incidentID, class, cluster, 30*time.Minute); len(up) > 0 {
 			fmt.Fprintf(&b, "\n同集群、其他团队的疑似上游告警（按规则树因果边从 %s 反查，**仅供参考、需自行验证**；这些单属于别的团队，处置建议不要越界）：\n", class)
 			for _, a := range up {
 				fmt.Fprintf(&b, "- 工单 %s（%s）：[%s] %s", a.code, a.team, a.severity, a.rule)
@@ -304,11 +322,18 @@ func (s *Service) buildAsk(ctx context.Context, ticketID string) (string, map[st
 		}
 	}
 
-	return b.String(), map[string]any{
+	meta := map[string]any{
 		"ticket_id":   t.ID,
 		"ticket_code": t.Code,
 		"source":      "ops-hub",
-	}, alerts, nil
+	}
+	if incidentID != "" {
+		// 实例级调查要告诉模型「这次覆盖面是整组」：多 Agent 侧会按
+		// ticket_id 去查 ops-hub 的故障树上下文，漏了 incident_id 它就
+		// 只会看到宿主单那一张。
+		meta["incident_id"] = incidentID
+	}
+	return b.String(), meta, alerts, nil
 }
 
 // alertClasses 汇总本单告警的故障类别（去重、保序）。空类别不写。
@@ -380,6 +405,15 @@ type upstreamAlert struct {
 // 「node 故障 → 应用 5xx」这条最重要的线索挡在门外。只有告警没带
 // cluster（0030 之前的历史数据）时才退回同团队。
 func (s *Service) siblingAlerts(ctx context.Context, teamName, cluster, ticketID string, window time.Duration) []siblingAlert {
+	return s.siblingAlertsOf(ctx, teamName, cluster, ticketID, "", window)
+}
+
+// siblingAlertsOf 同 siblingAlerts，但可排除整个实例（实例级调查用）。
+//
+// 实例级调查已经把整组告警放进事实包了，这些「别的单的告警」里若含本组的，
+// 会在 prompt 里出现两遍 —— 模型会以为自己发现了重复证据，甚至把它们
+// 当成「另一个故障」。
+func (s *Service) siblingAlertsOf(ctx context.Context, teamName, cluster, ticketID, incidentID string, window time.Duration) []siblingAlert {
 	if teamName == "" && cluster == "" {
 		return nil
 	}
@@ -389,13 +423,14 @@ func (s *Service) siblingAlerts(ctx context.Context, teamName, cluster, ticketID
 		FROM core_ticket_alerts ta
 		JOIN core_tickets t ON t.id = ta.ticket_id
 		WHERE ta.ticket_id <> $2::uuid
+		  AND ($5::text = '' OR t.incident_id IS DISTINCT FROM $5::uuid)
 		  AND (
 		        ($3 <> '' AND ta.labels->>'cluster' = $3)
 		     OR ($3 = '' AND t.team_name = $1)
 		  )
 		  AND ta.first_seen > now() - make_interval(secs => $4)
 		ORDER BY COALESCE(ta.fired_at, ta.first_seen) ASC
-		LIMIT 20`, teamName, ticketID, cluster, int(window.Seconds()))
+		LIMIT 20`, teamName, ticketID, cluster, int(window.Seconds()), incidentID)
 	if err != nil {
 		// 关联告警是锦上添花：查不到不该让整次调查失败
 		return nil
@@ -417,6 +452,11 @@ func (s *Service) siblingAlerts(ctx context.Context, teamName, cluster, ticketID
 // 只取 firing 且 30 分钟内有活动的：更早的上游告警即使是同一次故障，
 // 也已经在别的窗口里处理过了，拉进来只会让模型把旧故障当新原因。
 func (s *Service) upstreamAlerts(ctx context.Context, ticketID, class, cluster string, window time.Duration) []upstreamAlert {
+	return s.upstreamAlertsOf(ctx, ticketID, "", class, cluster, window)
+}
+
+// upstreamAlertsOf 同 upstreamAlerts，可排除整个实例（口径同 siblingAlertsOf）。
+func (s *Service) upstreamAlertsOf(ctx context.Context, ticketID, incidentID, class, cluster string, window time.Duration) []upstreamAlert {
 	if class == "" || cluster == "" {
 		return nil
 	}
@@ -430,12 +470,13 @@ func (s *Service) upstreamAlerts(ctx context.Context, ticketID, class, cluster s
 		FROM core_ticket_alerts ta
 		JOIN core_tickets t ON t.id = ta.ticket_id
 		WHERE ta.ticket_id <> $1::uuid
+		  AND ($5::text = '' OR t.incident_id IS DISTINCT FROM $5::uuid)
 		  AND ta.status = 'firing'
 		  AND ta.fault_class = ANY($2::text[])
 		  AND ta.labels->>'cluster' = $3
 		  AND COALESCE(ta.fired_at, ta.first_seen) > now() - make_interval(secs => $4)
 		ORDER BY COALESCE(ta.fired_at, ta.first_seen) ASC
-		LIMIT 5`, ticketID, causes, cluster, int(window.Seconds()))
+		LIMIT 5`, ticketID, causes, cluster, int(window.Seconds()), incidentID)
 	if err != nil {
 		return nil
 	}

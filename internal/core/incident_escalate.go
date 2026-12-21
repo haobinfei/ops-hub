@@ -21,6 +21,7 @@ package core
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/notify"
@@ -58,6 +59,11 @@ type escalationCandidate struct {
 	Severity    string
 	AckedAt     *time.Time
 	EscalatedAt *time.Time
+	// AnchorLevel / Dims：升级通知的标题用 InstanceTitle(Class, AnchorLevel, Dims)。
+	// 以前取「该实例第一张工单的标题」—— 同一个实例在不同阶段会有不同标题，
+	// 升级与 firing 说的是同一件事却长得不一样（同一份判据只能有一处实现）。
+	AnchorLevel string
+	Dims        map[string]string
 }
 
 func (s *Server) sweepEscalations(ctx context.Context) {
@@ -98,7 +104,13 @@ func (s *Server) escalate(ctx context.Context, c escalationCandidate) {
 	if err != nil {
 		logx.Ctx(ctx).Warn("读取受影响应用失败，升级通知将不带清单", "err", err, "incident", c.ID)
 	}
-	s.notifyEscalated(ctx, c.ID, c.Title, c.Class, apps)
+	// 标题用 InstanceTitle，与 firing / 恢复 / 收口同源；c.Title 仅作缺维度时的兜底
+	// （历史实例可能还没落 dims，InstanceTitle 仍能给出「类别（锚点无维度）」）。
+	title := InstanceTitle(c.Class, c.AnchorLevel, c.Dims)
+	if strings.TrimSpace(title) == "" || c.Class == "" {
+		title = c.Title
+	}
+	s.notifyEscalated(ctx, c.ID, title, c.Class, apps)
 
 	if err := s.markEscalated(ctx, c.ID); err != nil {
 		logx.Ctx(ctx).Error("标记升级失败（下轮会重复发，去重会兜住）", "err", err, "incident", c.ID)
@@ -114,18 +126,19 @@ func (s *Server) escalate(ctx context.Context, c escalationCandidate) {
 // 确认状态取该实例下**任一**工单已确认即视为已确认 ——
 // 运维已经在处理这个故障了，不该再叫研发。
 //
-// 父子模型（PRD 05 §#2，拍板「只发父、抑制子」）：
-// **有活父实例的症状实例不进候选**。一次共享资源故障会让 10 个 app 各开一个
-// 症状实例，若各自升级就是 10 条"研发介入"—— 而它们要的是同一个动作
-// （去看那个 DB）。抑制的是升级这一路：症状实例照旧可以在页面上看到、
-// 订阅者照旧收订阅视图的通知（US-301/306），只是不再单独把研发叫起来。
+// 父子模型：ADR 0002 Q3 取消了**通知**侧的父子抑制（父与子各自按五类必发），
+// 但**升级这一路保留抑制**（本函数末尾的 NOT EXISTS）—— 这是 ADR 0002 Q3 里
+// 明写的例外，有它自己的理由：一条共享资源故障开的是 1 个父 + N 个症状实例，
+// 通知侧已经各自发过一条，升级侧若也各叫一次就是 N 条「研发介入」给同一个动作
+// （去看那个 DB）。升级通知本身带完整受影响清单（affectedApps 会并子实例），
+// 所以研发只收父那一条也知道波及了谁。症状实例在页面上照旧可见、订阅视图照旧收。
 //
 // 父一旦收尾（resolved/closed），子就恢复正常升级 —— 条件写成
 // "存在 status='open' 的父"，不是"曾经有过父"。否则父恢复之后，
 // 还开着的症状实例会永远不升级，那是静默失效。
 func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidate, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT i.id::text, i.fault_class, i.opened_at,
+		SELECT i.id::text, i.fault_class, i.anchor_level, i.dims, i.opened_at,
 		       COALESCE(
 		           (SELECT MIN(t.severity) FROM core_tickets t
 		            WHERE t.incident_id = i.id AND t.status IN ('open','in_progress')),
@@ -153,10 +166,12 @@ func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidat
 	var out []escalationCandidate
 	for rows.Next() {
 		var c escalationCandidate
-		if err := rows.Scan(&c.ID, &c.Class, &c.OpenedAt, &c.Severity,
+		var dims []byte
+		if err := rows.Scan(&c.ID, &c.Class, &c.AnchorLevel, &dims, &c.OpenedAt, &c.Severity,
 			&c.AckedAt, &c.EscalatedAt, &c.Title); err != nil {
 			return nil, err
 		}
+		c.Dims = decodeDims(dims)
 		out = append(out, c)
 	}
 	return out, rows.Err()

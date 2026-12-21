@@ -210,6 +210,83 @@ func (s *Store) Acknowledge(ctx context.Context, id, email, name string, force b
 	return s.Get(ctx, id)
 }
 
+// AckGroupResult 是整组确认接手的结果（ADR 0002 Q6）。
+type AckGroupResult struct {
+	// Acked 是本次确认接手的单数（open → in_progress）。
+	Acked int `json:"acked"`
+	// Skipped 是已指派给别人、且调用方不是管理员而没有动的单数。
+	// 返回而不是报错：整组接手是一键动作，不能因为其中一张指派给了别人就
+	// 整组失败（那一张本来就不该由我确认）。
+	Skipped int `json:"skipped"`
+}
+
+// AcknowledgeIncident 一次确认接手整个实例（ADR 0002 Q6）。
+//
+// 与逐张 Acknowledge 的差别只在入口：事务内把该实例下所有 status='open'
+// 的工单置为 in_progress、写 acknowledged_at、补填空白的指派人，并逐单写
+// acknowledge 时间线。升序按 id 锁（FOR UPDATE）避免与逐张确认死锁。
+//
+// 指派给别人的单且 force=false 时跳过（与 Acknowledge 同一条规则）：
+// 不能因为别人名下的单也顺手把它认成我接的。
+func (s *Store) AcknowledgeIncident(ctx context.Context, incidentID, email, name string, force bool) (AckGroupResult, error) {
+	var res AckGroupResult
+	if strings.TrimSpace(incidentID) == "" {
+		return res, ErrNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return res, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, coalesce(assignee_email,'')
+		FROM core_tickets
+		WHERE incident_id = $1::uuid AND status = 'open'
+		ORDER BY id
+		FOR UPDATE`, incidentID)
+	if err != nil {
+		return res, err
+	}
+	type row struct{ id, assignee string }
+	var todo []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.assignee); err != nil {
+			rows.Close()
+			return res, err
+		}
+		todo = append(todo, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+	for _, r := range todo {
+		if !force && r.assignee != "" && r.assignee != email {
+			res.Skipped++
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_tickets
+			SET status = 'in_progress', acknowledged_at = now(), updated_at = now(),
+			    assignee_email = coalesce(nullif(assignee_email,''), $2),
+			    assignee_name  = coalesce(nullif(assignee_name,''),  $3)
+			WHERE id = $1`, r.id, email, name); err != nil {
+			return res, err
+		}
+		if err := addEvent(ctx, tx, r.id, "acknowledge", email, name,
+			"已确认接手（整组确认）", "open", "in_progress"); err != nil {
+			return res, err
+		}
+		res.Acked++
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
 // Reopen 重开：resolved/closed → open，计数 +1。
 func (s *Store) Reopen(ctx context.Context, id, email, name, reason string) (*Ticket, error) {
 	if len([]rune(strings.TrimSpace(reason))) < 4 {

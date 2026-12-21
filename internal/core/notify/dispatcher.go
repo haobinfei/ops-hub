@@ -110,6 +110,13 @@ const (
 	KindRemediationRolledBack Kind = "remediation_rolled_back"
 	// KindRemediationEscalated 没解决、且判断压不住，已提级并叫研发。
 	KindRemediationEscalated Kind = "remediation_escalated"
+	// KindClosed 是实例**收口**（ADR 0001 §4 / ADR 0002 决定三）。
+	//
+	// 与 KindResolved 分开的理由：resolved 说的是「现象消失」（告警都不再 firing，
+	// 处置可能还在进行），closed 说的是「这次故障处理完了、可安排复盘」。
+	// 语义不同（现象 vs 处置）、受众不同（还要不要管 vs 能不能复盘）；
+	// 复用同一个 Kind 会让「一次故障的两个时间点共用一个去重轮次」，互相吃掉。
+	KindClosed Kind = "closed"
 )
 
 // AllKinds 列出所有已定义的事件类型。
@@ -135,6 +142,7 @@ func AllKinds() []Kind {
 		KindRemediationFailed,
 		KindRemediationRolledBack,
 		KindRemediationEscalated,
+		KindClosed,
 	}
 }
 
@@ -289,8 +297,20 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event, recipients []Recipi
 			ev.RootName, ownerList(ev.Affected, 8))
 	case KindResolved:
 		title = fmt.Sprintf("已恢复：%s", ev.RootName)
-		body = fmt.Sprintf("%s 已恢复，受影响的 %d 个应用应随之恢复；如仍有异常，可能不是同一个根因。",
-			ev.RootName, len(ev.Affected))
+		if len(ev.NewAffected) > 0 {
+			// 父恢复、子仍在响（ADR 0001 §1.2）：正文分两批，不能说"都好了"。
+			body = fmt.Sprintf("%s 已恢复，受影响的 %d 个应用中，%s 仍在告警；如仍有异常，可能不是同一个根因。",
+				ev.RootName, len(ev.Affected)+len(ev.NewAffected), appList(ev.NewAffected, 8))
+		} else {
+			body = fmt.Sprintf("%s 已恢复，受影响的 %d 个应用应随之恢复；如仍有异常，可能不是同一个根因。",
+				ev.RootName, len(ev.Affected))
+		}
+	case KindClosed:
+		// 收口：人已经把单关了 / 拆空了，可安排复盘。
+		// 只发研发（订阅者视角），不发电话 —— 这是"收工通知"，不是火警。
+		role, allowPhone = RoleDev, false
+		title = fmt.Sprintf("已收口：%s", ev.RootName)
+		body = fmt.Sprintf("%s 已收口（工单全部关闭或已拆空），这件事可以结束了，可安排复盘。", ev.RootName)
 	case KindClaimRequest:
 		// 研发申请接手 → 叫当班运维。**不给电话**：这是请求，不是火警。
 		// 用电话叫醒人去处理一条"我想接手"会把紧急渠道贬值 ——

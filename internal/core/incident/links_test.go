@@ -197,12 +197,12 @@ func TestBothDirectionsAgree(t *testing.T) {
 	}
 }
 
-// 平局（ambiguous）时不能落父关系。
+// 平局时**新建一组**，且父关系要跟着落库（ADR 0002 Q2）。
 //
-// 理由：ambiguous 的调用方不落库、返回空 id，没有"自己"这个实例可挂。
-// 把 LinkParents 留在 Decision 里会被写进 merge_decision 的 JSON，
-// 看起来像"关系已经落了"，而表里什么都没有 —— 那是最难查的一类假象。
-func TestAmbiguousDoesNotClaimParents(t *testing.T) {
+// 改造前判 ActionAmbiguous：调用方只记 Warn 就返回空 id —— 实例不落库、
+// 工单 incident_id 为空，事后谁也查不到。平局只是"不猜并进哪一个"，
+// 不是"这次故障不存在"：新建组后它照样是一条有父的症状实例。
+func TestTieCreatesGroupAndKeepsParents(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{
 		// 两个平局的业务实例（同维度、同类别、同开头时间）
@@ -217,11 +217,11 @@ func TestAmbiguousDoesNotClaimParents(t *testing.T) {
 	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), in, open)
 
-	if d.Action != ActionAmbiguous {
-		t.Fatalf("两个并列最优应留人工，得到 %s（%s）", d.Action, d.Reason)
+	if d.Action != ActionCreate {
+		t.Fatalf("两个并列最优应新建一组，得到 %s（%s）", d.Action, d.Reason)
 	}
-	if len(d.LinkParents) != 0 {
-		t.Errorf("平局不落库，不该留下父关系（会与 merge_decision 一起被误读成已落库），得到 %v",
+	if len(d.LinkParents) != 1 || d.LinkParents[0] != "res" {
+		t.Errorf("新建组仍应记资源实例为父（平局只影响宿主选择，不影响父子关系），得到 %v",
 			d.LinkParents)
 	}
 }

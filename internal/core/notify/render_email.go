@@ -113,7 +113,7 @@ func renderEmailHTML(msg Message) string {
 // emailAccent 与飞书卡片同一口径，只是换成十六进制色值。
 func emailAccent(msg Message) string {
 	switch msg.Kind {
-	case KindResolved, KindQualityRecover:
+	case KindResolved, KindQualityRecover, KindClosed:
 		return "#1d9e75" // green
 	case KindEscalated, KindQualityAlert, KindAnchorUp:
 		// 橙/琥珀：要人动，但不是"系统在烧"（与飞书 feishuColor 同一条口径）。
@@ -150,6 +150,8 @@ func emailKicker(msg Message) string {
 		return "升级 · 需要研发介入"
 	case KindResolved:
 		return "恢复通知"
+	case KindClosed:
+		return "收口通知 · 可复盘"
 	case KindClaimRequest:
 		return "申请接手"
 	case KindQualityAlert:
@@ -180,6 +182,8 @@ func emailFooter(msg Message) string {
 		return fmt.Sprintf("运维已确认需要研发介入，处置仍由运维牵头。本邮件由运维平台自动发出 · %s", time.Now().Format("2006-01-02 15:04"))
 	case KindResolved:
 		return fmt.Sprintf("故障已恢复，受影响应用应随之恢复；如仍有异常，可能不是同一个根因。本邮件由运维平台自动发出 · %s", time.Now().Format("2006-01-02 15:04"))
+	case KindClosed:
+		return "本次故障实例已收口（工单全部关闭或已拆空），可安排复盘。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	case KindUpdate:
 		return "只通知增量，同一故障不会重复打扰。本邮件由运维平台自动发出 · " + time.Now().Format("2006-01-02 15:04")
 	case KindClaimRequest:

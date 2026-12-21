@@ -38,6 +38,21 @@ func (s *CoreSink) send(ctx context.Context, ev Event, status string) error {
 	// 而且按 service 聚合的规则根本没有 pod 可 join。
 	s.Apps.Enrich(ctx, ev.Labels)
 
+	// 规则 YAML 上的 labels: —— 之前是**死字段**（解析进了 Rule.Labels，
+	// 但构造 Event 时 Labels 用 s.Metric，全仓无人把 Rule.Labels 合并进来）。
+	// ADR 0002 决定二把中间件身份标签的 C 渠道定为「规则声明」，
+	// 所以这里合并：**已有标签不覆盖**（采集侧 relabel / 指标自带标签优先）。
+	if ev.Labels != nil {
+		for k, v := range ev.Rule.Labels {
+			if k == "" || strings.TrimSpace(v) == "" {
+				continue
+			}
+			if _, ok := ev.Labels[k]; !ok {
+				ev.Labels[k] = v
+			}
+		}
+	}
+
 	// cluster 是 RCA 每条查询的过滤条件，不能靠「指标里刚好带了」。
 	// 规则文件里写了的，落到标签上；已经有的不覆盖（外部标签优先）。
 	if c := strings.TrimSpace(ev.Rule.Cluster); c != "" && ev.Labels != nil && ev.Labels["cluster"] == "" {

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import RestartBlock from '../components/RestartBlock.vue';
@@ -951,6 +951,10 @@ async function loadIncidentsOnce() {
 
 // openIncident 点行 → 拉详情（列表不展开工单，详情才有）
 async function openIncident(id) {
+  // 切到另一个实例：旧的 RCA 轮询必须先停，否则它每 5 秒把上一个实例的
+  // 结论刷回来（抽屉里显示的是新实例，RCA 区却是旧的）。
+  stopIncRCATimer();
+  incRCA.value = [];
   incOpen.value = null;
   incOpenLoading.value = true;
   try {
@@ -961,7 +965,94 @@ async function openIncident(id) {
   } finally {
     incOpenLoading.value = false;
   }
+  // 实例级根因分析另拉一份：它是 503/不可用了也不该挡住详情
+  loadIncidentRCA(id);
 }
+
+// ---------- 实例级根因分析（ADR 0002 Q6）----------
+//
+// 一次调查覆盖整个故障实例：证据是该实例下全部成员工单的告警，采纳后
+// 根因写回整组未关闭的工单。所以这块挂在实例抽屉上，不是某一张单上。
+//
+// 调查是异步的（触发只插一行 pending，rcad 到点跑），有 pending/running
+// 时每 5 秒拉一次，全部终态就停 —— 与工单详情同一套做法。
+const incRCA = ref([]);
+const incRCAEnabled = ref(false);
+const incRCABusy = ref(false);
+const incRCALoading = ref(false);
+let incRCATimer = null;
+
+async function loadIncidentRCA(id) {
+  if (!id) return;
+  incRCALoading.value = true;
+  try {
+    const d = await api.incidentRCA(id);
+    incRCAEnabled.value = !!d.enabled;
+    incRCA.value = d.findings || [];
+    const busyNow = incRCA.value.some((f) => f.status === 'pending' || f.status === 'running');
+    if (busyNow && !incRCATimer) {
+      incRCATimer = setInterval(() => loadIncidentRCA(id), 5000);
+    } else if (!busyNow && incRCATimer) {
+      clearInterval(incRCATimer);
+      incRCATimer = null;
+    }
+  } catch {
+    // 增强项：拉不到不该让抽屉空着，也不弹 toast
+    incRCAEnabled.value = false;
+    incRCA.value = [];
+    if (incRCATimer) {
+      clearInterval(incRCATimer);
+      incRCATimer = null;
+    }
+  } finally {
+    incRCALoading.value = false;
+  }
+}
+
+function stopIncRCATimer() {
+  if (incRCATimer) {
+    clearInterval(incRCATimer);
+    incRCATimer = null;
+  }
+}
+
+async function runIncidentRCA() {
+  if (!incOpen.value || incRCABusy.value) return;
+  incRCABusy.value = true;
+  try {
+    await api.triggerIncidentRCA(incOpen.value.id);
+    await loadIncidentRCA(incOpen.value.id);
+  } catch (e) {
+    toast(e.message || '触发失败', 'bad');
+  } finally {
+    incRCABusy.value = false;
+  }
+}
+
+async function acceptIncidentRCA(f) {
+  if (!incOpen.value) return;
+  if (!confirm('把这条候选根因作为本实例下所有未关闭工单的根因结论？会覆盖它们现有的根因字段，并记到时间线。')) return;
+  incRCABusy.value = true;
+  try {
+    await api.acceptIncidentRCA(incOpen.value.id, f.id);
+    // 采纳会改整组的根因字段 → 重拉详情（它内部会一并重拉 RCA）
+    await openIncident(incOpen.value.id);
+  } catch (e) {
+    toast(e.message || '采纳失败', 'bad');
+  } finally {
+    incRCABusy.value = false;
+  }
+}
+
+const INC_RCA_STATUS = {
+  pending: { label: '排队中', cls: 'idle' },
+  running: { label: '调查中', cls: 'run' },
+  done: { label: '已完成', cls: 'ok' },
+  failed: { label: '失败', cls: 'bad' },
+};
+const incRCAStatus = (s) => INC_RCA_STATUS[s] || { label: s, cls: 'idle' };
+// 后端渲染的是轻 markdown（**结论**：…），页面按纯文本展示
+const incPlain = (s) => (s || '').replace(/\*\*/g, '');
 
 // ANCHOR_LABEL 与后端 AnchorLabel 同一份口径：namespace 与空锚点是**弱兜底**，
 // 列表上必须看出来 —— 那两种最容易"同 namespace 就当同故障"。
@@ -1011,11 +1102,51 @@ function incStatusLabel(s) {
   return { open: '进行中', resolved: '已恢复', closed: '已关闭' }[s] || s;
 }
 
+// ackIncidentGroup 整组确认接手（ADR 0002 Q6）。
+//
+// 值班主任在实例卡片上一次接手该实例下所有 open 工单；指派给别人名下的单
+// 后端会跳过（返回 skipped），不因一张单让整组失败。
+const incAcking = ref(false);
+async function ackIncidentGroup() {
+  if (!incOpen.value || incAcking.value) return;
+  incAcking.value = true;
+  try {
+    const res = await api.ackIncident(incOpen.value.id);
+    const acked = res?.acked || 0;
+    const skipped = res?.skipped || 0;
+    if (acked && skipped) {
+      toast(`已确认接手 ${acked} 张；${skipped} 张指派给别人，未改动`);
+    } else if (acked) {
+      toast(`已确认接手 ${acked} 张`);
+    } else if (skipped) {
+      toast(`${skipped} 张工单都指派给了别人，需对方确认或管理员代确认`, 'bad');
+    } else {
+      toast('没有待处理的工单需要确认');
+    }
+    await openIncident(incOpen.value.id);
+    loadIncidents();
+  } catch (e) {
+    toast(e.message || '确认失败', 'bad');
+  } finally {
+    incAcking.value = false;
+  }
+}
+
+// closeIncidentDrawer 关抽屉时一起停掉 RCA 轮询 —— 否则抽屉关了定时器还在
+// 每 5 秒打一次接口（实例还在跑的话）。
+function closeIncidentDrawer() {
+  incOpen.value = null;
+  incOpenLoading.value = false;
+  stopIncRCATimer();
+}
+
 // gotoTicket 跳到工单详情（工单页的操作都在那边，这里只做导航）
 function gotoTicket(id) {
-  incOpen.value = null;
+  closeIncidentDrawer();
   router.push(`/ticket/${id}`);
 }
+
+onUnmounted(stopIncRCATimer);
 
 // fmtAgo 把时间说成"多久以前"（列表上比绝对时间好读）
 function fmtAgo(t) {
@@ -2173,7 +2304,7 @@ watch([tplKind, tplSeverity], loadTemplate);
     <!-- 实例详情抽屉：合并依据 + 同实例工单。
          工单用路由跳过去（不在这里改状态）—— 工单的操作都在工单页，
          两个地方都能改状态的话，权限与「谁改的」很快就说不清了。 -->
-    <UiDrawer :open="!!incOpen || incOpenLoading" @close="incOpen = null; incOpenLoading = false">
+    <UiDrawer :open="!!incOpen || incOpenLoading" @close="closeIncidentDrawer">
       <template v-if="incOpenLoading">
         <StateBlock kind="loading" variant="card" :rows="3" />
       </template>
@@ -2186,6 +2317,10 @@ watch([tplKind, tplSeverity], loadTemplate);
           <span class="pill idle">{{ incOpen.alert_count }} 条告警</span>
           <span v-if="incOpen.split_count" class="pill warn">被拆走过 {{ incOpen.split_count }} 张</span>
           <span v-if="incOpen.anchor_up_count" class="pill idle">锚点升过 {{ incOpen.anchor_up_count }} 次</span>
+          <!-- 复发代际（ADR 0002 Q3）：recur_count=0 时不显示 —— 没复发过的实例
+               写「第 1 轮」等于没说，还会让人误以为这是每条实例都有的字段。 -->
+          <span v-if="incOpen.recur_count" class="pill warn">已复发 {{ incOpen.recur_count }} 次 · 第 {{ incOpen.round || 2 }} 轮</span>
+          <span v-if="incOpen.merge_back_count" class="pill idle">被并回 {{ incOpen.merge_back_count }} 张</span>
         </div>
 
         <div class="dsec">
@@ -2259,7 +2394,8 @@ watch([tplKind, tplSeverity], loadTemplate);
             </div>
             <p class="tiny">
               这些实例各自保留自己的锚点、工单与订阅者 —— 父子只是"同一次故障"的记法，
-              不是把它们并成一张单。通知也只发这一条（父），不会再按症状逐个叫一次。
+              不是把它们并成一张单。通知父子各自按状态变化发（ADR 0002 Q3：
+              取消父子抑制），只是每条都归并成一条、不按成员重复叫人。
               <template v-if="incOpen.impacted_apps">
                 本次影响 <b>{{ incOpen.impacted_apps }}</b> 个应用。
               </template>
@@ -2298,12 +2434,85 @@ watch([tplKind, tplSeverity], loadTemplate);
               <span class="pill" :class="t.severity === 'S1' ? 'bad' : t.severity === 'S2' ? 'warn' : 'idle'">{{ t.severity }}</span>
               <button class="btn ghost sm" @click="gotoTicket(t.id)">打开</button>
             </div>
+            <div v-if="incOpen.tickets.some(t => t.status === 'open')" class="inline" style="margin-top: 8px">
+              <button class="btn sm" :disabled="incAcking" @click="ackIncidentGroup">
+                {{ incAcking ? '确认中…' : '确认接手整组' }}
+              </button>
+              <span class="tiny">一次把本实例下待处理的工单都变成处理中，并停掉升级倒计时</span>
+            </div>
           </div>
           <div v-else class="tiny dim">这个实例下还没有工单</div>
           <p class="tiny">
             告警先归并成实例，工单挂在实例下面。要拆单 / 标「并错了」请在工单详情里操作 ——
             那是跟着具体某张单的判断，不是对整个实例的。
           </p>
+        </div>
+
+        <!-- 实例级根因分析（ADR 0002 Q6）：一次调查覆盖整个实例的成员告警，
+             采纳后根因写回整组未关闭的工单 —— 所以入口在实例上，不是某一张单上。 -->
+        <div v-if="incRCAEnabled || incRCA.length" class="dsec">
+          <h3>
+            AI 实例级根因分析
+            <span v-if="incRCA.length" class="tiny">{{ incRCA.length }} 次调查</span>
+            <button
+              v-if="incRCAEnabled"
+              class="btn ghost sm push"
+              :disabled="incRCABusy || incRCA.some(f => f.status === 'pending' || f.status === 'running')"
+              @click="runIncidentRCA"
+            >
+              {{ incRCA.length ? '重新分析整组' : '分析整个实例' }}
+            </button>
+          </h3>
+          <div v-if="!incRCA.length" class="tiny">
+            还没有分析结果。点「分析整个实例」后，模型会拿本实例下全部告警去查指标、日志和链路。
+          </div>
+          <div v-for="f in incRCA" :key="f.id" class="finding">
+            <div class="tiny inline">
+              <span>{{ fmt(f.started_at) }}</span>
+              <span class="mono">{{ f.model }}</span>
+              <span>{{ f.trigger === 'manual' ? '手动触发' : '自动触发' }}</span>
+              <span class="pill" :class="incRCAStatus(f.status).cls">{{ incRCAStatus(f.status).label }}</span>
+              <span v-if="f.accepted_at" class="pill ok">已采纳</span>
+              <span v-if="f.stale" class="pill warn" title="本次调查开始后证据又变了，跑完会自动补一次">
+                证据已变化
+              </span>
+              <span v-if="f.incident_id" class="pill idle" title="这条调查覆盖整个故障实例">整组</span>
+            </div>
+            <div v-if="f.needs_review" class="review">
+              <b>这条结论待复核</b>
+              <div class="tiny">
+                采纳之后锚点升级了（根因类别变了），结论可能不再成立。
+                系统<strong>没有</strong>自动覆盖 —— 需要你确认是否重新分析。
+              </div>
+              <button v-if="incRCAEnabled" class="btn ghost sm" :disabled="incRCABusy" @click="runIncidentRCA">
+                重新分析
+              </button>
+            </div>
+            <div v-else-if="f.review_skip_reason" class="review exempt">
+              <b>这次锚点升级已评估，无需复核</b>
+              <div class="tiny">{{ f.review_skip_reason }}</div>
+            </div>
+            <div v-if="f.status === 'failed'" class="tiny err">{{ f.error }}</div>
+            <template v-else-if="f.analysis">
+              <div class="pre">{{ incPlain(f.summary) }}</div>
+              <details v-if="f.summary !== f.analysis" class="fold">
+                <summary class="tiny">展开完整分析（含证据与验证方法）</summary>
+                <div class="pre quote">{{ incPlain(f.analysis) }}</div>
+              </details>
+              <div v-if="(f.alert_snapshot || []).length" class="tiny">
+                本次结论基于整组 {{ f.alert_snapshot.length }} 条告警
+              </div>
+              <div v-if="!f.accepted_at && f.status === 'done'" class="inline">
+                <button class="btn ghost sm" :disabled="incRCABusy" @click="acceptIncidentRCA(f)">
+                  采纳为整组根因
+                </button>
+                <span class="tiny">写回本实例下所有未关闭工单的根因字段</span>
+              </div>
+            </template>
+            <div v-else class="tiny">
+              {{ f.status === 'pending' ? '排队中（等并列告警到齐）' : '调查中，稍后自动刷新' }}
+            </div>
+          </div>
         </div>
       </template>
     </UiDrawer>

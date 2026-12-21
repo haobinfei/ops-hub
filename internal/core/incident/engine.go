@@ -381,15 +381,14 @@ func (e *Engine) decideInner(ctx context.Context, in Alert, openIncidents []Inci
 	sort.SliceStable(cands, func(i, j int) bool { return less(rank(cands[i]), rank(cands[j])) })
 	best := cands[0]
 	if tie(rank(cands[0]), rank(cands[1])) {
-		// 平局不猜：留人工。并错单比不并难发现得多（PRD 03 §2.2）。
+		// 平局不猜：**新建一组**，而不是"留人工什么都不落"（ADR 0002 Q2）。
 		//
-		// ⚠️ 平局时 LinkParents 必须丢掉：ambiguous 的调用方（Store.Resolve）
-		// **不落库、返回空 id**，没有"自己"这个实例可挂。留着这段数据会写进
-		// merge_decision 的 JSON 里，看起来像"关系已经落了"，而表里什么都没有 ——
-		// 那是最难查的一类假象。这里显式清掉，别让后来人以为漏了接线。
-		d.Action = ActionAmbiguous
-		d.Reason = "多个实例并列最优，不自动合并，留人工消歧"
-		d.LinkParents = nil
+		// 改造前判 ActionAmbiguous，调用方只记一条 Warn 就 return 空 id ——
+		// 实例不落库、工单 incident_id 为空，事后谁也查不到那次故障去了哪。
+		// 分组是可重算的标注，新建一组的代价只是页面上多一个组，
+		// 而"丢掉这次故障"是不可恢复的。平局原因仍记进 merge_decision 供审计。
+		d.Action = ActionCreate
+		d.Reason = "多个实例并列最优，不自动并入；新建一组（平局保守拆分）"
 		return d
 	}
 	d.Action = ActionMerge
@@ -672,10 +671,16 @@ func dimOverlap(a Alert, inc Incident) (int, string) {
 
 // compatible 检查硬边界：cluster / node / service 两边都有值时不允许冲突。
 //
-// scope=global 的共享资源天然没有 cluster —— 这不是"缺维度"，是跨集群，
-// 由 related+crossScope 放行（见 PRD 02 §2.2）。
+// ⚠️ scope=global（或任一方 global）时**跳过 cluster**：中间件一律按集群外部处理
+// （ADR 0002 决定二），资源实例自己可能带着采集侧的 cluster 标签（vmagent 的
+// externalLabels 会给所有序列打上 cluster），而业务实例的 cluster 是另一个值 ——
+// 若还比 cluster，跨集群的共享依赖父实例会被全部挡掉，dep: 路径永远不成立。
 func compatible(a Alert, inc Incident) bool {
+	crossScope := a.Scope == scopeGlobal || inc.Scope == scopeGlobal
 	for _, lv := range []string{"cluster", "node", "service"} {
+		if lv == "cluster" && crossScope {
+			continue
+		}
 		av, iv := a.Dims[lv], inc.Dims[lv]
 		if av != "" && iv != "" && av != iv {
 			return false

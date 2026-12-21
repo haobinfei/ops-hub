@@ -3,6 +3,7 @@ package incident
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -211,7 +212,11 @@ func TestTimeWindowRejectsStale(t *testing.T) {
 	}
 }
 
-func TestTieGoesToHuman(t *testing.T) {
+// 平局不再「不落库留人工」，而是**新建一组**（ADR 0002 Q2）。
+//
+// 改造前判 ActionAmbiguous，调用方只记一条 Warn 就返回空 id —— 那次故障
+// 没有任何实例承载。分组是可重算的标注，新建一组的代价只是页面上多一组。
+func TestTieCreatesNewGroup(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	open := []Incident{
 		{ID: "a", Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0},
@@ -219,8 +224,11 @@ func TestTieGoesToHuman(t *testing.T) {
 	}
 	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), in, open)
-	if d.Action != ActionAmbiguous {
-		t.Fatalf("平局应该留给人工，得到 %s（%s）", d.Action, d.Reason)
+	if d.Action != ActionCreate {
+		t.Fatalf("平局应新建一组（不猜、也不丢），得到 %s（%s）", d.Action, d.Reason)
+	}
+	if !strings.Contains(d.Reason, "平局") {
+		t.Errorf("新建理由里应保留平局原因供审计，得到 %q", d.Reason)
 	}
 }
 

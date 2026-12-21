@@ -225,9 +225,11 @@ func TestEveryFindingRecordsAnchorBaseline(t *testing.T) {
 	if !strings.Contains(funcBodyRCA(t, rcasrc, "func (s *Service) enqueueNew("), "anchor_up_seen") {
 		t.Error("enqueueNew 的 INSERT 必须真的带 anchor_up_seen")
 	}
-	// 手动触发那条 INSERT 曾经漏了这个（口径是「与这次调查看到的比」）
-	if !strings.Contains(funcBodyRCA(t, rcasrc, "func (s *Service) trigger("), "anchor_up_seen") {
-		t.Error("trigger 的 INSERT 必须真的带 anchor_up_seen —— " +
+	// 手动触发那条 INSERT 曾经漏了这个（口径是「与这次调查看到的比」）。
+	// 实例级调查落地后 trigger 只剩一行转调，INSERT 挪进了两入口共用的
+	// triggerScoped —— 断言跟着挪，否则测到的是空壳。
+	if !strings.Contains(funcBodyRCA(t, rcasrc, "func (s *Service) triggerScoped("), "anchor_up_seen") {
+		t.Error("triggerScoped 的 INSERT 必须真的带 anchor_up_seen —— " +
 			"漏了它，手动重跑出来的结论下一轮会被误判成「锚点升级」并重复标待复核")
 	}
 }

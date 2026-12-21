@@ -24,35 +24,44 @@ import (
 
 // onIncidentEvent 是 ticket 归属回调的实现（见 ticket.IncidentHook）。
 //
-// 只对**新建**发通知：续报并入同一实例时不重复叫人 ——
-// 这正是"10 个 app 依赖一个 DB、每个 app 再加两条规则"仍只叫一次的实现点。
+// ADR 0002 Q3 取消「只发父、抑制子」：父与子各自按状态转换通知，
+// 降噪靠把同一实例内的成员合并成一条通知，不靠不发。
 //
-// 父子模型（PRD 05 §#2，用户 2026-12-10 拍板「只发父、抑制子」）：
+// 五类必发：
 //
-//	父（共享资源实例）→ 发一条聚合通知，受影响清单 = 自己的单 + 所有子的单
-//	子（症状实例）    → **不单独叫人**。它受的影响由父那条通知一起说清，
-//	                     否则一次共享资源故障会按 app 数各叫一次（正是要防的）
+//	首次触发  实例新建（Created）→ KindFiring
+//	成员增加  并入既有实例（!Created）→ 不叫人（同轮内合并；锚点升级另发 AnchorUp）
+//	全部恢复  由 sweep 按事实判定（见 notify_sweep.go）
+//	恢复后复发 同键在时间窗内有过 resolved 的旧组 → 新建的一组 Recur=true，
+//	           Round 已 +1 → 仍发 KindFiring，但文案注明「复发」
+//	孤立告警  ParentIDs==0 && ChildIDs==0 照发（本来就是一条通知单位）
 //
-// 抑制的是"叫人"这一步，不是"记录"：子实例照旧建、照旧有工单、
-// 照旧能在页面上看到，且它的订阅者（研发）走的是订阅视图那条通路
-// （US-301/306），与这条值班通知不是一回事。
+// 去重键带 Round（代际）：同一轮内重试幂等，跨轮必发（ADR 0001 障碍 1）。
 func (s *Server) onIncidentEvent(ctx context.Context, e ticket.IncidentEvent) {
+	// 代际：Round 来自 core_incidents.round（复发时新组 +1）。它进去重键。
+	round := e.Round
+	if round <= 0 {
+		round = 1
+	}
 	if !e.Created {
-		// 并入既有实例：唯一值得单独通知的是**锚点升级**（US-103/US-304）。
-		// 其它并入不叫人 —— "10 个 app 只叫一次"靠的就是这一行。
+		// 并入既有实例：不重复叫人（"10 个 app 只叫一次"靠的就是这一行）。
+		// 唯一值得单独通知的是**锚点升级**（US-103/US-304）。
 		if e.AnchorUp {
 			s.noteAnchorUp(ctx, e)
 		}
+		// 说明：KindUpdate（成员增加）**不在这里发**，走独立的 sweep
+		// （sweepScopeUpdates，见 notify_sweep.go）：这个钩子在建单之前触发，
+		// 此刻新告警的工单还没落库，比「受影响应用」的差集永远比不出新增。
+		// 节流基线在 core_incidents.last_notified_apps（0061）。
 		return
 	}
-	// 子实例的"新实例通知"由父承担：它自己是某个资源故障的症状，
-	// 单独叫一次会变成"10 个 app 各叫一次"。
-	if len(e.ParentIDs) > 0 && !e.IsResource {
-		logx.Ctx(ctx).Info("症状实例不单独叫人（由共享资源父实例统一通知）",
+	// 新建实例（含复发）：一律叫人。子实例不再被父抑制（ADR 0002 Q3）。
+	if !e.IsResource && len(e.ParentIDs) > 0 {
+		// 留痕：它现在由自己通知，不再依赖父的聚合通知。
+		logx.Ctx(ctx).Info("症状实例按 ADR 0002 Q3 单独通知（父子不再互相抑制）",
 			"incident", e.IncidentID, "parents", len(e.ParentIDs), "class", e.Class)
-		return
 	}
-	s.notifyFiring(ctx, e.IncidentID, e.Title, e.Class, e.Severity, e.ChildIDs)
+	s.notifyFiringR(ctx, e.IncidentID, e.Title, e.Class, e.Severity, e.ChildIDs, round, e.Recur)
 }
 
 // noteAnchorUp 处理锚点升级：时间线留痕 + 通知当前值班面（US-103 / US-304）。
@@ -95,26 +104,33 @@ func (s *Server) noteAnchorUp(ctx context.Context, e ticket.IncidentEvent) {
 	})
 }
 
-// notifyFiring 在新建故障实例后发通知。
+// notifyFiringR 在新建故障实例后发通知，带代际号与「是否复发」。
 //
 // childIDs 只在共享资源实例（父）上有值：父自己可能一张工单都没有
 // （DB 告警建的是资源实例，工的归属看告警分诊），所以它的受影响清单
 // 必须从**子实例的工单**里来，而不是自己的。
-func (s *Server) notifyFiring(ctx context.Context, rootID, rootName, class, severity string, childIDs []string) {
+//
+// Round 进通知去重键（ADR 0001 障碍 1）：同一轮重试幂等、跨轮必发。
+// Recur 决定文案：复发必须说「复发」，否则人以为是另一起新事故（ADR 0001 §2）。
+func (s *Server) notifyFiringR(ctx context.Context, rootID, rootName, class, severity string,
+	childIDs []string, round int, recur bool) {
+	if round <= 0 {
+		round = 1
+	}
 	if severity == "" {
 		severity = s.severityOfGroup(ctx, rootID)
 	}
 	ev := notify.Event{
 		RootID: rootID, RootName: rootName, Kind: notify.KindFiring,
 		Severity: severity, Category: class, At: time.Now(),
-		URL: s.incidentURL(rootID),
+		URL: s.incidentURL(rootID), Round: round,
 	}
-	// 受影响清单在新建这一刻还不知道（症状是陆续到的），
-	// 先带空；后续新症状到达时由 update 事件补齐。
-	//
-	// 但共享资源父实例是例外：它建的时候已经把当时的症状实例认成子了，
-	// 那些子的工单就是此刻的受影响清单 —— 不填的话，那条"共同根因"
-	// 通知会写着"受影响 0 个应用"，而实际上有 10 个。
+	if recur {
+		// 复发：新代际，文案必须区分「事情又回来了」与「新故障」。
+		// Round 已 +1，去重键跨轮不同 → 一定会发出去。
+		ev.RootName = "【复发】" + rootName
+		ev.Note = fmt.Sprintf("该故障已恢复过、现在又复发（第 %d 轮）；上次没有真正修好。", round)
+	}
 	if apps := s.affectedAppsOf(ctx, childIDs); len(apps) > 0 {
 		ev.Affected = apps
 		ev.NewAffected = apps
@@ -153,19 +169,6 @@ func (s *Server) affectedAppsOf(ctx context.Context, incidentIDs []string) []not
 	return out
 }
 
-// notifyAffected 在实例新增受影响方时发 update（只通知增量）。
-func (s *Server) notifyAffected(ctx context.Context, rootID, rootName, class string, apps []notify.Affected) {
-	if len(apps) == 0 {
-		return
-	}
-	ev := notify.Event{
-		RootID: rootID, RootName: rootName, Kind: notify.KindUpdate,
-		Severity: s.severityOfGroup(ctx, ""), Category: class, At: time.Now(),
-		URL: s.incidentURL(rootID), Affected: apps, NewAffected: apps,
-	}
-	s.dispatchNotify(ctx, ev)
-}
-
 // notifyEscalated 在运维超时未确认时发升级（研发介入）。
 func (s *Server) notifyEscalated(ctx context.Context, rootID, rootName, class string, affected []notify.Affected) {
 	ev := notify.Event{
@@ -176,12 +179,36 @@ func (s *Server) notifyEscalated(ctx context.Context, rootID, rootName, class st
 	s.dispatchNotify(ctx, ev)
 }
 
-// notifyResolved 在实例关闭时发恢复。
-func (s *Server) notifyResolved(ctx context.Context, rootID, rootName, class string, affected []notify.Affected) {
+// notifyResolvedR 发恢复通知，带代际与「仍在告警的应用」两批。
+//
+// 由 sweepFactEnd 调用（实例**事实结束**时发，不挂在关闭上：现象消失 resolved 与
+// 人收工 closed 是两个时刻，ADR 0001 全篇就是这个前提）。
+// 父恢复而子仍在响（ADR 0001 §1.2）：Affected = 已随之恢复的、NewAffected =
+// 仍在告警的 —— 让正文能分两批说清（dispatcher 的 KindResolved 分支读 NewAffected）。
+func (s *Server) notifyResolvedR(ctx context.Context, rootID, rootName, class string,
+	round int, stillFiring []notify.Affected) {
+	if round <= 0 {
+		round = 1
+	}
+	all, _ := s.affectedApps(ctx, rootID)
+	var recovered []notify.Affected
+	for _, a := range all {
+		still := false
+		for _, f := range stillFiring {
+			if f.App == a.App {
+				still = true
+				break
+			}
+		}
+		if !still {
+			recovered = append(recovered, a)
+		}
+	}
 	ev := notify.Event{
 		RootID: rootID, RootName: rootName, Kind: notify.KindResolved,
-		Severity: s.severityOfGroup(ctx, ""), Category: class, At: time.Now(),
-		URL: s.incidentURL(rootID), Affected: affected,
+		Severity: s.severityOfGroup(ctx, rootID), Category: class, At: time.Now(),
+		URL: s.incidentURL(rootID), Round: round,
+		Affected: recovered, NewAffected: stillFiring,
 	}
 	s.dispatchNotify(ctx, ev)
 }

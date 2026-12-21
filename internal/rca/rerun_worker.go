@@ -65,7 +65,11 @@ type rerunCandidate struct {
 	CurAnchorUp int
 	// MaxAlertSeen 是这张单所有告警的 last_seen 最大值。
 	MaxAlertSeen time.Time
-	// IncidentID 非空表示这单挂在故障实例上。
+	// IncidentID 非空 → 这条候选是**实例级**重跑（作用于整个故障实例，
+	// 新排的调查带 incident_id）。空 → 工单级，只影响 TicketID 那一张单。
+	//
+	// 为什么用「有没有值」而不是另一个布尔字段：后续每一处分支（写时间线、
+	// 查预算、入队 INSERT）都要靠它切换作用域，两个字段容易一个传了一个没传。
 	IncidentID string
 }
 
@@ -107,6 +111,12 @@ func (s *Service) scanRerunCandidates(ctx context.Context) []rerunCandidate {
 			SELECT 1 FROM rca_finding x
 			WHERE x.ticket_id = t.id AND x.status IN ('pending', 'running')
 		  )
+		  -- 该单所属实例已有实例级调查（覆盖整组）→ 交给
+		  -- scanIncidentRerunCandidates，不能再给单张单排一次工单级调查。
+		  -- 两边都排会产出两份互相矛盾的结论。
+		  AND NOT EXISTS (
+			SELECT 1 FROM rca_finding x WHERE x.incident_id = t.incident_id
+		  )
 		  AND t.created_at > now() - interval '6 hours'
 		  -- 证据确实变了：告警最后活动时间晚于上次调查开始时间。
 		  -- 没有过调查（f.started_at 为 epoch）时恒真 —— 但那种单由
@@ -142,14 +152,86 @@ func (s *Service) rerunDue(ctx context.Context) {
 	// 先标 stale：正在跑的单，证据变了不能打断，但要记下来跑完补。
 	// 必须在扫候选之前 —— 这样本轮的 stale 能赶在这一轮 runDue 之前落库。
 	s.markRunningStale(ctx)
-	cands := s.scanRerunCandidates(ctx)
-	if len(cands) == 0 {
-		return
-	}
 	budget := s.budget()
-	for _, c := range cands {
+	// 实例级候选优先：它们覆盖整组，先决策能让同组的工单级候选被正确压制
+	// （scanRerunCandidates 已排除「实例下有实例级 finding」的单）。
+	for _, c := range s.scanIncidentRerunCandidates(ctx) {
 		s.decideRerun(ctx, c, budget)
 	}
+	for _, c := range s.scanRerunCandidates(ctx) {
+		s.decideRerun(ctx, c, budget)
+	}
+}
+
+// scanIncidentRerunCandidates 找出需要按**实例**重跑的故障实例。
+//
+// 与 scanRerunCandidates 是同一套判据，只是分组粒度从工单换成实例：
+//   - 「证据变了」= 该实例下任一告警的 last_seen 晚于上次实例级调查的 started_at
+//   - 「上次调查」只看 incident_id 非空且该实例最新那一条
+//   - 当前没有活跃的实例级调查（pending/running）
+//
+// 必须单独扫一遍：若让实例级调查走工单级扫描，新排的那条会挂到宿主单上、
+// 不带 incident_id —— 等于把一次实例级重跑降级成工单级，同组其余告警的
+// 变化就看不见了（调查范围缩水，而页面看不出区别）。
+func (s *Service) scanIncidentRerunCandidates(ctx context.Context) []rerunCandidate {
+	rows, err := s.db.Query(ctx, `
+		WITH last_finding AS (
+			SELECT DISTINCT ON (incident_id)
+			       incident_id, id, status, (accepted_at IS NOT NULL) AS accepted,
+			       analysis, started_at, COALESCE(anchor_up_seen, 0) AS anchor_up_seen
+			FROM rca_finding
+			WHERE incident_id IS NOT NULL
+			ORDER BY incident_id, started_at DESC, id DESC
+		)
+		SELECT i.id::text,
+		       COALESCE(host.id::text, ''),
+		       COALESCE(f.id::text, ''), COALESCE(f.status, ''), COALESCE(f.accepted, false),
+		       COALESCE(f.analysis, ''),
+		       COALESCE(f.started_at, to_timestamp(0)), COALESCE(f.anchor_up_seen, 0),
+		       COALESCE(i.anchor_up_count, 0),
+		       a.max_seen
+		FROM core_incidents i
+		-- 实例下至少有一张活着的告警单（没有则没有可调查的载体），
+		-- 并顺便取一个宿主单（实例级 finding 的 ticket_id 要挂在它上面）
+		JOIN LATERAL (
+			SELECT max(ta.last_seen) AS max_seen,
+			       (SELECT id FROM core_tickets h
+			         WHERE h.incident_id = i.id AND h.status <> 'closed'
+			           AND h.source = 'alert'
+			         ORDER BY h.created_at, h.id LIMIT 1) AS id
+			FROM core_tickets t
+			JOIN core_ticket_alerts ta ON ta.ticket_id = t.id
+			WHERE t.incident_id = i.id AND t.status <> 'closed' AND t.source = 'alert'
+		) a ON a.max_seen IS NOT NULL
+		LEFT JOIN last_finding f ON f.incident_id = i.id
+		WHERE i.status <> 'closed'
+		  AND i.updated_at > now() - interval '6 hours'
+		  -- 当前没有活跃的实例级调查
+		  AND NOT EXISTS (
+			SELECT 1 FROM rca_finding x
+			WHERE x.incident_id = i.id AND x.status IN ('pending', 'running')
+		  )
+		  AND (f.started_at IS NULL OR a.max_seen > f.started_at)
+		ORDER BY a.max_seen DESC, i.opened_at DESC
+		LIMIT $1`, rerunScan)
+	if err != nil {
+		logx.Error("扫描实例级 RCA 重跑候选失败", "err", err)
+		return nil
+	}
+	defer rows.Close()
+
+	var out []rerunCandidate
+	for rows.Next() {
+		var c rerunCandidate
+		if err := rows.Scan(&c.IncidentID, &c.TicketID, &c.LastFindingID, &c.LastStatus,
+			&c.LastAccepted, &c.LastConclusion, &c.LastStartedAt, &c.LastAnchorUp,
+			&c.CurAnchorUp, &c.MaxAlertSeen); err != nil {
+			logx.Error("读取实例级 RCA 重跑候选失败", "err", err)
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // markRunningStale 给「正在调查、但证据又变了」的单标 stale（场景 C）。
@@ -168,7 +250,12 @@ func (s *Service) markRunningStale(ctx context.Context) {
 		  AND f.stale = false
 		  AND EXISTS (
 			SELECT 1 FROM core_ticket_alerts a
-			WHERE a.ticket_id = f.ticket_id AND a.last_seen > f.started_at
+			JOIN core_tickets t ON t.id = a.ticket_id
+			WHERE a.last_seen > f.started_at
+			  -- 实例级调查看整组告警：漏了后半句，同组其它单的证据变了
+			  -- 不会让它变 stale（调查覆盖面比工单大）
+			  AND (a.ticket_id = f.ticket_id
+			       OR (f.incident_id IS NOT NULL AND t.incident_id = f.incident_id))
 		  )`)
 	if err != nil {
 		logx.Error("标记运行中调查为 stale 失败", "err", err)
@@ -259,8 +346,15 @@ func (s *Service) decideRerun(ctx context.Context, c rerunCandidate, b Budget) {
 			return // 这套升级已经评估过
 		}
 		logx.Infof("锚点升级但判定无需复核 ticket=%s finding=%s", c.TicketID, c.LastFindingID)
-		_ = s.tickets.SystemEvent(ctx, c.TicketID, "comment",
-			"锚点已升级，但"+dec.ExemptReason)
+		// 实例级调查的留痕写整组时间线（覆盖的是整组，只写宿主单
+		// 别的值班看不到）；工单级仍写那一张单。
+		if c.IncidentID != "" {
+			s.noteScoped(ctx, c.TicketID, c.IncidentID, "comment",
+				"锚点已升级，但"+dec.ExemptReason)
+		} else {
+			_ = s.tickets.SystemEvent(ctx, c.TicketID, "comment",
+				"锚点已升级，但"+dec.ExemptReason)
+		}
 		return
 
 	case RerunReuse:
@@ -284,10 +378,16 @@ func (s *Service) decideRerun(ctx context.Context, c rerunCandidate, b Budget) {
 		return
 
 	case RerunEnqueue:
-		if ok, why := RerunBudget(time.Now(), s.recentAutoRuns(ctx, c.TicketID), b); !ok {
+		if ok, why := RerunBudget(time.Now(), s.recentAutoRuns(ctx, c), b); !ok {
 			// 超预算转人工：**不静默丢弃**。落到时间线里，值班人看得到
 			// 「证据变了但系统没重跑」，可以自己点一次。
-			logx.Warnf("RCA 重跑被预算拦下 ticket=%s: %s", c.TicketID, why)
+			//
+			// 补一句时间线：原先只打日志，值班在页面上完全看不到
+			// 「系统没重跑」——「不知道就什么都不做」的静默失效。
+			logx.Warnf("RCA 重跑被预算拦下 ticket=%s incident=%s: %s",
+				c.TicketID, c.IncidentID, why)
+			s.noteScoped(ctx, c.TicketID, c.IncidentID, "comment",
+				"证据变化但自动重跑已达上限，未自动重跑；需要时请手动触发")
 			return
 		}
 		s.enqueueRerun(ctx, c, reason)
@@ -307,47 +407,67 @@ func noteNeedsReview(ctx context.Context, ts *ticket.Store, c rerunCandidate) {
 	if ts == nil {
 		return
 	}
+	// 实例级调查写整组时间线（覆盖整组，只写宿主单别的值班看不到）；
+	// 工单级写那一张单。
+	if c.IncidentID != "" {
+		_ = ts.IncidentSystemEventAs(ctx, c.IncidentID, "comment", "根因分析",
+			"锚点已升级，已采纳的根因结论待复核（未自动覆盖）")
+		return
+	}
 	_ = ts.SystemEvent(ctx, c.TicketID, "comment",
 		"锚点已升级，已采纳的根因结论待复核（未自动覆盖）")
 }
 
 // enqueueRerun 插一条新的 pending 调查，并把它挂到上一次调查上（供快照对比）。
 //
-// 幂等兜底：ON CONFLICT DO NOTHING 靠 rca_active_uniq（同单同时只允许一条
-// 活跃调查）。多副本同时决策时只有一个能插进去。
+// c.IncidentID 非空 = 实例级重跑：这条新 finding 必须带上 incident_id，
+// 否则它会被当成工单级调查去跑（证据只取宿主单那几条），下一轮
+// scanIncidentRerunCandidates 还会再排一条 —— 两份结论互相打架。
+//
+// 幂等兜底：ON CONFLICT DO NOTHING 靠两个活跃唯一索引（工单级 rca_active_uniq、
+// 实例级 rca_incident_active_uniq）。多副本同时决策时只有一个能插进去。
 func (s *Service) enqueueRerun(ctx context.Context, c rerunCandidate, reason string) {
 	var newID string
 	err := s.db.QueryRow(ctx, `
 		INSERT INTO rca_finding
-			(ticket_id, trigger, model, status, not_before, started_at,
+			(ticket_id, incident_id, trigger, model, status, not_before, started_at,
 			 rerun_reason, rerun_of, anchor_up_seen)
-		VALUES ($1, 'auto', $2, 'pending', now(), now(), $3, $4, $5)
+		VALUES ($1, NULLIF($6::text, '')::uuid, 'auto', $2, 'pending', now(), now(), $3, $4, $5)
 		ON CONFLICT DO NOTHING
 		RETURNING id::text`,
-		c.TicketID, s.cfg.Model, reason, nullableUUID(c.LastFindingID), c.CurAnchorUp).Scan(&newID)
+		c.TicketID, s.cfg.Model, reason, nullableUUID(c.LastFindingID), c.CurAnchorUp,
+		c.IncidentID).Scan(&newID)
 	if err != nil {
 		// 没有 RETURNING 行 = 冲突（已有活跃调查），不是错误
 		if err.Error() != "no rows in result set" {
-			logx.Error("重跑入队失败", "err", err, "ticket", c.TicketID)
+			logx.Error("重跑入队失败", "err", err, "ticket", c.TicketID, "incident", c.IncidentID)
 		}
 		return
 	}
-	logx.Infof("RCA 重跑入队 ticket=%s finding=%s 原因=%s", c.TicketID, newID, reason)
-	_ = s.tickets.SystemEvent(ctx, c.TicketID, "comment",
+	logx.Infof("RCA 重跑入队 ticket=%s incident=%s finding=%s 原因=%s",
+		c.TicketID, c.IncidentID, newID, reason)
+	s.noteScoped(ctx, c.TicketID, c.IncidentID, "comment",
 		"证据变化触发根因分析重跑（"+ReasonLabel(reason)+"）")
 }
 
-// recentAutoRuns 取这张单在统计窗口内已发生的自动重跑时间点（供预算判断）。
+// recentAutoRuns 取该作用域在统计窗口内已发生的自动重跑时间点（供预算判断）。
+//
+// 作用域跟随候选：实例级调查的配额按实例算（一个实例几次重跑）；
+// 工单级仍按单算。按实例算才不会「同组 5 张单各跑 3 次」绕过配额。
 //
 // 只算自动的：人工触发不受配额限制 —— 值班人点按钮就是在说「我知道在花钱，
 // 现在就要」。把它算进配额会导致「人点过一次之后系统再也不自动补」。
-func (s *Service) recentAutoRuns(ctx context.Context, ticketID string) []time.Time {
+func (s *Service) recentAutoRuns(ctx context.Context, c rerunCandidate) []time.Time {
+	col, val := "ticket_id", c.TicketID
+	if c.IncidentID != "" {
+		col, val = "incident_id", c.IncidentID
+	}
 	rows, err := s.db.Query(ctx, `
 		SELECT started_at FROM rca_finding
-		WHERE ticket_id = $1 AND trigger = 'auto'
+		WHERE `+col+` = $1 AND trigger = 'auto'
 		  AND rerun_reason <> ''
 		  AND started_at > now() - make_interval(secs => $2)`,
-		ticketID, int(s.budget().Window.Seconds()))
+		val, int(s.budget().Window.Seconds()))
 	if err != nil {
 		return nil
 	}
@@ -396,7 +516,7 @@ func nullableUUID(s string) any {
 //
 // 返回是否补了。accepted 由调用方从刚落库的结果读（跑完的瞬间人可能
 // 已经采纳了这份结论 —— 那种情况补跑等于推翻人的决定，转标待复核）。
-func (s *Service) makeUpStale(ctx context.Context, findingID, ticketID string, accepted bool) bool {
+func (s *Service) makeUpStale(ctx context.Context, findingID, ticketID, incidentID string, accepted bool) bool {
 	var fresh bool
 	// 原子占位：只有把 stale 从 true 改成 false 的那个调用拿到 RETURNING 行
 	err := s.db.QueryRow(ctx, `
@@ -413,7 +533,7 @@ func (s *Service) makeUpStale(ctx context.Context, findingID, ticketID string, a
 		_, _ = s.db.Exec(ctx, `
 			UPDATE rca_finding SET needs_review = true, rerun_reason = $2 WHERE id = $1`,
 			findingID, ReasonStaleMakeup)
-		_ = s.tickets.SystemEvent(ctx, ticketID, "comment",
+		s.noteScoped(ctx, ticketID, incidentID, "comment",
 			"结论采纳后证据仍在变化，标记为待复核（未自动覆盖）")
 		return false
 	}
@@ -421,20 +541,33 @@ func (s *Service) makeUpStale(ctx context.Context, findingID, ticketID string, a
 		return false
 	}
 
-	// 补一次：新的 pending，挂到这条刚跑完的调查上
+	// 补一次：新的 pending，挂到这条刚跑完的调查上。
+	// incident_id 必须一起带上 —— 漏了它，实例级调查的补偿会变成一张
+	// 工单级调查，下轮 rerunDue 会在同一组上再排一条，两份结论互相打架。
 	var newID string
 	err = s.db.QueryRow(ctx, `
 		INSERT INTO rca_finding
-			(ticket_id, trigger, model, status, not_before, started_at, rerun_reason, rerun_of)
-		VALUES ($1, 'auto', $2, 'pending', now(), now(), $3, $4)
+			(ticket_id, incident_id, trigger, model, status, not_before, started_at, rerun_reason, rerun_of)
+		VALUES ($1, NULLIF($5::text, '')::uuid, 'auto', $2, 'pending', now(), now(), $3, $4)
 		ON CONFLICT DO NOTHING
 		RETURNING id::text`,
-		ticketID, s.cfg.Model, ReasonStaleMakeup, findingID).Scan(&newID)
+		ticketID, s.cfg.Model, ReasonStaleMakeup, findingID, incidentID).Scan(&newID)
 	if err != nil {
 		return false
 	}
-	logx.Infof("stale 补偿入队 ticket=%s finding=%s", ticketID, newID)
-	_ = s.tickets.SystemEvent(ctx, ticketID, "comment",
-		"调查期间证据有变化，已自动补跑一次")
+	logx.Infof("stale 补偿入队 ticket=%s finding=%s incident=%s", ticketID, newID, incidentID)
+	s.noteScoped(ctx, ticketID, incidentID, "comment", "调查期间证据有变化，已自动补跑一次")
 	return true
+}
+
+// noteScoped 写时间线：实例级调查写整组，工单级写那一张单。
+func (s *Service) noteScoped(ctx context.Context, ticketID, incidentID, kind, body string) {
+	if s == nil || s.tickets == nil {
+		return
+	}
+	if incidentID != "" {
+		_ = s.tickets.IncidentSystemEventAs(ctx, incidentID, kind, "根因分析", body)
+		return
+	}
+	_ = s.tickets.SystemEvent(ctx, ticketID, kind, body)
 }

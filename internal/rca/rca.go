@@ -44,6 +44,13 @@ var (
 	ErrNoConclusion = errors.New("该调查没有可用结论")
 	// ErrAccepted 这条候选根因已经被采纳过。
 	ErrAccepted = errors.New("该候选根因已被采纳")
+	// ErrScopeMismatch 调查的作用域与入口不匹配（工单入口 ↔ 实例入口）。
+	//
+	// 典型场景：拿工单入口（Accept）去采纳一条**实例级**调查 —— 那会把
+	// 「覆盖整组」的结论只写到一张单上，其余成员工单还是空根因，而页面
+	// 上看不出区别。反向同理。
+	// 与 ErrNotFound 分开：这是「用法不对」不是「记录不存在」。
+	ErrScopeMismatch = errors.New("调查的作用域与入口不匹配")
 	// ErrVerifyUnsupported 当前引擎（Holmes）没有自愈验收能力。
 	// 与「服务调用失败」分开：这是配置事实，重试多少次都一样。
 	ErrVerifyUnsupported = errors.New("当前引擎不支持自愈验收")
@@ -159,8 +166,12 @@ type Config struct {
 type Finding struct {
 	ID       string `json:"id"`
 	TicketID string `json:"ticket_id"`
-	Trigger  string `json:"trigger"` // auto | manual
-	Status   string `json:"status"`  // pending | running | done | failed
+	// IncidentID 非空 = 这条调查覆盖整个故障实例（ADR 0002 Q6）：一次分析
+	// 覆盖该实例下全部成员工单的告警，不按工单重复跑。TicketID 此时只是
+	// 宿主单（该实例下最早那张未关闭的单），不是覆盖面。
+	IncidentID string `json:"incident_id,omitempty"`
+	Trigger    string `json:"trigger"` // auto | manual
+	Status     string `json:"status"`  // pending | running | done | failed
 	// Model 实际使用的模型别名（Holmes 的 modelList 别名 / 多 Agent 的 DEFAULT_MODEL）。
 	Model string `json:"model"`
 	// Engine 本次调查实际使用的执行引擎：holmes | multi_agent。
@@ -432,7 +443,7 @@ func (s *Service) eligibleSeverities() []string {
 	return out
 }
 
-const findingCols = `id::text, ticket_id::text, trigger, status, model, analysis, evidence, error,
+const findingCols = `id::text, ticket_id::text, incident_id::text, trigger, status, model, analysis, evidence, error,
                      duration_ms, requested_by, started_at, finished_at, accepted_by, accepted_at,
                      alert_snapshot, verdict, stale, rerun_reason, rerun_of::text, needs_review,
                      review_skip_reason, remediation, engine, jsonb_array_length(alert_snapshot),
@@ -443,8 +454,8 @@ const findingCols = `id::text, ticket_id::text, trigger, status, model, analysis
 func scanFinding(row pgx.Row) (*Finding, error) {
 	var f Finding
 	var evidence, snapshot, remediation, approvedActions, jobIDs, verify []byte
-	var rerunOf *string
-	err := row.Scan(&f.ID, &f.TicketID, &f.Trigger, &f.Status, &f.Model, &f.Analysis,
+	var rerunOf, incidentID *string
+	err := row.Scan(&f.ID, &f.TicketID, &incidentID, &f.Trigger, &f.Status, &f.Model, &f.Analysis,
 		&evidence, &f.Error, &f.DurationMs, &f.RequestedBy, &f.StartedAt, &f.FinishedAt,
 		&f.AcceptedBy, &f.AcceptedAt, &snapshot, &f.Verdict,
 		&f.Stale, &f.RerunReason, &rerunOf, &f.NeedsReview, &f.ReviewSkipReason,
@@ -460,6 +471,9 @@ func scanFinding(row pgx.Row) (*Finding, error) {
 	}
 	if rerunOf != nil {
 		f.RerunOf = *rerunOf
+	}
+	if incidentID != nil {
+		f.IncidentID = *incidentID
 	}
 	_ = json.Unmarshal(evidence, &f.Evidence)
 	_ = json.Unmarshal(snapshot, &f.AlertSnapshot)
@@ -508,9 +522,32 @@ func scanFinding(row pgx.Row) (*Finding, error) {
 // 为什么在这里算而不是让前端做：前端拿到的是一个数组，它可以自己两两比较。
 // 但那意味着同样的逻辑要在前端再写一遍（还容易写成「和最新比」而不是
 // 「和上一次比」）。服务端本来就握有完整序列，顺手算掉。
+//
+// 只看**工单级**调查（incident_id IS NULL）：实例级调查的 ticket_id 只是宿主单，
+// 把它列回工单页会带来一个静默陷阱 —— 那页的「采纳」走 Accept（只写这一张单），
+// 于是一次覆盖整组的结论被缩成一张单的根因，页面上看不出区别。
+// 实例级调查只在实例视图（ListByIncident）下可见、在那里采纳。
 func (s *Service) List(ctx context.Context, ticketID string) ([]Finding, error) {
+	return s.listBy(ctx, "ticket_id", ticketID)
+}
+
+// ListByIncident 一个故障实例的全部调查记录（ADR 0002 Q6：实例级入口）。
+//
+// 与 List 同形（最新在前、逐条算 NewRules）：两条入口的页面表现必须一致，
+// 否则「实例上做过几次分析」与「这张单做过几次分析」长得不一样。
+func (s *Service) ListByIncident(ctx context.Context, incidentID string) ([]Finding, error) {
+	return s.listBy(ctx, "incident_id", incidentID)
+}
+
+func (s *Service) listBy(ctx context.Context, col, id string) ([]Finding, error) {
+	// col 只来自上面两个白名单调用点，不是用户输入。
+	extra := ""
+	if col == "ticket_id" {
+		// 工单视图只列工单级调查（见 List 的注释：实例级在工单页会被误采纳）
+		extra = " AND incident_id IS NULL"
+	}
 	rows, err := s.db.Query(ctx, `SELECT `+findingCols+`
-		FROM rca_finding WHERE ticket_id = $1 ORDER BY started_at DESC, id DESC`, ticketID)
+		FROM rca_finding WHERE `+col+` = $1`+extra+` ORDER BY started_at DESC, id DESC`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +604,54 @@ func (s *Service) Trigger(ctx context.Context, ticketID, actor string) (string, 
 	return id, nil
 }
 
+// TriggerIncident 手动触发一次**实例级**调查（ADR 0002 Q6）。
+//
+// 一次分析覆盖该实例下全部成员工单的告警，不按工单重复跑。
+// 落库仍挂在一张宿主单上（该实例下最早那张未关闭的单），因为调查的其余
+// 机制（重跑/待复核/自愈/症状反推）全都按「一条 finding 挂一张工单」写的；
+// IncidentID 标记它的覆盖面是整组（见迁移 0062 的理由）。
+//
+// 防连点靠 rca_incident_active_uniq（同实例同时只允许一条活跃调查）。
+func (s *Service) TriggerIncident(ctx context.Context, incidentID, actor string) (string, error) {
+	if !s.Enabled() {
+		return "", ErrDisabled
+	}
+	if strings.TrimSpace(incidentID) == "" {
+		return "", ErrNotFound
+	}
+	var host string
+	err := s.db.QueryRow(ctx, `
+		SELECT id::text FROM core_tickets
+		WHERE incident_id = $1::uuid AND status <> 'closed'
+		ORDER BY created_at, id
+		LIMIT 1`, incidentID).Scan(&host)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// 没有未关闭的工单 = 这个实例没有可以分析的告警载体
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	id, err := s.triggerScoped(ctx, host, incidentID, "manual", actor, 0)
+	if err != nil {
+		return id, err
+	}
+	// 人点「重新分析」= 回应了「结论待复核」，把这组上已有的标记清掉
+	// （口径同 Trigger：清的是已有的，不是刚新建的那条）。
+	if _, e := s.db.Exec(ctx, `
+		UPDATE rca_finding SET needs_review = false
+		WHERE incident_id = $1 AND needs_review = true`, incidentID); e != nil {
+		logx.Error("清除待复核标记失败", "err", e, "incident", incidentID)
+	}
+	return id, nil
+}
+
 func (s *Service) trigger(ctx context.Context, ticketID, trigger, actor string, delay time.Duration) (string, error) {
+	return s.triggerScoped(ctx, ticketID, "", trigger, actor, delay)
+}
+
+// triggerScoped 是 trigger 的实现：incidentID 非空即实例级调查（覆盖整组）。
+func (s *Service) triggerScoped(ctx context.Context, ticketID, incidentID, trigger, actor string, delay time.Duration) (string, error) {
 	if !s.Enabled() {
 		return "", ErrDisabled
 	}
@@ -601,14 +685,18 @@ func (s *Service) trigger(ctx context.Context, ticketID, trigger, actor string, 
 	// 下一轮 rerunDue 就会判成 anchorUp = true —— 手动重跑刚出来的结论立刻
 	// 被标「待复核」，值班人点「重新分析」又触发同样的循环。
 	// 判据是「与这次调查看到的比」，所以每一条新建的调查都得记下它看到的基准。
+	//
+	// incident_id：空串转 NULL —— 唯一索引 rca_active_uniq 只看 ticket_id，
+	// 而 rca_incident_active_uniq 带 `WHERE incident_id IS NOT NULL`，
+	// 插空串会直接报 uuid 语法错误（不是撞唯一键）。
 	err = s.db.QueryRow(ctx, `
-		INSERT INTO rca_finding (ticket_id, trigger, model, requested_by, status, not_before, started_at,
-		                         anchor_up_seen)
-		VALUES ($1, $2, $3, $4, 'pending', $5, now(),
+		INSERT INTO rca_finding (ticket_id, incident_id, trigger, model, requested_by, status, not_before,
+		                         started_at, anchor_up_seen)
+		VALUES ($1, $6, $2, $3, $4, 'pending', $5, now(),
 		        COALESCE((SELECT anchor_up_count FROM core_incidents i
-		                  WHERE i.id = (SELECT t.incident_id FROM core_tickets t WHERE t.id = $1)), 0))
+		                  WHERE i.id = NULLIF($6::text, '')::uuid), 0))
 		RETURNING id::text`,
-		ticketID, trigger, s.cfg.Model, actor, notBefore).Scan(&id)
+		ticketID, trigger, s.cfg.Model, actor, notBefore, nullableText(incidentID)).Scan(&id)
 	if err != nil {
 		// 唯一索引冲突 = 已经有调查在排队或在跑。
 		// 手动触发时把排队中的那条提升为立即，而不是干等它到期——
@@ -617,10 +705,16 @@ func (s *Service) trigger(ctx context.Context, ticketID, trigger, actor string, 
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			if trigger == "manual" {
 				var promoted string
+				// 实例级调查的活跃键是 incident_id，不能按 ticket_id 找
+				// （同一张宿主单上可能有别的工单级调查在排队）。
+				scopeCol, scopeVal := "ticket_id", ticketID
+				if incidentID != "" {
+					scopeCol, scopeVal = "incident_id", incidentID
+				}
 				if e := s.db.QueryRow(ctx, `
 					UPDATE rca_finding SET not_before = now(), trigger = 'manual', requested_by = $2
-					WHERE ticket_id = $1 AND status = 'pending'
-					RETURNING id::text`, ticketID, actor).Scan(&promoted); e == nil {
+					WHERE `+scopeCol+` = $1 AND status = 'pending'
+					RETURNING id::text`, scopeVal, actor).Scan(&promoted); e == nil {
 					return promoted, nil
 				}
 			}
@@ -629,6 +723,14 @@ func (s *Service) trigger(ctx context.Context, ticketID, trigger, actor string, 
 		return "", err
 	}
 	return id, nil
+}
+
+// nullableText 空串转 NULL（用于可空的 uuid 列：插空串是语法错误而非 NULL）。
+func nullableText(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
 }
 
 // StartWorker 启动排队任务的执行循环。进程重启不丢任务：状态在库里。
@@ -696,7 +798,7 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 	}()
 }
 
-// enqueueNew 给「还没有任何调查记录」的新工单排上自动调查。
+// enqueueNew 给「还没有任何调查记录」的新工单 / 新故障实例排上自动调查。
 //
 // 不在建单路径里做：建单发生在 alertd 进程，那里不该懂 RCA 的策略
 // （级别门槛、排队延迟、模型名）。放这里，改策略只动 rcad 一处，
@@ -704,6 +806,12 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 //
 // 只对「从没有过调查」的单入队：手动查过的单不再自动补一遍，
 // 免得值班人刚看完结论又被一次自动重跑覆盖注意力。
+//
+// 两段式（ADR 0002 Q6：RCA 按实例整组一次）：
+//  1. 先按**实例**入队（incident_id 非空，挂宿主单）：一次调查覆盖整组；
+//  2. 再补**不在实例里**的工单（手工单/未分组单），以及「实例级没入队但
+//     单张单够格」的兜底。第 2 步排除已有实例级 finding 的实例 —— 否则
+//     同一次故障会被跑两遍（实例级 + 每张单各一次），结论互相打架。
 func (s *Service) enqueueNew(ctx context.Context) {
 	if !s.Enabled() {
 		return
@@ -712,7 +820,46 @@ func (s *Service) enqueueNew(ctx context.Context) {
 	if len(sevs) == 0 {
 		return
 	}
+	// 1) 实例级：一次故障只查一次。
+	//
+	// 宿主单（最早那张未关闭的告警单）用来承载 finding 的 ticket_id（NOT NULL），
+	// 级别门槛看它；没有未关闭告警单的实例跳过（没有可调查的载体）。
 	tag, err := s.db.Exec(ctx, `
+		INSERT INTO rca_finding (ticket_id, incident_id, trigger, model, status,
+		                         not_before, started_at, anchor_up_seen)
+		SELECT h.id, i.id, 'auto', $1, 'pending',
+		       now() + CASE WHEN h.severity = 'S1' THEN interval '0'
+		                    ELSE make_interval(secs => $2::double precision) END,
+		       now(),
+		       COALESCE(i.anchor_up_count, 0)
+		FROM core_incidents i
+		JOIN LATERAL (
+			SELECT t.id, t.severity
+			FROM core_tickets t
+			WHERE t.incident_id = i.id AND t.status <> 'closed' AND t.source = 'alert'
+			ORDER BY t.created_at, t.id
+			LIMIT 1
+		) h ON true
+		WHERE i.status <> 'closed'
+		  AND h.severity = ANY($3)
+		  -- 只看最近 30 分钟（同工单级的理由：避免首次上线回填历史）
+		  AND i.updated_at > now() - interval '30 minutes'
+		  AND NOT EXISTS (
+			SELECT 1 FROM rca_finding f WHERE f.incident_id = i.id
+		  )
+		ORDER BY i.updated_at DESC
+		LIMIT 20
+		ON CONFLICT DO NOTHING`, s.cfg.Model, int(s.cfg.Delay.Seconds()), sevs)
+	if err != nil {
+		logx.Error("实例级自动入队失败", "err", err)
+	} else if n := tag.RowsAffected(); n > 0 {
+		logx.Infof("实例级自动入队 %d 个故障实例（级别门槛 %s，延迟 %s）",
+			n, s.cfg.MinSeverity, s.cfg.Delay)
+	}
+
+	// 2) 工单级：不在实例里的单，以及实例级没入队（比如实例超出 30 分钟窗口
+	//    但单刚建）的兜底。
+	tag, err = s.db.Exec(ctx, `
 		INSERT INTO rca_finding (ticket_id, trigger, model, status, not_before, started_at, anchor_up_seen)
 		SELECT t.id, 'auto', $1, 'pending',
 		       now() + CASE WHEN t.severity = 'S1' THEN interval '0'
@@ -731,6 +878,11 @@ func (s *Service) enqueueNew(ctx context.Context) {
 		  -- 代价是 rcad 停机超过 30 分钟的那批单不会自动补——需要时手动点。
 		  AND t.created_at > now() - interval '30 minutes'
 		  AND NOT EXISTS (SELECT 1 FROM rca_finding f WHERE f.ticket_id = t.id)
+		  -- 该单所属实例已有实例级调查 → 整组由那一条覆盖，别再给单张单排一条
+		  AND NOT EXISTS (
+			SELECT 1 FROM rca_finding f
+			WHERE f.incident_id IS NOT NULL AND f.incident_id = t.incident_id
+		  )
 		ORDER BY t.created_at DESC
 		LIMIT 20
 		ON CONFLICT DO NOTHING`, s.cfg.Model, int(s.cfg.Delay.Seconds()), sevs)
@@ -764,15 +916,15 @@ func (s *Service) preparePending(ctx context.Context) {
 			LIMIT 3
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id::text, ticket_id::text`)
+		RETURNING id::text, ticket_id::text, COALESCE(incident_id::text, '')`)
 	if err != nil {
 		return
 	}
-	type job struct{ id, ticketID string }
+	type job struct{ id, ticketID, incidentID string }
 	var jobs []job
 	for rows.Next() {
 		var j job
-		if err := rows.Scan(&j.id, &j.ticketID); err != nil {
+		if err := rows.Scan(&j.id, &j.ticketID, &j.incidentID); err != nil {
 			continue
 		}
 		jobs = append(jobs, j)
@@ -786,8 +938,10 @@ func (s *Service) preparePending(ctx context.Context) {
 		//
 		// 失败也保持 prepared_at 已置：规则源临时不可用时这一单就退化成
 		// 按触发时间判断，下轮重试只会反复查同一批失败的规则。
+		//
+		// 实例级调查反推整组告警的起点（不是宿主单那几条）。
 		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		s.ResolveSymptomStart(rctx, j.ticketID)
+		s.resolveSymptomStartScoped(rctx, j.ticketID, j.incidentID)
 		cancel()
 	}
 }
@@ -805,16 +959,16 @@ func (s *Service) runDue(ctx context.Context) {
 		UPDATE rca_finding f
 		SET status = 'running', started_at = now()
 		FROM due WHERE f.id = due.id
-		RETURNING f.id::text, f.ticket_id::text`)
+		RETURNING f.id::text, f.ticket_id::text, COALESCE(f.incident_id::text, '')`)
 	if err != nil {
 		logx.Error("领取待执行的根因分析失败", "err", err)
 		return
 	}
-	type job struct{ id, ticketID string }
+	type job struct{ id, ticketID, incidentID string }
 	var jobs []job
 	for rows.Next() {
 		var j job
-		if err := rows.Scan(&j.id, &j.ticketID); err != nil {
+		if err := rows.Scan(&j.id, &j.ticketID, &j.incidentID); err != nil {
 			logx.Error("读取待执行任务失败", "err", err)
 			break
 		}
@@ -822,27 +976,38 @@ func (s *Service) runDue(ctx context.Context) {
 	}
 	rows.Close()
 	for _, j := range jobs {
-		go s.run(j.id, j.ticketID)
+		go s.run(j.id, j.ticketID, j.incidentID)
 	}
 }
 
 // run 组装证据 → 调模型 → 落结果。全程不返回错误（失败写进记录）。
-func (s *Service) run(findingID, ticketID string) {
+//
+// incidentID 非空 = 实例级调查（ADR 0002 Q6）：证据包取该实例下全部成员工单的告警，
+// 时间线写回实例下的所有未关闭工单（而不是宿主那一张）。
+func (s *Service) run(findingID, ticketID, incidentID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Timeout+30*time.Second)
 	defer cancel()
 	started := time.Now()
+
+	// 留痕落点：实例级调查写整组时间线，工单级写那一张单。
+	note := func(kind, body string) {
+		if incidentID != "" {
+			_ = s.tickets.IncidentSystemEventAs(ctx, incidentID, kind, "根因分析", body)
+			return
+		}
+		_ = s.tickets.SystemEvent(ctx, ticketID, kind, body)
+	}
 
 	fail := func(msg string) {
 		_, _ = s.db.Exec(ctx, `
 			UPDATE rca_finding SET status='failed', error=$2, duration_ms=$3, finished_at=now()
 			WHERE id=$1`, findingID, msg, time.Since(started).Milliseconds())
 		// 失败也进时间线：否则用户只看到「调查中」一直不结束，不知道为什么
-		_ = s.tickets.SystemEvent(ctx, ticketID, "rca_failed",
-			"根因分析未完成："+truncate(msg, 120))
-		logx.Infof("根因分析失败 ticket=%s finding=%s: %s", ticketID, findingID, msg)
+		note("rca_failed", "根因分析未完成："+truncate(msg, 120))
+		logx.Infof("根因分析失败 ticket=%s finding=%s incident=%s: %s", ticketID, findingID, incidentID, msg)
 	}
 
-	ask, meta, alerts, err := s.buildAsk(ctx, ticketID)
+	ask, meta, alerts, err := s.buildAskScoped(ctx, ticketID, incidentID)
 	if err != nil {
 		fail("组装证据失败：" + err.Error())
 		return
@@ -902,7 +1067,13 @@ func (s *Service) run(findingID, ticketID string) {
 	var remediationStatus string
 	if plan != nil && (plan.Eligible || len(plan.Actions) > 0) {
 		remediationJSON, _ = json.Marshal(plan)
-		if plan.Eligible && len(plan.Actions) > 0 {
+		// 实例级调查不进入 proposed（自愈审批待支持）：
+		// 审批入口按单张工单校验（GetFinding(ticketID, findingID)），
+		// 而实例级 finding 的 ticket_id 只是宿主单 —— 放它进 proposed，
+		// 人批了之后结算只改宿主单（SetRootCause/Resolve 都按 ticketID），
+		// 其余成员工单不被处理，页面上还看不出区别（静默缩窄）。
+		// 提案本身仍落 remediation JSON 供人看；补齐整组结算后再放开。
+		if plan.Eligible && len(plan.Actions) > 0 && incidentID == "" {
 			remediationStatus = RemediationProposed
 		}
 	}
@@ -919,19 +1090,23 @@ func (s *Service) run(findingID, ticketID string) {
 
 	body := fmt.Sprintf("根因分析完成（%s，%d 条工具调用，耗时 %.0fs）",
 		s.cfg.Model, res.toolCallCount(), time.Since(started).Seconds())
-	_ = s.tickets.SystemEvent(ctx, ticketID, "rca", body)
-	logx.Infof("根因分析完成 ticket=%s finding=%s 耗时=%s", ticketID, findingID, time.Since(started))
+	if incidentID != "" {
+		body += "\n本次分析覆盖该故障实例下的全部成员工单的告警。"
+	}
+	note("rca", body)
+	logx.Infof("根因分析完成 ticket=%s finding=%s incident=%s 耗时=%s",
+		ticketID, findingID, incidentID, time.Since(started))
 
 	// 跑完看一圈：跑的过程中证据又变了就补一次（场景 C 的下半段）。
 	// 放在最后：补跑失败不该影响已经写好的结果。
-	s.makeUpIfStale(ctx, findingID, ticketID)
+	s.makeUpIfStale(ctx, findingID, ticketID, incidentID)
 }
 
 // makeUpIfStale 检查这条调查是不是在跑的过程中被标了 stale，是就补一次。
 //
 // accepted 要现查：调查刚写完成，人在这一瞬间可能已经点了「采纳」——
 // 那种情况补跑等于推翻人的决定，makeUpStale 会转成标待复核。
-func (s *Service) makeUpIfStale(ctx context.Context, findingID, ticketID string) {
+func (s *Service) makeUpIfStale(ctx context.Context, findingID, ticketID, incidentID string) {
 	var stale, accepted bool
 	if err := s.db.QueryRow(ctx, `
 		SELECT stale, accepted_at IS NOT NULL FROM rca_finding WHERE id = $1`,
@@ -941,7 +1116,7 @@ func (s *Service) makeUpIfStale(ctx context.Context, findingID, ticketID string)
 	if !stale {
 		return
 	}
-	s.makeUpStale(ctx, findingID, ticketID, accepted)
+	s.makeUpStale(ctx, findingID, ticketID, incidentID, accepted)
 }
 
 // Accept 把某条候选根因采纳为工单的根因结论。
@@ -949,12 +1124,42 @@ func (s *Service) makeUpIfStale(ctx context.Context, findingID, ticketID string)
 // 这是一个显式的人工动作：写 ticket.root_cause + 记事件。不做成「自动填」——
 // 模型给的是线索，不是结论。
 func (s *Service) Accept(ctx context.Context, ticketID, findingID, email, name string) error {
+	return s.acceptScoped(ctx, ticketID, "", findingID, email, name)
+}
+
+// AcceptIncident 采纳一条**实例级**调查的候选根因（ADR 0002 Q6）。
+//
+// 结论写回该实例下全部未关闭工单（SetRootCauseByIncident）：一次实例级调查
+// 的结论是「这次故障的原因」，值班从任意一张单点进去都该读到同一个原因。
+func (s *Service) AcceptIncident(ctx context.Context, incidentID, findingID, email, name string) error {
+	return s.acceptScoped(ctx, "", incidentID, findingID, email, name)
+}
+
+func (s *Service) acceptScoped(ctx context.Context, ticketID, incidentID, findingID, email, name string) error {
 	f, err := s.get(ctx, findingID)
 	if err != nil {
 		return err
 	}
-	if f.TicketID != ticketID {
+	// 归属校验：实例入口要确认这条调查确实是本实例的，工单入口确认是本单的。
+	// 宽松一点（只看 finding 存在）等于允许拿 A 实例的结论写到 B 实例上。
+	if incidentID != "" {
+		if f.IncidentID != incidentID {
+			// 工单级调查（IncidentID 为空）在实例入口被拿来采纳：
+			// 报「作用域不对」而不是「不存在」—— 那条记录确实在，只是
+			// 归属另一张单/另一套口径（见 ErrScopeMismatch）。
+			if f.IncidentID == "" {
+				return ErrScopeMismatch
+			}
+			return ErrNotFound
+		}
+	} else if f.TicketID != ticketID {
 		return ErrNotFound
+	}
+	// 反过来的静默缩窄：工单入口不能采纳实例级调查 —— 那会把「覆盖整组」的
+	// 结论只写到这一张单上，其余成员工单还是空根因，而页面上看不出区别。
+	// 实例级结论只能在实例视图（AcceptIncident）采纳。
+	if incidentID == "" && f.IncidentID != "" {
+		return ErrScopeMismatch
 	}
 	if f.Status != "done" || strings.TrimSpace(f.Analysis) == "" {
 		return ErrNoConclusion
@@ -976,11 +1181,17 @@ func (s *Service) Accept(ctx context.Context, ticketID, findingID, email, name s
 
 	// 写精简版（结论 + 各条候选），不是 analysis 全文：root_cause 是结论字段，
 	// 全文 900~1400 字会把工单页塞满。全文仍在 rca_finding.analysis。
-	if err := s.tickets.SetRootCause(ctx, ticketID, email, name,
-		condenseAnalysis(f.Analysis, rootCauseChars)); err != nil {
+	rootCause := condenseAnalysis(f.Analysis, rootCauseChars)
+	var writeErr error
+	if incidentID != "" {
+		writeErr = s.tickets.SetRootCauseByIncident(ctx, incidentID, email, name, rootCause)
+	} else {
+		writeErr = s.tickets.SetRootCause(ctx, ticketID, email, name, rootCause)
+	}
+	if writeErr != nil {
 		// 撤回占位，让用户可以重试
 		_, _ = s.db.Exec(ctx, `UPDATE rca_finding SET accepted_by='', accepted_at=NULL WHERE id=$1`, findingID)
-		return err
+		return writeErr
 	}
 	return nil
 }

@@ -86,19 +86,31 @@ func (s *Server) fetchDependencies(ctx context.Context) ([]appDependency, []stri
 	var errs []string
 
 	out := make([]appDependency, 0, 32)
+	// dep_id 的取值必须与告警侧 depOf 同口径（ADR 0002 决定二）：
+	// middleware_id 优先（稳定逻辑 id），缺失时退到 instance（exporter 抓取地址）。
+	// 两边不同值会让证据门 Either「Known=true 但没人连 → 直接挡掉」或
+	// 「Known=false → 降级放行」，两种都不对。
+	depID := func(m map[string]string) string {
+		if v := strings.TrimSpace(m["middleware_id"]); v != "" {
+			return v
+		}
+		return strings.TrimSpace(m["instance"])
+	}
+
 	// PG：按 instance + application_name 聚合连接数。
-	// instance 的取值与中间件清单一致（exporter 的 instance 标签），
-	// 所以 dep_id 能直接与「资产 · 中间件」列表对上。
+	// 查询里必须带上 middleware_id（可能没有——_ 用 by 拆不了，改用全标签再取），
+	// 所以按 instance/application_name/middleware_id 三列聚合（多了不影响行数，
+	// 同一 instance 的 middleware_id 恒定）。
 	if samples, err := s.vm.query(ctx,
-		`sum by (instance, application_name) (pg_stat_activity_count)`); err == nil {
+		`sum by (instance, middleware_id, application_name) (pg_stat_activity_count)`); err == nil {
 		for _, x := range samples {
 			app := normalizeAppName(x.Metric["application_name"])
-			inst := x.Metric["instance"]
-			if app == "" || inst == "" || x.Value <= 0 {
+			id := depID(x.Metric)
+			if app == "" || id == "" || x.Value <= 0 {
 				continue
 			}
 			out = append(out, appDependency{
-				AppID: app, DepKind: "postgresql", DepID: inst,
+				AppID: app, DepKind: "postgresql", DepID: id,
 				Conns: x.Value, Source: "pg_stat_activity",
 			})
 		}
@@ -109,15 +121,15 @@ func (s *Server) fetchDependencies(ctx context.Context) ([]appDependency, []stri
 	// Redis 没有 application_name（不是连接级元数据），退一步用 exporter 的
 	// served_app 静态标签 —— 可靠性差一档，所以 source 如实标注。
 	if samples, err := s.vm.query(ctx,
-		`sum by (instance, served_app) (redis_connected_clients)`); err == nil {
+		`sum by (instance, middleware_id, served_app) (redis_connected_clients)`); err == nil {
 		for _, x := range samples {
 			app := normalizeAppName(x.Metric["served_app"])
-			inst := x.Metric["instance"]
-			if app == "" || inst == "" {
+			id := depID(x.Metric)
+			if app == "" || id == "" {
 				continue
 			}
 			out = append(out, appDependency{
-				AppID: app, DepKind: "redis", DepID: inst,
+				AppID: app, DepKind: "redis", DepID: id,
 				Conns: x.Value, Source: "exporter_label",
 			})
 		}

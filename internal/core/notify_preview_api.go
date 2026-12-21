@@ -87,6 +87,12 @@ func sampleNotifyMessage(kind notify.Kind, severity string) notify.Message {
 	case notify.KindResolved:
 		m.Title = "已恢复 · pg-prod-01 连接打满"
 		m.Body = "pg-prod-01 已恢复，受影响的 3 个应用应随之恢复。"
+	case notify.KindClosed:
+		// 收口：现象已消失、工单全部关闭或拆空（ADR 0001 §4 / ADR 0002 决定三）。
+		// 与 resolved 是两个时刻 —— 正文不能写"已恢复"，那是上一条的事。
+		m.Title = "已收口 · pg-prod-01 连接打满"
+		m.Body = "pg-prod-01 已收口（工单全部关闭或已拆空），这件事可以结束了，可安排复盘。"
+		m.Affected = nil // 收工通知不重复列影响面，复盘时去实例页看
 	case notify.KindClaimRequest:
 		// 申请接手是唯一一条发往**一线值班**的 研发 → 运维 通知：
 		// RootName 是工单号 + 标题（不是实例名），URL 指向工单页。

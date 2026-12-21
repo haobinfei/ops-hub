@@ -6,8 +6,10 @@ package incident
 //   - Decide 只读（查活实例 + 算决策），可以在事务外跑，也可以只用于回放
 //   - Apply  才写库，且只有 create / merge 两种动作
 //
-// 并发：merge_key 上有「未关闭唯一」部分索引，建表用 ON CONFLICT ... WHERE 兜住
-// 两个 worker 同时给同一键建实例的情况 —— 不能靠先查后插，那是竞态。
+// 并发：merge_key 上**没有**唯一索引了（0060 删除，ADR 0002 Q5）。同键建组靠
+// 事务内 advisory lock（按 merge_key 哈希取锁）+ 锁内重查保证不双写 —— 不能靠
+// 先查后插，那是竞态；也不能靠 ON CONFLICT upsert，那个写法会把"resolved 占键时
+// 的新告警"静默吞成 alert_count+1、状态却仍是 resolved。
 
 import (
 	"context"
@@ -70,15 +72,19 @@ type Resolved struct {
 	AnchorUp   bool
 	AnchorFrom string
 	AnchorTo   string
+	// Round 是这次故障的代际（第几轮）。复发新建一组时 +1，
+	// 进通知去重键（ADR 0001 障碍 1 / ADR 0002 Q3）。
+	Round int
+	// Recur 表示这个组是「此前已恢复、现在又回来」的复发，而不是全新的第一次。
+	Recur bool
 }
 
 // Resolve 给定告警算出 incident 并落库。
 //
-// ambiguous 时返回零值（ID 为空）—— 平局不该硬挑，调用方按"无归属建单"处理，
-// 人工在页面上消歧。
+// 平局时不再返回空值：引擎已改为新建一组（ADR 0002 Q2）。只有库出错才返回零值。
 //
-// 返回值带上父子关系（PRD 05 §#2）：通知层需要知道"我这次是父还是子"
-// 才能执行「只发父、抑制子」。让它自己查库反推等于把判据写第二遍。
+// 返回值带上父子关系与代际号：通知层据此决定发哪一类通知（ADR 0002 Q3：
+// 父子各自通知，不再有抑制分支）。让它自己查库反推等于把判据写第二遍。
 func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (Resolved, error) {
 	alert := Alert{Class: in.Class, Dims: in.Dims, Scope: in.Scope, Dep: in.Dep,
 		Rule: in.Rule, At: in.At, Fingerprint: in.Fingerprint, Event: in.Event}
@@ -87,11 +93,13 @@ func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (Resolved, error) 
 		return Resolved{}, err
 	}
 	if d.Action == ActionAmbiguous {
-		logx.Ctx(ctx).Warn("归并平局，留人工消歧", "rule", in.Rule, "class", in.Class,
+		// 兜底：引擎现已不再产出 ambiguous（平局改为新建一组，ADR 0002 Q2）。
+		// 万一有别的实现产出了它，也按"新建一组"处理，绝不静默丢单。
+		logx.Ctx(ctx).Warn("归并平局，按新建一组处理", "rule", in.Rule, "class", in.Class,
 			"candidates", d.Candidates, "reason", d.Reason)
-		return Resolved{}, nil
+		d.Action = ActionCreate
 	}
-	id, err := s.Apply(ctx, alert, d)
+	id, round, recur, err := s.ApplyWithMeta(ctx, alert, d)
 	if err != nil {
 		return Resolved{}, err
 	}
@@ -101,6 +109,7 @@ func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (Resolved, error) 
 		ParentIDs:  d.LinkParents,
 		ChildIDs:   d.LinkChildren,
 		AnchorUp:   d.AnchorUp, AnchorFrom: d.AnchorFrom, AnchorTo: d.AnchorTo,
+		Round: round, Recur: recur,
 	}
 	if d.Action == ActionCreate {
 		logx.Ctx(ctx).Info("新建故障实例", "incident", id, "class", in.Class,
@@ -147,16 +156,38 @@ func (s *Store) Decide(ctx context.Context, in Alert) (Decision, error) {
 // 留下一个**看起来正常、实际没有父子**的实例 —— 而这种缺失在页面上是隐形的
 // （它只是没有"共同根因"那一块，与"这次故障确实只有一个实例"长得一样）。
 func (s *Store) Apply(ctx context.Context, in Alert, d Decision) (string, error) {
+	id, _, _, err := s.ApplyWithMeta(ctx, in, d)
+	return id, err
+}
+
+// ApplyWithMeta 同 Apply，额外返回本轮的代际号与是否复发（ADR 0002 Q3）。
+//
+// 代际号来自 core_incidents.round；复发判定 = 同一 merge_key 在时间窗内
+// 存在过 status='resolved' 的旧组（「已恢复又回来」），此时新组的 round = 旧组 max(round)+1。
+// 它进通知去重键，解决「同一实例第二次 firing 被永久丢弃」（ADR 0001 障碍 1）。
+func (s *Store) ApplyWithMeta(ctx context.Context, in Alert, d Decision) (string, int, bool, error) {
 	switch d.Action {
 	case ActionCreate:
 		return s.create(ctx, in, d)
 	case ActionMerge:
-		return d.IncidentID, s.touch(ctx, in, d)
+		return d.IncidentID, s.roundOf(ctx, d.IncidentID), false, s.touch(ctx, in, d)
 	case ActionAmbiguous:
-		return "", nil
+		return "", 0, false, nil
 	default:
-		return "", fmt.Errorf("未知决策动作 %q", d.Action)
+		return "", 0, false, fmt.Errorf("未知决策动作 %q", d.Action)
 	}
+}
+
+// roundOf 读实例当前代际号；读不到（库不可用/单测）回退 1。
+func (s *Store) roundOf(ctx context.Context, id string) int {
+	if s.pool == nil || id == "" {
+		return 1
+	}
+	var n int
+	if err := s.pool.QueryRow(ctx, `SELECT round FROM core_incidents WHERE id = $1::uuid`, id).Scan(&n); err != nil || n <= 0 {
+		return 1
+	}
+	return n
 }
 
 func (s *Store) live(ctx context.Context) ([]Incident, error) {
@@ -182,14 +213,23 @@ func (s *Store) live(ctx context.Context) ([]Incident, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) create(ctx context.Context, in Alert, d Decision) (string, error) {
+// create 新建一组实例。
+//
+// ADR 0002 Q5：去掉了 core_incidents_live_key 唯一索引与 ON CONFLICT 的 upsert 语义
+// （那个 upsert 只 alert_count+1、不改 status，于是"resolved 占着键"时重开实际没发生）。
+// 并发安全改为：同一 merge_key 的建组在事务内取 advisory lock，再在锁内**重查一次**
+// —— 另一个 worker 刚建好同一个键的实例就并入它（走 touch），不再静默 upsert。
+//
+// 同时算「复发」：同键在时间窗内存在过 status='resolved' 的旧组 → 这是复发，
+// 新组 round = 旧组 max(round)+1、recur_count=1（进通知去重键，跨轮必发）。
+func (s *Store) create(ctx context.Context, in Alert, d Decision) (string, int, bool, error) {
 	dims, err := json.Marshal(in.Dims)
 	if err != nil {
-		return "", err
+		return "", 0, false, err
 	}
 	decision, err := json.Marshal(d)
 	if err != nil {
-		return "", err
+		return "", 0, false, err
 	}
 	level := anchorLevel(in)
 	scope := in.Scope
@@ -199,32 +239,84 @@ func (s *Store) create(ctx context.Context, in Alert, d Decision) (string, error
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return "", err
+		return "", 0, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// 同键串行化：merge_key 的哈希做 advisory lock（xact 级，事务结束自动释放）。
+	// 没有唯一索引兜底后，这里是唯一能防两个 worker 同时建同键双写的地方。
+	if d.MergeKey != "" {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "incident:"+d.MergeKey); err != nil {
+			return "", 0, false, fmt.Errorf("取 merge_key 锁失败: %w", err)
+		}
+	}
+
+	// 锁内重查：另一个 worker 可能刚建好同一个键的活实例 → 并入它，不再 upsert。
+	if d.MergeKey != "" {
+		var liveID string
+		err := tx.QueryRow(ctx, `
+			SELECT id::text FROM core_incidents
+			WHERE merge_key = $1 AND status = 'open'
+			ORDER BY updated_at DESC LIMIT 1`, d.MergeKey).Scan(&liveID)
+		if err == nil && liveID != "" {
+			if err := s.linkIncidents(ctx, tx, liveID, d); err != nil {
+				return "", 0, false, err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE core_incidents
+				SET alert_count = alert_count + 1, updated_at = now(), merge_decision = $2
+				WHERE id = $1::uuid`, liveID, decision); err != nil {
+				return "", 0, false, err
+			}
+			var round int
+			_ = tx.QueryRow(ctx, `SELECT round FROM core_incidents WHERE id = $1::uuid`, liveID).Scan(&round)
+			if round <= 0 {
+				round = 1
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return "", 0, false, err
+			}
+			logx.Ctx(ctx).Info("并发建组撞同键，已并入既有实例", "incident", liveID, "merge_key", d.MergeKey)
+			return liveID, round, false, nil
+		}
+	}
+
+	// 复发判定：同键在时间窗内有过 resolved 的旧组（"已恢复又回来"）。
+	round, recur := 1, false
+	if d.MergeKey != "" {
+		var prevRound int
+		var prevID string
+		err := tx.QueryRow(ctx, `
+			SELECT id::text, round FROM core_incidents
+			WHERE merge_key = $1 AND status = 'resolved'
+			  AND updated_at >= now() - make_interval(secs => $2)
+			ORDER BY round DESC LIMIT 1`, d.MergeKey, int(s.engine.windowFor(in).Seconds())).Scan(&prevID, &prevRound)
+		if err == nil && prevRound > 0 {
+			round = prevRound + 1
+			recur = true
+		}
+	}
+	recurCount := 0
+	if recur {
+		recurCount = 1
+	}
+
 	var id string
-	// ON CONFLICT (merge_key) WHERE status <> 'closed'：部分唯一索引要带同样的谓词；
-	// 冲突说明另一个 worker 刚建好同一个键的实例，改为并入它。
 	err = tx.QueryRow(ctx, `
-		INSERT INTO core_incidents (fault_class, anchor_level, dims, merge_key, scope, merge_decision)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (merge_key) WHERE status <> 'closed' DO UPDATE
-		SET alert_count = core_incidents.alert_count + 1,
-		    updated_at = now(),
-		    merge_decision = EXCLUDED.merge_decision
+		INSERT INTO core_incidents (fault_class, anchor_level, dims, merge_key, scope, merge_decision, round, recur_count)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id::text`,
-		in.Class, level, dims, d.MergeKey, scope, decision).Scan(&id)
+		in.Class, level, dims, d.MergeKey, scope, decision, round, recurCount).Scan(&id)
 	if err != nil {
-		return "", fmt.Errorf("建 incident 失败: %w", err)
+		return "", 0, false, fmt.Errorf("建 incident 失败: %w", err)
 	}
 	if err := s.linkIncidents(ctx, tx, id, d); err != nil {
-		return "", err
+		return "", 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", err
+		return "", 0, false, err
 	}
-	return id, nil
+	return id, round, recur, nil
 }
 
 // linkIncidents 把引擎算出的父子关系落进 core_incident_links。

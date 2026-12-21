@@ -228,8 +228,9 @@ type SplitPlan struct {
 //
 // 收口用 status='closed' 而不是 'resolved'：'resolved' 仍会参与
 // live() 的候选（那是"已恢复但可能复发"的正常态，被复发的告警并进去是对的）；
-// 而空实例是"这个实例不该存在"，必须退场，closed 的谓词
-// （唯一索引 WHERE status <> 'closed'）才允许同键重建新实例。
+// 而空实例是"这个实例不该存在"，必须退场为 closed，live() 才不会把它
+// 当成候选宿主（ADR 0002 Q5 已去掉 core_incidents_live_key 唯一索引，
+// 这里靠的是 live() 的 status='open' 谓词，不是索引）。
 func ShouldCloseIncident(remaining int) bool {
 	return remaining <= 0
 }
@@ -270,8 +271,8 @@ type MergeBackPlan struct {
 	OrigIncidentID string
 	// TargetIncidentID 是实际并进去的实例。与原实例**不一定是同一个**：
 	// 原实例拆空后已收口（closed），此时同 merge_key 可能已经另建了一个
-	// 新实例（部分唯一索引 WHERE status <> 'closed' 只约束"未关闭"），
-	// 并到那个新实例才是正确的宿主。见 PlanMergeBack 的注释。
+	// 新实例（同键未关闭实例不再唯一，ADR 0002 Q5），并到那个新实例
+	// 才是正确的宿主。见 PlanMergeBack 的注释。
 	TargetIncidentID string
 	// TargetIsOrig 目标就是原实例（true）还是同键的新实例（false）。
 	// 页面要照实显示"并回了哪个实例"，否则人以为复原了、其实进了别的实例。
@@ -315,18 +316,19 @@ const (
 //	原实例已 closed（不占唯一槽位）    → 重开原实例
 //	原实例不存在                       → 拒绝（见 MergeBackRefuseOrigGone）
 //
-// **为什么要区分 resolved 与 closed**：部分唯一索引是
-// `(merge_key) WHERE status <> 'closed'` —— 占位的是**非 closed**，
-// 而 resolved 也算"未关闭"（它是"已恢复但可能复发"的正常态，见
-// ShouldCloseIncident 的注释）。所以 resolved 的实例仍然占着槽位：
-// 它既不会出现在"同键新实例"里，也需要被重开才能接收新告警。
+// **为什么要区分 resolved 与 closed**：resolved 是"已恢复但可能复发"的正常态
+// （见 ShouldCloseIncident 的注释）；closed 是人收口。resolved 的旧实例仍占着
+// 「同键最新记录」的位置（合并侧 live() 只看 open，读侧按未关闭查），
+// 需要被重开才能接收新告警。
 //
 // **为什么不一律重开原实例**：原实例被 closed 收口后，同键的下一条告警会
 // **正常地建出一个新实例**（这是设计一部分，不是异常）。此时硬去重开原实例
-// 会直接撞唯一索引报错；就算绕开（比如先关掉新的），也会把"人并回"变成
-// "人顺手删掉了一个正常实例" —— 而那个新实例下的单不会跟着走，
-// 它们会凭空失去所属实例。并进已存在的新实例才是语义正确的那件事：
-// 它们本就是同一个故障。
+// 会让同键出现两个都在跑的组，也会把"人并回"变成"人顺手删掉了一个正常实例"
+// —— 而那个新实例下的单不会跟着走，它们会凭空失去所属实例。
+// 并进已存在的新实例才是语义正确的那件事：它们本就是同一个故障。
+//
+// （ADR 0002 Q5 已去掉 0036 的 core_incidents_live_key 唯一索引，所以「重开原实例」
+// 不再撞唯一索引；上面的取舍依据是语义而不是约束，方案仍未改。）
 func PlanMergeBack(ticketID, curIncidentID, origIncidentID, origStatus, sameKeyLiveID string) MergeBackPlan {
 	p := MergeBackPlan{TicketID: ticketID, OrigIncidentID: strings.TrimSpace(origIncidentID)}
 	if strings.TrimSpace(curIncidentID) != "" {

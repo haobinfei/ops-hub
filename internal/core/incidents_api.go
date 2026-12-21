@@ -58,6 +58,15 @@ type incidentView struct {
 	SplitCount int `json:"split_count,omitempty"`
 	// AnchorUpCount 是锚点升级次数（US-703）：太多说明分诊不准。
 	AnchorUpCount int `json:"anchor_up_count,omitempty"`
+	// RecurCount / Round 是代际（ADR 0002 决定三：与 split/merge_back/anchor_up
+	// 同口径，供展示与复盘）：Round 从 1 起，每复发一次 +1。
+	// `omitempty` 让第一轮的实例不多一个「第 1 轮」的噪音，只有在真的复发过时
+	// 页面才显示「复发第 N 轮」—— 没复发过的实例显示"第 1 轮"等于没说。
+	RecurCount int `json:"recur_count,omitempty"`
+	Round      int `json:"round,omitempty"`
+	// MergeBackCount 是被并回过来的单数（0052）：与 SplitCount 互为反向动作，
+	// 一起看能判断"引擎在这里反复动过"。
+	MergeBackCount int `json:"merge_back_count,omitempty"`
 	// AnchorLabel / AnchorWeak 与 AnchorUpCount 一起由后端下发，理由同 Urgent：
 	// 前端自己维护一张"哪些锚点是弱兜底"的表，迟早与后端的大写字母表漂移
 	// （后端把未知层级如 pod 也算弱兜底，前端那张表不会认）。
@@ -153,6 +162,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		err := s.db.QueryRow(r.Context(), `
 			SELECT i.id::text, i.fault_class, i.anchor_level, i.dims, i.scope, i.status, i.alert_count,
 			       i.opened_at, i.updated_at, i.resolved_at, i.merge_decision, i.escalated_at,
+			       i.recur_count, i.round, i.merge_back_count,
 			       COALESCE((SELECT MIN(t.severity) FROM core_tickets t
 			                 WHERE t.incident_id = i.id AND t.status IN ('open','in_progress')), ''),
 			       (SELECT MAX(t.acknowledged_at) FROM core_tickets t
@@ -162,7 +172,8 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 			FROM core_incidents i WHERE i.id = $1`, incID).
 			Scan(&v.ID, &v.FaultClass, &v.AnchorLevel, &dims, &v.Scope, &v.Status,
 				&v.AlertCount, &v.OpenedAt, &v.UpdatedAt, &v.ResolvedAt, &decision,
-				&v.EscalatedAt, &severity, &ackedAt, &elapsed, &mergeKey)
+				&v.EscalatedAt, &v.RecurCount, &v.Round, &v.MergeBackCount,
+				&severity, &ackedAt, &elapsed, &mergeKey)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "没有这个故障实例")
 			return
@@ -327,6 +338,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 			SELECT i.id::text, i.fault_class, i.anchor_level, i.dims, i.scope, i.status,
 			       i.alert_count, i.opened_at, i.updated_at, i.resolved_at, i.merge_decision,
 			       i.escalated_at, i.split_count, i.anchor_up_count,
+			       i.recur_count, i.round, i.merge_back_count,
 			       COALESCE(t.ticket_count, 0), COALESCE(t.firing_count, 0),
 			       COALESCE(t.severity, ''), COALESCE(t.acked, false),
 			       GREATEST(0, EXTRACT(EPOCH FROM (now() - i.opened_at))::int),
@@ -366,6 +378,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 			if err := rows.Scan(&v.ID, &v.FaultClass, &v.AnchorLevel, &dims, &v.Scope,
 				&v.Status, &v.AlertCount, &v.OpenedAt, &v.UpdatedAt, &v.ResolvedAt, &decision,
 				&v.EscalatedAt, &v.SplitCount, &v.AnchorUpCount,
+				&v.RecurCount, &v.Round, &v.MergeBackCount,
 				&v.TicketCount, &v.FiringCount, &v.Severity, &acked, &elapsed, &ackedAt,
 				&mergeKey, &v.ParentCount, &v.ChildCount); err != nil {
 				logx.Ctx(r.Context()).Error("扫故障实例失败", "err", err)

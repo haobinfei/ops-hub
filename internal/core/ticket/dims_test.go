@@ -48,7 +48,13 @@ func TestDepOf(t *testing.T) {
 		ev   AlertEvent
 		want string
 	}{
-		{"显式中间件标签", AlertEvent{Labels: map[string]string{"middleware_kind": "postgresql", "middleware": "pg-prod-01"}}, "postgresql:pg-prod-01"},
+		// 契约（ADR 0002 决定二）：middleware_id 优先于 middleware / instance / Target
+		{"身份标签 middleware_id", AlertEvent{Labels: map[string]string{
+			"middleware_kind": "postgresql", "middleware_id": "pg"}}, "postgresql:pg"},
+		{"middleware_id 优先于 instance（podIP 会漂）", AlertEvent{Labels: map[string]string{
+			"middleware_kind": "postgresql", "middleware_id": "pg", "instance": "10.1.2.3:9187"}}, "postgresql:pg"},
+		{"旧标签 middleware 兜底", AlertEvent{Labels: map[string]string{
+			"middleware_kind": "postgresql", "middleware": "pg-prod-01"}}, "postgresql:pg-prod-01"},
 		{"按规则名判 PG", AlertEvent{RuleName: "数据库连接打满", Target: "pg-prod-01"}, "postgresql:pg-prod-01"},
 		{"Redis", AlertEvent{RuleName: "Redis 内存不足", Target: "redis-1"}, "redis:redis-1"},
 		{"业务告警不是依赖", AlertEvent{RuleName: "网关 5xx 比例过高", Target: "api"}, ""},
@@ -70,7 +76,13 @@ func TestScopeOf(t *testing.T) {
 		{"集群内资源", AlertEvent{Labels: map[string]string{"cluster": "c1"}}, "cluster:c1"},
 		// 关键：集群外共享资源必须判成 global，否则跨集群合并永远发生不了
 		{"集群外 DB（无 cluster）", AlertEvent{RuleName: "数据库连接打满", Target: "pg-1"}, "global"},
-		{"集群内中间件（有 cluster）", AlertEvent{RuleName: "Redis 内存不足", Target: "r-1", Labels: map[string]string{"cluster": "c1"}}, "cluster:c1"},
+		// ADR 0002 决定二：中间件一律按集群外部处理 —— 带着采集侧 cluster 也必须是 global。
+		// 改造前这里期望 cluster:c1，导致 dep: 路径在生产从未触发（vmagent 的
+		// externalLabels.cluster 给所有序列都打了 cluster）。
+		{"中间件（带 cluster 也是 global）", AlertEvent{RuleName: "Redis 内存不足", Target: "r-1",
+			Labels: map[string]string{"cluster": "c1"}}, "global"},
+		{"中间件身份标签 + cluster 仍是 global", AlertEvent{Labels: map[string]string{
+			"cluster": "k8s-test", "middleware_kind": "postgresql", "middleware_id": "pg"}}, "global"},
 		{"既无 cluster 也无依赖", AlertEvent{RuleName: "网关 5xx 比例过高"}, ""},
 	}
 	for _, c := range cases {

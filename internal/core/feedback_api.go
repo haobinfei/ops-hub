@@ -479,13 +479,30 @@ func (s *Server) splitTicket(ctx context.Context, t *ticket.Ticket, note, by, by
 	//    status='open' 的空实例对下一条同类告警正是最合适的宿主，
 	//    人刚拆走又被并回去，而这次连"并错了"都标不了。
 	//    用 closed 而不是 resolved：resolved 仍参与 live() 候选。
+	//
+	//    收口后发 KindClosed（ADR 0002 决定三 / ADR 0001 §4）：人工拆空
+	//    也算"这件事结束了"，与关单是同一个终点的两条路。captured 用来
+	//    在事务外拼实例名 —— 只查了 status='open' 的才真发生状态转换
+	//    （已 resolved 的空实例被拆空同样是收口，下面一并接住）。
+	var closedClass, closedAnchor string
+	var closedDims []byte
+	closedNow := false
 	if plan.CloseIncident {
-		if _, err := tx.Exec(ctx, `
+		err := tx.QueryRow(ctx, `
 			UPDATE core_incidents SET status='closed', closed_at=now(), updated_at=now()
-			WHERE id = $1::uuid AND status = 'open'`, incID); err != nil {
+			WHERE id = $1::uuid AND status IN ('open','resolved')
+			RETURNING fault_class, anchor_level, dims`, incID).Scan(&closedClass, &closedAnchor, &closedDims)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			// 已经是 closed（并发拆/关）→ 不重复发
+		case err != nil:
 			return nil, err
+		default:
+			closedNow = true
 		}
-	} else if _, err := tx.Exec(ctx, `
+	}
+	if !plan.CloseIncident {
+		if _, err := tx.Exec(ctx, `
 		-- 实例下其他单记一笔：这些单的"关联故障"里少了一个同伴，页面要能解释
 		INSERT INTO core_ticket_events (ticket_id, kind, actor_email, actor_name, body)
 		SELECT id, 'comment', $2, '告警系统',
@@ -493,12 +510,17 @@ func (s *Server) splitTicket(ctx context.Context, t *ticket.Ticket, note, by, by
 		FROM core_tickets
 		WHERE incident_id = $1::uuid AND id <> $4::uuid
 		  AND status IN ('open','in_progress')`,
-		incID, by, fmt.Sprintf("同一实例下的工单已拆出（人工判定不属于本次故障），本单不再与它关联")); err != nil {
-		return nil, err
+			incID, by, fmt.Sprintf("同一实例下的工单已拆出（人工判定不属于本次故障），本单不再与它关联")); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
+	}
+	if closedNow {
+		// 事务已提交才发通知：通知失败不能把已拆出的单打回去。
+		s.notifyClosed(ctx, incID, InstanceTitle(closedClass, closedAnchor, decodeDims(closedDims)), closedClass)
 	}
 	return &splitResult{
 		TicketID: t.ID, IncidentID: incID, Fingerprints: fps,
@@ -675,10 +697,12 @@ func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, note, by, byNa
 	}
 	var liveID string
 	if origKey != "" {
-		// 同 merge_key 且未关闭的那个实例（部分唯一索引保证最多一个）。
+		// 同 merge_key 的未关闭实例（ADR 0002 Q5 去掉了唯一索引，这里不再是「最多一个」，
+		// 取最近更新的一条作为并回目标）。
 		err := tx.QueryRow(ctx, `
 			SELECT id::text FROM core_incidents
-			WHERE merge_key = $1 AND status <> 'closed' LIMIT 1`, origKey).Scan(&liveID)
+			WHERE merge_key = $1 AND status <> 'closed'
+			ORDER BY updated_at DESC LIMIT 1`, origKey).Scan(&liveID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}

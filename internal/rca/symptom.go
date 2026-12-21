@@ -221,34 +221,80 @@ func rangeWindowText(expr string) string {
 // 反推不出来的一律留 NULL——**宁可不给也不给错的**，模型会把错误起点
 // 当事实，比没有起点更糟。
 func (s *Service) ResolveSymptomStart(ctx context.Context, ticketID string) {
+	s.resolveSymptomStartScoped(ctx, ticketID, "")
+}
+
+// resolveSymptomStartScoped 是 ResolveSymptomStart 的作用域版：
+// incidentID 非空时覆盖该实例下全部成员工单的告警（实例级调查的事实包
+// 取的是整组告警，症状起点也必须落在整组上，只算宿主单那几条等于
+// 对同一次故障给出不完整的「最早起点」）。
+func (s *Service) resolveSymptomStartScoped(ctx context.Context, ticketID, incidentID string) {
 	if s.cfg.MetricsURL == "" || s.cfg.RulesDir == "" {
 		return
 	}
-	var team string
-	if err := s.db.QueryRow(ctx,
-		`SELECT team_name FROM core_tickets WHERE id = $1`, ticketID).Scan(&team); err != nil {
-		return
+	// 规则按团队取，实例下可能有多个团队。取所有成员的团队并集：
+	// 少了别的团队的规则，那些告警的名字匹配不上 → 起点留 NULL。
+	var teams []string
+	if incidentID != "" {
+		rows, err := s.db.Query(ctx, `
+			SELECT DISTINCT team_name FROM core_tickets
+			WHERE incident_id = $1::uuid AND team_name <> ''`, incidentID)
+		if err != nil {
+			return
+		}
+		for rows.Next() {
+			var t string
+			if err := rows.Scan(&t); err == nil {
+				teams = append(teams, strings.TrimSpace(t))
+			}
+		}
+		rows.Close()
+	} else {
+		var team string
+		if err := s.db.QueryRow(ctx,
+			`SELECT team_name FROM core_tickets WHERE id = $1`, ticketID).Scan(&team); err != nil {
+			return
+		}
+		if t := strings.TrimSpace(team); t != "" {
+			teams = append(teams, t)
+		}
 	}
-	team = strings.TrimSpace(team)
-	if team == "" {
+	var nonEmpty []string
+	for _, t := range teams {
+		if t != "" {
+			nonEmpty = append(nonEmpty, t)
+		}
+	}
+	if len(nonEmpty) == 0 {
 		return
 	}
 
-	rules, err := s.rulesForTeam(team)
-	if err != nil {
-		logx.Errorf("反推症状起点失败（读规则）ticket=%s team=%s: %v", ticketID, team, err)
-		return
-	}
-	byName := make(map[string]alertengine.Rule, len(rules))
-	for _, r := range rules {
-		if name := strings.TrimSpace(r.Name); name != "" {
-			byName[name] = r
+	byName := make(map[string]alertengine.Rule)
+	for _, team := range nonEmpty {
+		rules, err := s.rulesForTeam(team)
+		if err != nil {
+			logx.Errorf("反推症状起点失败（读规则）ticket=%s incident=%s team=%s: %v",
+				ticketID, incidentID, team, err)
+			continue
+		}
+		for _, r := range rules {
+			if name := strings.TrimSpace(r.Name); name != "" {
+				byName[name] = r
+			}
 		}
 	}
 
-	rows, err := s.db.Query(ctx, `
-		SELECT id::text, rule_name, COALESCE(fired_at, first_seen)
-		FROM core_ticket_alerts WHERE ticket_id = $1`, ticketID)
+	alertSQL := `SELECT id::text, rule_name, COALESCE(fired_at, first_seen) FROM core_ticket_alerts WHERE ticket_id = $1`
+	alertArg := ticketID
+	if incidentID != "" {
+		// 整组告警（同 AlertsByIncident 的口径：按 incident 而非按宿主单）
+		alertSQL = `SELECT ta.id::text, ta.rule_name, COALESCE(ta.fired_at, ta.first_seen)
+			FROM core_ticket_alerts ta
+			JOIN core_tickets t ON t.id = ta.ticket_id
+			WHERE t.incident_id = $1::uuid`
+		alertArg = incidentID
+	}
+	rows, err := s.db.Query(ctx, alertSQL, alertArg)
 	if err != nil {
 		return
 	}
@@ -331,7 +377,7 @@ func (s *Service) ResolveSymptomStart(ctx context.Context, ticketID string) {
 	}
 
 	// 顺带校准排队时间：建单时按固定延迟排上，那时还不知道规则的 for。
-	s.calibrateQueue(ctx, ticketID, matched)
+	s.calibrateQueue(ctx, ticketID, incidentID, matched)
 }
 
 // 排队时长的边界：下限 60 秒（再短等于没等），上限 180 秒
@@ -390,23 +436,33 @@ func queueDelay(rules []alertengine.Rule) time.Duration {
 //   - 手动触发是用户的显式动作，排到 90 秒后才跑等于点了没反应；
 //   - S1 已经在烧，先给一版初步判断比等证据更值钱；
 //   - 已经开跑的改时间没有意义。
-func (s *Service) calibrateQueue(ctx context.Context, ticketID string, matched []alertengine.Rule) {
+func (s *Service) calibrateQueue(ctx context.Context, ticketID, incidentID string, matched []alertengine.Rule) {
 	if len(matched) == 0 {
 		return
 	}
 	d := queueDelay(matched)
+	// 作用域：实例级 finding 按 incident_id 定位（宿主单上可能还挂着
+	// 工单级的 pending，按 ticket_id 校准会把它一起改了 —— 那是另一条
+	// 调查，排期不该被本组的规则 for 影响）。
+	scope := "f.ticket_id = $1"
+	scopeArg := ticketID
+	if incidentID != "" {
+		scope = "f.incident_id = $1::uuid"
+		scopeArg = incidentID
+	}
 	tag, err := s.db.Exec(ctx, `
 		UPDATE rca_finding f
 		SET not_before = f.created_at + make_interval(secs => $2::double precision)
 		FROM core_tickets t
 		WHERE f.ticket_id = t.id
-		  AND f.ticket_id = $1
+		  AND `+scope+`
 		  AND f.status = 'pending'
 		  AND f.trigger = 'auto'
+		  -- S1 不排队：已经在烧了，先给一版初步判断比等证据更值钱
 		  AND t.severity <> 'S1'`,
-		ticketID, int(d.Seconds()))
+		scopeArg, int(d.Seconds()))
 	if err != nil {
-		logx.Errorf("校准排队时间失败 ticket=%s: %v", ticketID, err)
+		logx.Errorf("校准排队时间失败 ticket=%s incident=%s: %v", ticketID, incidentID, err)
 		return
 	}
 	if tag.RowsAffected() > 0 {

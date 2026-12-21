@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -164,10 +165,46 @@ func (s *Server) handleCloseTicket(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		var req closeReq
 		_ = readJSON(r, &req) // 备注可选
+		var closed *ticket.Ticket
 		s.withWritableTicket(w, r, id, func(t *ticket.Ticket) (*ticket.Ticket, error) {
-			return s.tickets.Close(r.Context(), t.ID, id.Email, id.Name, req.Review)
+			u, err := s.tickets.Close(r.Context(), t.ID, id.Email, id.Name, req.Review)
+			closed = u
+			return u, err
 		})
+		// 收口通知（ADR 0002 决定三 / ADR 0001 §4）：工单全部关闭时发 KindClosed。
+		// 放在事务提交之后：通知失败不能把已关闭的单打回去。
+		if closed != nil && closed.IncidentID != "" {
+			s.maybeNotifyClosed(r.Context(), closed.IncidentID)
+		}
 	})(w, r)
+}
+
+// maybeNotifyClosed 判断实例是否已收口（该实例下没有 open/in_progress 的单），
+// 是则发 KindClosed 并把实例标 closed。收口是一次性事件 —— 用
+// status='open' 作条件，重复调用不会重复发。
+func (s *Server) maybeNotifyClosed(ctx context.Context, incidentID string) {
+	if incidentID == "" || s.db == nil {
+		return
+	}
+	var remaining int
+	if err := s.db.QueryRow(ctx, `
+		SELECT count(*)::int FROM core_tickets
+		WHERE incident_id = $1::uuid AND status IN ('open','in_progress')`, incidentID).Scan(&remaining); err != nil {
+		return
+	}
+	if remaining > 0 {
+		return
+	}
+	var class, anchor string
+	var dimsRaw []byte
+	err := s.db.QueryRow(ctx, `
+		UPDATE core_incidents SET status = 'closed', closed_at = now(), updated_at = now()
+		WHERE id = $1::uuid AND status IN ('open','resolved')
+		RETURNING fault_class, anchor_level, dims`, incidentID).Scan(&class, &anchor, &dimsRaw)
+	if err != nil {
+		return // 已经被收口过，不再发
+	}
+	s.notifyClosed(ctx, incidentID, InstanceTitle(class, anchor, decodeDims(dimsRaw)), class)
 }
 
 type assignReq struct {
@@ -194,9 +231,80 @@ func (s *Server) handleAcknowledgeTicket(w http.ResponseWriter, r *http.Request)
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		s.withWritableTicket(w, r, id, func(t *ticket.Ticket) (*ticket.Ticket, error) {
 			// 管理员可以代确认（值班换人、对方不在时不必先转派）
-			return s.tickets.Acknowledge(r.Context(), t.ID, id.Email, id.Name, id.Can("iam:write"))
+			// 能力名是 iam:manage（caps.go 的唯一来源）；此前写的是 iam:write，
+			// 那是个不存在的名字，除 sre 的 * 之外没人能代确认。
+			return s.tickets.Acknowledge(r.Context(), t.ID, id.Email, id.Name, id.Can(authz.IAMManage))
 		})
 	})(w, r)
+}
+
+// handleAcknowledgeIncident POST /api/v1/incidents/{id}/ack（ADR 0002 Q6）。
+//
+// 值班在实例卡片上「确认接手」，一次把该实例下所有 open 工单置为
+// in_progress 并写 acknowledged_at —— 现状要一张张点。
+//
+// 权限：实例层没有团队模型（告警层已去团队），只要对该实例下任一工单的
+// 团队有 ticket:write 即可；整组里指派给别人的单会被跳过（交由对方确认或
+// 管理员代确认），不因一张单让整组失败。
+func (s *Server) handleAcknowledgeIncident(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		incID := r.PathValue("id")
+		// 实例是否存在 + 它的工单团队（用于权限判定）
+		var exists bool
+		if err := s.db.QueryRow(r.Context(),
+			`SELECT EXISTS (SELECT 1 FROM core_incidents WHERE id = $1::uuid)`, incID).Scan(&exists); err != nil {
+			writeErr(w, http.StatusBadRequest, "无效的实例 id")
+			return
+		}
+		if !exists {
+			writeErr(w, http.StatusNotFound, "没有这个故障实例")
+			return
+		}
+		teams, err := s.incidentTeams(r.Context(), incID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		allowed := false
+		for _, team := range teams {
+			if s.canWrite(r, id, team) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			writeErr(w, http.StatusForbidden, "缺少该实例下工单的 ticket:write")
+			return
+		}
+		res, err := s.tickets.AcknowledgeIncident(r.Context(), incID, id.Email, id.Name, id.Can(authz.IAMManage))
+		if err != nil {
+			logx.Ctx(r.Context()).Error("整组确认接手失败", "err", err, "incident", incID)
+			writeErr(w, http.StatusInternalServerError, "确认失败")
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})(w, r)
+}
+
+// incidentTeams 取该实例下工单去重的团队名（用于实例级写权限判定）。
+func (s *Server) incidentTeams(ctx context.Context, incidentID string) ([]string, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT DISTINCT team_name FROM core_tickets
+		WHERE incident_id = $1::uuid AND status IN ('open','in_progress')`, incidentID)
+	if err != nil {
+		logx.Ctx(ctx).Error("读取实例工单团队失败", "err", err, "incident", incidentID)
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 type reopenReq struct {

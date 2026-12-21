@@ -26,16 +26,25 @@ import (
 // 只写未关闭的单：已关闭的单是历史，往上面追加"锚点升级了"会让
 // 复盘的人以为那张单还在处理中。
 func (s *Store) IncidentSystemEvent(ctx context.Context, incidentID, kind, body string) error {
+	return s.IncidentSystemEventAs(ctx, incidentID, kind, "故障收敛", body)
+}
+
+// IncidentSystemEventAs 同 IncidentSystemEvent，但由调用方指定 actor 名称。
+//
+// 单独拆一个是因为「谁留的痕」在时间线上要看得出来：收敛、锚点升级写
+// 「故障收敛」，根因分析写「根因分析」。共用一个硬编码名字的话，值班在
+// 时间线里看到「故障收敛：根因分析完成」会以为收敛器自己在跑模型。
+func (s *Store) IncidentSystemEventAs(ctx context.Context, incidentID, kind, actorName, body string) error {
 	if strings.TrimSpace(incidentID) == "" {
 		return nil
 	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO core_ticket_events (ticket_id, kind, actor_email, actor_name, body,
 		                                from_status, to_status)
-		SELECT t.id, $2, '', '故障收敛', $3, t.status, t.status
+		SELECT t.id, $2, '', $4, $3, t.status, t.status
 		FROM core_tickets t
 		WHERE t.incident_id = $1::uuid AND t.status <> 'closed'`,
-		incidentID, kind, body)
+		incidentID, kind, body, actorName)
 	return err
 }
 
@@ -96,6 +105,65 @@ func (s *Store) SetRootCause(ctx context.Context, id, email, name, rootCause str
 	body := fmt.Sprintf("采纳 AI 候选根因为根因结论：\n%s", rootCause)
 	if err := addEvent(ctx, tx, id, "rca_accepted", email, name, body, cur, cur); err != nil {
 		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// SetRootCauseByIncident 把一个**实例级**调查（ADR 0002 Q6）的根因写回整组工单。
+//
+// 为什么不逐张调 SetRootCause：一次实例级调查的结论是「这次故障的原因」，
+// 挂在实例下的每张单都该看到同一个原因（值班从任意一张单点进去都能读到）。
+// 逐张调是 N 个事务，中途失败会留下「有的单写了、有的没写」——
+// 事后看像是两台机器各写了一半。这里一次 UPDATE 完成。
+//
+// 只动未关闭的单（与 IncidentSystemEvent 同一口径：已关闭的单是历史，
+// 往上面改根因会让复盘的人以为那张单的结论被改过）。
+func (s *Store) SetRootCauseByIncident(ctx context.Context, incidentID, email, name, rootCause string) error {
+	rootCause = strings.TrimSpace(rootCause)
+	if rootCause == "" {
+		return errors.New("根因不能为空")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, status FROM core_tickets
+		WHERE incident_id = $1::uuid AND status <> 'closed'
+		ORDER BY id FOR UPDATE`, incidentID)
+	if err != nil {
+		return err
+	}
+	type row struct{ id, status string }
+	var targets []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.status); err != nil {
+			rows.Close()
+			return err
+		}
+		targets = append(targets, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return ErrNotFound
+	}
+	body := fmt.Sprintf("采纳 AI 候选根因为根因结论（本次调查覆盖整个故障实例，已同步本组 %d 张工单）：\n%s",
+		len(targets), rootCause)
+	for _, t := range targets {
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_tickets SET root_cause = $2, updated_at = now() WHERE id = $1`,
+			t.id, rootCause); err != nil {
+			return err
+		}
+		if err := addEvent(ctx, tx, t.id, "rca_accepted", email, name, body, t.status, t.status); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

@@ -87,28 +87,36 @@ func TestResolveReportsResourceIdentity(t *testing.T) {
 	}
 }
 
-// TestChildSymptomsDoNotPageAnyone 断言症状实例**不单独叫人**。
+// TestChildSymptomsAreNotSuppressed 断言症状实例**不再被父抑制**（ADR 0002 Q3）。
 //
-// 用户 2026-12-10 拍板「只发父、抑制子」。少了这一行，
-// 一次共享资源故障会按 app 数各叫一次 —— 而"10 个 app 依赖同一个 DB
-// 只叫一次"正是整个方案 B 存在的理由。
+// 2026-12-10 曾拍板「只发父、抑制子」；2026-12-19 用户改判：
+// 取消父子抑制，五类必发（首次触发 / 成员增加 / 全部恢复 / 复发 / 孤立告警）。
+// 理由：父是否"代表得了"子，是随时间变化的推断；压住的代价是子实例
+// 恢复/复发/升级全都不说话 —— 而"收敛不能丢失通知"是先决条件。
 //
-// 注意抑制的是**叫人**，不是记录：子实例照旧建、照旧有工单、
-// 照旧在页面上可见（所以断言里不能出现"不建单"这类语义）。
-func TestChildSymptomsDoNotPageAnyone(t *testing.T) {
+// 降噪改由**把同一实例内的成员合并成一条通知**承担，不靠不发。
+//
+// 这条断言是反向的：它挡住有人把抑制分支偷偷加回来。
+func TestChildSymptomsAreNotSuppressed(t *testing.T) {
 	body := funcBody(t, readCoreFile(t, "notify_send.go"), "func (s *Server) onIncidentEvent(")
-	if !strings.Contains(body, "len(e.ParentIDs) > 0") || !strings.Contains(body, "!e.IsResource") {
-		t.Error("onIncidentEvent 必须对『有父且自己不是资源实例』（症状实例）直接返回：\n" +
-			"少了它，10 个 app 的症状会各叫一次值班，正是要防的")
+	if !strings.Contains(body, "s.notifyFiringR(") {
+		t.Error("onIncidentEvent 必须在新建实例时调用 notifyFiringR（带代际）发通知；" +
+			"ADR 0002 Q3 起父子不再互相抑制，子实例也要单独通知")
 	}
-	// 反向：资源实例（父）必须照常发。写成无条件 `len(ParentIDs)>0 → return`
-	// 的话，父自己若有父（不该有但别假设）就整条链路没人收通知。
-	if strings.Contains(body, "if len(e.ParentIDs) > 0 {\n\t\treturn") {
-		t.Error("症状抑制不能只判 ParentIDs —— 必须同时排除资源实例本身，否则父也会被静默吞掉")
-	}
-	// 通知要在"建实例"这条路径上：没有它父实例建了却没人知道。
-	if !strings.Contains(body, "s.notifyFiring(") {
-		t.Error("onIncidentEvent 必须调用 s.notifyFiring 发新建通知")
+	// 反向：不得再出现「有父且自己不是资源实例 → 直接 return」这类抑制分支。
+	// 仍允许拿 ParentIDs 打一条日志（证明症状自己在发通知），但那个 if 块里
+	// 不能出现 return —— 有就是抑制分支又加回来了。
+	code := stripLineComments(body)
+	if idx := strings.Index(code, "len(e.ParentIDs) > 0"); idx >= 0 {
+		rest := code[idx:]
+		if open := strings.Index(rest, "{"); open >= 0 {
+			if close := strings.Index(rest[open:], "\n\t}"); close >= 0 {
+				if strings.Contains(rest[open:open+close], "return") {
+					t.Error("onIncidentEvent 的 ParentIDs 分支里出现了 return —— " +
+						"ADR 0002 Q3 已取消父子抑制，父与子各自按状态转换通知")
+				}
+			}
+		}
 	}
 }
 
@@ -117,10 +125,13 @@ func TestChildSymptomsDoNotPageAnyone(t *testing.T) {
 // 父（资源实例）自己常一张工单都没有（DB 告警建的是资源实例，
 // 归属看分诊）。清单必须从**子实例的工单**里取 —— 不然那条
 // 「共同根因」通知会写着"受影响 0 个应用"，而实际上有 10 个。
+//
+// 逻辑在 notifyFiringR（带代际）；notifyFiring 只剩一层默认代际的委托，
+// 所以断言读 notifyFiringR 的函数体。
 func TestNotifyFiringCarriesChildrenApps(t *testing.T) {
-	body := funcBody(t, readCoreFile(t, "notify_send.go"), "func (s *Server) notifyFiring(")
+	body := funcBody(t, readCoreFile(t, "notify_send.go"), "func (s *Server) notifyFiringR(")
 	if !strings.Contains(body, "s.affectedAppsOf(ctx, childIDs)") {
-		t.Error("notifyFiring 必须用 affectedAppsOf 从子实例取受影响清单：\n" +
+		t.Error("notifyFiringR 必须用 affectedAppsOf 从子实例取受影响清单：\n" +
 			"父自己没有工单，不这么做通知会写「受影响 0 个应用」")
 	}
 	if !strings.Contains(body, "ev.Affected = apps") {

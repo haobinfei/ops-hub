@@ -203,6 +203,8 @@ func (s *Server) Start(ctx context.Context) {
 	s.startReaper(ctx)
 	s.startFaultEval(ctx)
 	s.startIncidentExpire(ctx)
+	s.startFactEndSweep(ctx)
+	s.startScopeUpdateSweep(ctx)
 	s.startDepCollect(ctx)
 	s.startEscalationSweep(ctx)
 	s.startQualityAlertSweep(ctx)
@@ -264,6 +266,12 @@ func (s *Server) routes() {
 	// 故障实例（方案 B）：只读，供工单页显示"这次故障还有哪些单"
 	s.mux.HandleFunc("GET /api/v1/incidents", s.handleListIncidents)
 	s.mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleGetIncident)
+	// 实例级一次确认接手整组（ADR 0002 Q6）
+	s.mux.HandleFunc("POST /api/v1/incidents/{id}/ack", s.handleAcknowledgeIncident)
+	// 实例级根因分析（ADR 0002 Q6 第三条）：一次调查覆盖整组，入口挂在实例上
+	s.mux.HandleFunc("GET /api/v1/incidents/{id}/rca", s.handleListIncidentRCA)
+	s.mux.HandleFunc("POST /api/v1/incidents/{id}/rca", s.handleTriggerIncidentRCA)
+	s.mux.HandleFunc("POST /api/v1/incidents/{id}/rca/{fid}/accept", s.handleAcceptIncidentRCA)
 	// 订阅视图（US-301）：研发只读"我团队名下的 app 受影响的故障"。
 	// 与上面的 /incidents 是两个视角：那个给值班（全量 + 该先看哪个），
 	// 这个给研发（只我的 + 只读）。刻意分开，避免一个接口同时服务两种权限档。
