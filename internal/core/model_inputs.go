@@ -21,6 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/incident"
 	"github.com/haobinfei/ops-hub/internal/model"
 )
 
@@ -68,8 +70,11 @@ func (s *Server) ruleCoOccurrence(ctx context.Context, classID string) ([]model.
 
 // disambiguationInput 取消歧所需的候选与告警（US-804）。
 //
-// 候选从**同 merge_key 的活实例**里取：引擎判 ambiguous 的原因是
+// 候选从**同 merge_key、同时间窗内的活实例**里取：引擎判 ambiguous 的原因是
 // "同一台机器上有两个都说得通的实例"，那些实例就是候选。
+// 时间窗必须与引擎 linkable 的口径对齐（`incident.Engine.windowFor`）：
+// 不卡时间窗的话，同一个 key 半年前开过、今天还在 open 的实例也会被摆到
+// 模型面前当候选 —— 模型没有"现在几点"的概念，只会照着候选挑。
 //
 // ⚠️ 维度是 `core_incidents.dims` 这个 jsonb（**没有** anchor_value 列）——
 // 锚点是"用哪个维度定的"（anchor_level），具体值在 dims 里。
@@ -83,16 +88,22 @@ func (s *Server) disambiguationInput(ctx context.Context, ticketID string) ([]mo
 	if err != nil {
 		return nil, nil, err
 	}
+	names, err := s.alertRuleNames(ctx, ticketID)
+	if err != nil {
+		return nil, nil, err
+	}
+	window := disambiguationWindowFor(names)
 	rows, err := s.db.Query(ctx, `
 		SELECT i.merge_key, i.anchor_level, i.dims, i.alert_count
 		FROM core_incidents i
 		WHERE i.status = 'open'
+		  AND i.updated_at >= now() - make_interval(secs => $2)
 		  AND i.merge_key IN (
 		      SELECT DISTINCT i2.merge_key FROM core_incidents i2
 		      JOIN core_tickets t ON t.incident_id = i2.id
 		      WHERE t.id = $1)
 		ORDER BY i.alert_count DESC
-		LIMIT 10`, ticketID)
+		LIMIT 10`, ticketID, int(window.Seconds()))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -115,6 +126,24 @@ func (s *Server) disambiguationInput(ctx context.Context, ticketID string) ([]mo
 		return nil, nil, err
 	}
 	return out, alerts, nil
+}
+
+// disambiguationWindowFor 按这张单涉及的规则名选候选时间窗，口径与引擎
+// linkable 对齐（incident.Engine.windowFor）：只要有事件型规则
+// （faulttree.IsEventRule）就按事件窗（20m），否则按状态窗（2h）。
+//
+// 判据取「任一条是事件型 → 短窗」是保守侧：事件告警本身是瞬时的，
+// 拿 2 小时去捞同键实例会把不相干的多次事件凑成候选，模型挑错的代价更直接。
+//
+// 纯函数，便于单测；规则名由调用方用现成的 alertRuleNames 取（它已有
+// rule_name 非空 过滤，不另写一份 SQL —— 两份口径迟早会漂）。
+func disambiguationWindowFor(ruleNames []string) time.Duration {
+	for _, n := range ruleNames {
+		if faulttree.IsEventRule(n) {
+			return incident.DefaultEventWindow
+		}
+	}
+	return incident.DefaultWindow
 }
 
 // dimsText 把 anchor_level + dims(jsonb) 拼成一句给人/模型看的维度描述。

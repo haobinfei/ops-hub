@@ -401,3 +401,115 @@ func TestMergeBackReasonIncludesNote(t *testing.T) {
 		t.Fatalf("人工写的理由必须保留进最终文案，得到 %q", r)
 	}
 }
+
+// ---- 显式指定目标（ADR 0002 Q5 遗留项：target_incident_id）----
+//
+// 这一组和 SelectPlan 那组分开测：显式分支是"人点名"，不猜目标；
+// 关键断言在**拒绝**上 —— 目标不存在 / 不同键却放行，会把单并进
+// 一个不相干的实例而不报错。
+
+func TestPlanMergeBackToAcceptsSameKeyTarget(t *testing.T) {
+	// 原实例还在、目标同键（open）→ 并进目标，不重开。
+	p := PlanMergeBackTo("t1", "", "i-orig", "cluster:c1|timeout", "",
+		"i-target", "cluster:c1|timeout", "open")
+	if !p.OK {
+		t.Fatalf("同键目标应允许并回，得到 %+v", p)
+	}
+	if p.TargetIncidentID != "i-target" {
+		t.Fatalf("目标应是显式指定的实例，得到 %q", p.TargetIncidentID)
+	}
+	if p.TargetIsOrig {
+		t.Fatal("目标不是原实例，TargetIsOrig 必须为 false")
+	}
+	if p.ReopenOrig || p.ReopenTarget {
+		t.Fatal("目标是 open，不该标记重开")
+	}
+	if !p.ExplicitTarget {
+		t.Fatal("显式分支必须标记 ExplicitTarget（页面/时间线要区分人工点名）")
+	}
+}
+
+func TestPlanMergeBackToRequiresTarget(t *testing.T) {
+	p := PlanMergeBackTo("t1", "", "i-orig", "k", "", "", "k", "open")
+	if p.OK || p.Refuse != MergeBackRefuseTargetGone {
+		t.Fatalf("空目标应拒绝（TargetGone），得到 %+v", p)
+	}
+	// 目标 id 存在但库里查不到 status → 也是"目标不存在"。
+	p = PlanMergeBackTo("t1", "", "i-orig", "k", "", "i-target", "", "")
+	if p.OK || p.Refuse != MergeBackRefuseTargetGone {
+		t.Fatalf("目标查不到应拒绝（TargetGone），得到 %+v", p)
+	}
+}
+
+func TestPlanMergeBackToRefusesKeyMismatch(t *testing.T) {
+	// 原实例键与目标键不同 → 拒绝。并错实例不报错、只是挂错，必须挡。
+	p := PlanMergeBackTo("t1", "", "i-orig", "cluster:c1|timeout", "",
+		"i-target", "cluster:c2|timeout", "open")
+	if p.OK || p.Refuse != MergeBackRefuseTargetKeyMismatch {
+		t.Fatalf("不同合并键必须拒绝，得到 %+v", p)
+	}
+}
+
+func TestPlanMergeBackToUsesOrigKeyWhenOrigExists(t *testing.T) {
+	// 原实例还在时，参照键取**原实例的 merge_key**，不是从单重算出来的键 ——
+	// 实例可能已锚点升级（merge_key 变成更靠根因的类别），拿单自己的键比
+	// 会把"同一实例升过锚点"误判成不同键而拒绝。
+	p := PlanMergeBackTo("t1", "", "i-orig", "node:n1|node-down", "service:api|timeout",
+		"i-target", "node:n1|node-down", "open")
+	if !p.OK {
+		t.Fatalf("参照键应取原实例的键，得到 %+v", p)
+	}
+	// 反过来：原实例键与目标键不同，即使单自己的键与目标相同也拒绝。
+	p = PlanMergeBackTo("t1", "", "i-orig", "cluster:c1|a", "cluster:c2|b",
+		"i-target", "cluster:c2|b", "open")
+	if p.OK {
+		t.Fatalf("原实例还在时必须按原实例键判，得到 %+v", p)
+	}
+}
+
+func TestPlanMergeBackToFallsBackToTicketKey(t *testing.T) {
+	// 原实例已被删（origKey==""，如 OrigGone 场景）→ 退到从单重算的键。
+	p := PlanMergeBackTo("t1", "", "", "", "dep:postgresql:pg",
+		"i-target", "dep:postgresql:pg", "closed")
+	if !p.OK {
+		t.Fatalf("原实例没了时按工单键校验，得到 %+v", p)
+	}
+	if !p.ReopenTarget {
+		t.Fatal("目标是 closed 必须标记 ReopenTarget")
+	}
+	if p.ReopenOrig {
+		t.Fatal("目标不是原实例，不能标记 ReopenOrig")
+	}
+}
+
+func TestPlanMergeBackToRefusesWhenNoKeyAtAll(t *testing.T) {
+	// 原实例键与工单键都算不出来 → 不能"校验不了就放行"。
+	p := PlanMergeBackTo("t1", "", "", "", "", "i-target", "dep:postgresql:pg", "open")
+	if p.OK || p.Refuse != MergeBackRefuseNoTicketKey {
+		t.Fatalf("算不出键时必须拒绝，得到 %+v", p)
+	}
+}
+
+func TestPlanMergeBackToRefusesWhenAlreadyInIncident(t *testing.T) {
+	// 已挂实例 → 拒绝，与自动分支同一前提（再并一次会重复计 alert_count）。
+	p := PlanMergeBackTo("t1", "i-curr", "i-orig", "k", "", "i-target", "k", "open")
+	if p.OK || p.Refuse != MergeBackRefuseHasIncident {
+		t.Fatalf("单已在实例里必须拒绝，得到 %+v", p)
+	}
+}
+
+func TestPlanMergeBackToReopensResolvedTarget(t *testing.T) {
+	// 目标 resolved → 重开为 open（否则挂在一个"已恢复"的实例下，
+	// 且 notify sweep 只看 open，会漏掉这张单的活动）。
+	p := PlanMergeBackTo("t1", "", "i-orig", "k", "", "i-target", "k", "resolved")
+	if !p.OK || !p.ReopenTarget {
+		t.Fatalf("resolved 目标必须标记重开，得到 %+v", p)
+	}
+}
+
+func TestPlanMergeBackToRefusesUnknownTargetStatus(t *testing.T) {
+	p := PlanMergeBackTo("t1", "", "i-orig", "k", "", "i-target", "k", "weird")
+	if p.OK || p.Refuse != MergeBackRefuseAmbiguous {
+		t.Fatalf("未知状态目标应拒绝，得到 %+v", p)
+	}
+}

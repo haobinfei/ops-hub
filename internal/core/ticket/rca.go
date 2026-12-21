@@ -167,3 +167,153 @@ func (s *Store) SetRootCauseByIncident(ctx context.Context, incidentID, email, n
 	}
 	return tx.Commit(ctx)
 }
+
+// SettleRemediationByIncident 自愈验收通过后把一次**实例级**自愈落地到整组。
+//
+// 为什么收在 ticket 包而不是让 rca 的 sweep 直接 UPDATE：与 SetRootCauseByIncident
+// 同一条纪律 —— 跨包不写表。而且整组写回必须在一个事务内完成（锁多行有序），
+// 中途失败会留下「有的单 resolved、有的还是 open」，事后看像两台机器各做了一半。
+//
+// 一个事务做三件事（只动未关闭工单，与 SetRootCauseByIncident 同口径）：
+//   - 所有未关闭单写 root_cause（已 resolved 但还没写根因的也补上）
+//   - 仍在办（open/in_progress）的单置 resolved，写 resolution 与 resolved_at
+//   - 每张单留一条 rca_remediated 时间线（含覆盖整组的说明与 summary）
+//
+// 不自动 closed：关单是人的收口动作（见 Resolve/Close 的注释），自愈不替人按。
+// 返回本次被置为 resolved 的单数（0 表示都已被人工处理过，不算失败）。
+func (s *Store) SettleRemediationByIncident(ctx context.Context,
+	incidentID, actorName, rootCause, resolution, summary string) (int, error) {
+
+	rootCause, resolution = strings.TrimSpace(rootCause), strings.TrimSpace(resolution)
+	if len([]rune(rootCause)) < 4 {
+		return 0, errors.New("根因分析至少写 4 个字")
+	}
+	if len([]rune(resolution)) < 4 {
+		return 0, errors.New("处理过程至少写 4 个字")
+	}
+	if strings.TrimSpace(incidentID) == "" {
+		return 0, ErrNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// 升序锁（ORDER BY id）与 AcknowledgeIncident / SetRootCauseByIncident 同序，
+	// 避免与并发的整组操作死锁。
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, status FROM core_tickets
+		WHERE incident_id = $1::uuid AND status <> 'closed'
+		ORDER BY id FOR UPDATE`, incidentID)
+	if err != nil {
+		return 0, err
+	}
+	type row struct{ id, status string }
+	var targets []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.status); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		targets = append(targets, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	body := fmt.Sprintf("自愈验收通过（本次自愈覆盖整个故障实例，已同步本组 %d 张工单）：%s\n根因：%s\n处理：%s",
+		len(targets), summary, rootCause, resolution)
+	resolved := 0
+	for _, t := range targets {
+		if t.status == "open" || t.status == "in_progress" {
+			if _, err := tx.Exec(ctx, `
+				UPDATE core_tickets
+				SET status = 'resolved', root_cause = $2, resolution = $3,
+				    resolved_at = now(), updated_at = now()
+				WHERE id = $1`, t.id, rootCause, resolution); err != nil {
+				return 0, err
+			}
+			if err := addEvent(ctx, tx, t.id, "rca_remediated", "", actorName, body, t.status, "resolved"); err != nil {
+				return 0, err
+			}
+			resolved++
+			continue
+		}
+		// 已经 resolved：只补结论（没写根因的补上），状态不动 —— 复盘的定论不改。
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_tickets SET root_cause = $2, updated_at = now() WHERE id = $1`,
+			t.id, rootCause); err != nil {
+			return 0, err
+		}
+		if err := addEvent(ctx, tx, t.id, "rca_remediated", "", actorName, body, t.status, t.status); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return resolved, nil
+}
+
+// EscalateByIncident 自愈验收未通过且需要升级时，把故障实例下未关闭工单提级到 S1。
+//
+// 已是 S1 的单不改、也不写「已提级」事件：那条事件没改任何东西，只会让
+// 复盘的人以为这里发生过一次提级。返回实际改动的单数。
+func (s *Store) EscalateByIncident(ctx context.Context, incidentID, actorName, summary string) (int, error) {
+	if strings.TrimSpace(incidentID) == "" {
+		return 0, ErrNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, status, severity FROM core_tickets
+		WHERE incident_id = $1::uuid AND status <> 'closed'
+		ORDER BY id FOR UPDATE`, incidentID)
+	if err != nil {
+		return 0, err
+	}
+	type row struct{ id, status, severity string }
+	var targets []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.status, &r.severity); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		targets = append(targets, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	escalated := 0
+	for _, t := range targets {
+		if severityRank(t.severity) <= 1 {
+			continue // 已是 S1
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE core_tickets SET severity = 'S1', updated_at = now() WHERE id = $1`,
+			t.id); err != nil {
+			return 0, err
+		}
+		body := fmt.Sprintf("自愈验收未通过，已从 %s 提级为 S1：%s", t.severity, summary)
+		if err := addEvent(ctx, tx, t.id, "rca_escalate", "", actorName, body, t.status, t.status); err != nil {
+			return 0, err
+		}
+		escalated++
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return escalated, nil
+}

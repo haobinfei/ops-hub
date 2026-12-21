@@ -272,6 +272,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/incidents/{id}/rca", s.handleListIncidentRCA)
 	s.mux.HandleFunc("POST /api/v1/incidents/{id}/rca", s.handleTriggerIncidentRCA)
 	s.mux.HandleFunc("POST /api/v1/incidents/{id}/rca/{fid}/accept", s.handleAcceptIncidentRCA)
+	// 实例级自愈审批（ADR 0002 Q6 自愈整组化）：提案覆盖整组，入口挂实例上；
+	// 结算写回整组（root_cause / resolve / 提级 / 时间线）。与工单入口同档两级权限。
+	s.mux.HandleFunc("POST /api/v1/incidents/{id}/rca/{fid}/remediate", s.handleIncidentRemediateRCA)
+	s.mux.HandleFunc("POST /api/v1/incidents/{id}/rca/{fid}/reject", s.handleIncidentRejectRemediate)
 	// 订阅视图（US-301）：研发只读"我团队名下的 app 受影响的故障"。
 	// 与上面的 /incidents 是两个视角：那个给值班（全量 + 该先看哪个），
 	// 这个给研发（只我的 + 只读）。刻意分开，避免一个接口同时服务两种权限档。

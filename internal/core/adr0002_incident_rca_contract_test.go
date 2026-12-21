@@ -182,17 +182,150 @@ func TestInstanceRCAEvidenceAndWriteback(t *testing.T) {
 	}
 }
 
-// TestIncidentFindingsStayOutOfRemediationProposed 钉住「实例级调查不进入自愈审批」。
+// TestIncidentFindingsEnterRemediationScoped 钉住「实例级自愈整组化」（ADR 0002 Q6）。
 //
-// 自愈审批与结算都按 ticket_id 走（GetFinding/ClaimRemediationApproval/
-// SetRootCause/Resolve 全是按单张工单），实例级 finding 的 ticket_id 只是
-// 宿主单 —— 放它进 proposed，人批了只改宿主单、其余成员工单不被处理。
-// 这是「静默缩窄」的另一种形态：页面一切正常，改动范围少了一半。
-func TestIncidentFindingsStayOutOfRemediationProposed(t *testing.T) {
+// 2026-12-21 放开：两半都补齐了才敢放开 ——
+//
+//	① 审批入口按作用域分开：GetFinding / ClaimRemediationApproval /
+//	   MarkRemediationRejected 是工单入口（只认工单级），
+//	   GetIncidentFinding / ClaimIncidentRemediationApproval /
+//	   MarkIncidentRemediationRejected 是实例入口（只认本实例）；
+//	   跨作用域返 ErrScopeMismatch → 409，不静默缩窄。
+//	② 结算按 f.IncidentID 分流到整组写回（SettleRemediationByIncident /
+//	   EscalateByIncident / IncidentSystemEventAs），不是只改宿主单。
+//
+// 曾经的门「run() 里 incidentID == \"\" 才落 proposed」必须已经拆掉：
+// 留着它实例级提案永远进不了待审批，整组化等于没有入口。
+func TestIncidentFindingsEnterRemediationScoped(t *testing.T) {
 	src := stripLineComments(readRCASrc(t, "rca.go"))
 	body := funcBodyRCA(t, src, "func (s *Service) run(")
-	if !strings.Contains(body, `incidentID == ""`) {
-		t.Error("run() 落 remediation_status 时必须限定 incidentID == \"\"（实例级提案待整组结算支持）")
+	if strings.Contains(body, `incidentID == ""`) {
+		t.Error("run() 里 incidentID == \"\" 的闸必须拆掉 —— 实例级提案要能进 proposed（审批/结算已按作用域分流）")
+	}
+	if !strings.Contains(body, "remediationStatus = RemediationProposed") {
+		t.Error("run() 必须仍然把 eligible 且有动作的提案落成 proposed")
+	}
+
+	// ① 审批入口按作用域分开：rca 包要有两个作用域的读/占位/拒绝
+	rem := stripLineComments(readRCASrc(t, "remediation.go"))
+	for _, sig := range []string{
+		"func (s *Service) GetFinding(",
+		"func (s *Service) GetIncidentFinding(",
+		"func (s *Service) ClaimRemediationApproval(",
+		"func (s *Service) ClaimIncidentRemediationApproval(",
+		"func (s *Service) MarkRemediationRejected(",
+		"func (s *Service) MarkIncidentRemediationRejected(",
+	} {
+		if !strings.Contains(rem, sig) {
+			t.Errorf("remediation.go 缺 %s —— 两种作用域必须各有入口", sig)
+		}
+	}
+	if !strings.Contains(rem, "ErrScopeMismatch") {
+		t.Error("作用域校验必须区分 ErrScopeMismatch（跨作用域）与 ErrNotFound（id 对不上）")
+	}
+	// 占位与拒绝的 UPDATE 必须按作用域列走，不能写死 ticket_id
+	claim := funcBodyRCA(t, rem, "func (s *Service) claimRemediationScoped(")
+	if !strings.Contains(claim, "scopeCol") || !strings.Contains(claim, `"incident_id"`) {
+		t.Error("claimRemediationScoped 必须按作用域切换 ticket_id / incident_id 列")
+	}
+	rej := funcBodyRCA(t, rem, "func (s *Service) markRemediationRejectedScoped(")
+	if !strings.Contains(rej, "scopeCol") || !strings.Contains(rej, `"incident_id"`) {
+		t.Error("markRemediationRejectedScoped 必须按作用域切换 ticket_id / incident_id 列")
+	}
+
+	// ② 结算按 f.IncidentID 分流到整组写回
+	sw := stripLineComments(readRCASrc(t, "remediation_sweep.go"))
+	sv := funcBodyRCA(t, sw, "func (s *Service) settleVerified(")
+	for _, want := range []string{"f.IncidentID", "SettleRemediationByIncident("} {
+		if !strings.Contains(sv, want) {
+			t.Errorf("settleVerified 必须按 f.IncidentID 分流到整组写回（缺 %q）", want)
+		}
+	}
+	// 提级整组走 escalateTicket 的实例分支（settleVerified 只是按结果分派，不直接调）
+	if !strings.Contains(funcBodyRCA(t, sw, "func (s *Service) escalateTicket("), "EscalateByIncident(") {
+		t.Error("escalateTicket 对实例级提案必须调 EscalateByIncident（整组提级）")
+	}
+	if !strings.Contains(funcBodyRCA(t, sw, "func (s *Service) scopeNote("),
+		"IncidentSystemEventAs(") {
+		t.Error("实例级留痕必须写整组时间线（IncidentSystemEventAs）")
+	}
+	if !strings.Contains(funcBodyRCA(t, sw, "func (s *Service) settleFailed("), "scopeNote(") {
+		t.Error("实例级失败也必须写整组时间线（scopeNote 分流）")
+	}
+
+	// 整组写回的两个方法必须在 ticket 包（跨包不写表）
+	trca := readCoreFile(t, "ticket/rca.go")
+	for _, sig := range []string{
+		"func (s *Store) SettleRemediationByIncident(",
+		"func (s *Store) EscalateByIncident(",
+	} {
+		if !strings.Contains(trca, sig) {
+			t.Errorf("ticket/rca.go 缺 %s —— 整组结算不能散在 rca 包里写裸 SQL", sig)
+		}
+	}
+	// 整组 resolve 必须一个事务、锁多行有序、只动未关闭的单、逐单留痕
+	settle := funcBody(t, trca, "func (s *Store) SettleRemediationByIncident(")
+	for _, want := range []string{
+		"incident_id = $1::uuid AND status <> 'closed'", "FOR UPDATE", "ORDER BY id",
+		"rca_remediated", "status = 'resolved'",
+	} {
+		if !strings.Contains(settle, want) {
+			t.Errorf("SettleRemediationByIncident 必须含 %q（整组写回 + 留痕）", want)
+		}
+	}
+	esc := funcBody(t, trca, "func (s *Store) EscalateByIncident(")
+	for _, want := range []string{"FOR UPDATE", "ORDER BY id", "rca_escalate", "severity = 'S1'"} {
+		if !strings.Contains(esc, want) {
+			t.Errorf("EscalateByIncident 必须含 %q（整组提级 + 留痕）", want)
+		}
+	}
+
+	// ③ HTTP：实例级审批/拒绝两条路由 + 两个 handler 过 rcaIncident 判权
+	srv := readCoreFile(t, "server.go")
+	for _, want := range []string{
+		`"POST /api/v1/incidents/{id}/rca/{fid}/remediate"`,
+		`"POST /api/v1/incidents/{id}/rca/{fid}/reject"`,
+		"s.handleIncidentRemediateRCA", "s.handleIncidentRejectRemediate",
+	} {
+		if !strings.Contains(srv, want) {
+			t.Errorf("server.go 缺 %q —— 实例级自愈审批入口断了", want)
+		}
+	}
+	remCore := stripLineComments(readCoreFile(t, "rca_remediate.go"))
+	for _, sig := range []string{
+		"func (s *Server) handleIncidentRemediateRCA(",
+		"func (s *Server) handleIncidentRejectRemediate(",
+	} {
+		if !strings.Contains(funcBody(t, remCore, sig), "s.rcaIncident(") {
+			t.Errorf("%s 必须调 rcaIncident 判权（不能只要求登录）", sig)
+		}
+	}
+	// 审批人仍要两级权限（rca:analyze + job:execute），与工单入口同档
+	if !strings.Contains(funcBody(t, remCore, "func (s *Server) handleIncidentRemediateRCA("), "authz.JobExecute") {
+		t.Error("实例级自愈审批也必须判 job:execute（自愈通过作业通道下发）")
+	}
+	// 审批流程必须走作用域化的 rca 入口，不能写死 ticket 版
+	approve := funcBody(t, remCore, "func (s *Server) approveRemediation(")
+	for _, want := range []string{"s.getScopedFinding(", "s.claimScopedRemediation("} {
+		if !strings.Contains(approve, want) {
+			t.Errorf("approveRemediation 必须调 %s（按作用域分流）", want)
+		}
+	}
+	reject := funcBody(t, remCore, "func (s *Server) rejectRemediation(")
+	if !strings.Contains(reject, "s.rejectScopedRemediation(") {
+		t.Errorf("rejectRemediation 必须按作用域分流（rejectScopedRemediation）")
+	}
+	// 跨作用域错误必须翻成 409，不能掉进 500
+	if !strings.Contains(funcBody(t, remCore, "func (s *Server) writeRCAErr("), "rca.ErrScopeMismatch") {
+		t.Error("writeRCAErr 必须处理 rca.ErrScopeMismatch（否则跨作用域审批只看到「操作失败」）")
+	}
+
+	// ④ 通知按作用域指向页面（实例级指实例、工单级指工单）
+	nt := stripLineComments(readCoreFile(t, "remediation_notify_sweep.go"))
+	notifyBody := funcBody(t, nt, "func (s *Server) notifyRemediation(")
+	if !strings.Contains(notifyBody, "n.IncidentID") ||
+		!strings.Contains(notifyBody, "s.incidentURL(n.IncidentID)") {
+		t.Error("自愈终态通知必须按 n.IncidentID 指向实例页（实例级提案结算的是整组）")
 	}
 }
 

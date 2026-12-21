@@ -39,6 +39,9 @@ const splitReason = ref('');
 // 弹层也分开 —— 各自的理由文案不同（"当初为什么拆" vs "为什么改口"）。
 const mergeBackOpen = ref(false);
 const mergeBackReason = ref('');
+// 显式目标实例 id（可选，ADR 0002 Q5 遗留项）：留空 = 平台自动选目标。
+// 原实例被删（拆分记录里 id 被 FK 置空）或想并进同键的另一个实例时才需要填。
+const mergeBackTarget = ref('');
 const wrongOpen = ref(false);
 const wrongReason = ref('');
 const linkedAlerts = ref([]);
@@ -238,13 +241,16 @@ async function doSplit() {
 async function doMergeBack() {
   fbBusy.value = true;
   try {
-    const r = await api.mergeBackTicket(detail.value.id, mergeBackReason.value.trim());
-    let msg = r.target_is_orig ? '已并回原实例' : '原实例已收口，已并回同合并键的实例';
+    const r = await api.mergeBackTicket(detail.value.id, mergeBackReason.value.trim(), mergeBackTarget.value.trim());
+    let msg = r.target_is_orig ? '已并回原实例'
+      : (r.explicit_target ? '已并进指定实例' : '原实例已收口，已并回同合并键的实例');
     if (r.reopened_orig) msg += '（原实例已重开）';
+    if (r.reopened_target) msg += '（目标实例已重开）';
     if (r.revoked_marks) msg += `；已撤销 ${r.revoked_marks} 条拆分排斥`;
     toast(msg);
     mergeBackOpen.value = false;
     mergeBackReason.value = '';
+    mergeBackTarget.value = '';
     const fresh = await api.getTicket(detail.value.id);
     detail.value = fresh.ticket || fresh;
     await Promise.all([
@@ -1127,6 +1133,15 @@ watch(
               平台会并回<b>同一个合并键的现有实例</b>；没有的话则重开原实例。
               并进了别的实例时会照实告诉你。
             </p>
+            <div class="fld">
+              <label for="mb-target">目标实例 id（可选；留空 = 平台自动选）</label>
+              <input id="mb-target" v-model="mergeBackTarget"
+                     placeholder="原实例已被删除，或要并进同键的另一个实例时填它" />
+              <div class="tiny dim">
+                填了会校验：实例存在、与这张单同合并键、你对它有 ticket:write。
+                不满足会被拒绝，不会乱并。
+              </div>
+            </div>
             <div class="fld">
               <label for="mb-reason">改口理由（建议写）</label>
               <textarea id="mb-reason" v-model="mergeBackReason" rows="3"

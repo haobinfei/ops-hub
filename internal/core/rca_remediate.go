@@ -28,7 +28,6 @@ import (
 	"strings"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
-	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
@@ -49,6 +48,57 @@ type rejectReq struct {
 	Reason string `json:"reason"`
 }
 
+// remediationScope 一次自愈审批的作用域：工单级（incidentID 空）或实例级。
+//
+// 为什么要把它显式带出来而不是从请求路径推：两种入口的读/占位/留痕/审计
+// 落到四张不同的地方（GetFinding vs GetIncidentFinding、ticket_id vs incident_id、
+// 那一张单的时间线 vs 整组时间线、audit resource 是 ticket 还是 incident）。
+// 逐个 if 散在各处一定会漏改一处 —— 比如批得下去、但时间线只写在宿主单上，
+// 成员工单上永远看不到这次自愈做了什么。
+type remediationScope struct {
+	// incidentID 非空 = 实例级（覆盖整组）。
+	incidentID string
+	// ticketID 工单级的那张单；实例级时填宿主单（finding.TicketID），
+	// 只用于作业标题里的单号与兜底留痕，不代表覆盖面。
+	ticketID string
+	// label 作业标题里的标识（单号）；取不到时用「故障实例」。
+	label string
+}
+
+func (sc remediationScope) incident() bool { return sc.incidentID != "" }
+
+// target 是报错/日志里指代作用域的说法。
+func (sc remediationScope) target() string {
+	if sc.incident() {
+		return "故障实例"
+	}
+	return "这张工单"
+}
+
+func (sc remediationScope) logKey() string {
+	if sc.incident() {
+		return "incident"
+	}
+	return "ticket"
+}
+
+func (sc remediationScope) logVal() string {
+	if sc.incident() {
+		return sc.incidentID
+	}
+	return sc.ticketID
+}
+
+// event 往正确作用域写一条时间线。
+//
+// 实例级写整组未关闭工单（IncidentSystemEventAs），工单级写那一张。
+func (s *Server) scopeEvent(ctx context.Context, sc remediationScope, kind, body string) error {
+	if sc.incident() {
+		return s.tickets.IncidentSystemEventAs(ctx, sc.incidentID, kind, "根因分析", body)
+	}
+	return s.tickets.SystemEvent(ctx, sc.ticketID, kind, body)
+}
+
 func (s *Server) handleRemediateRCA(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		t, ok := s.rcaTicket(w, r, id, authz.RCAnalyze)
@@ -63,64 +113,103 @@ func (s *Server) handleRemediateRCA(w http.ResponseWriter, r *http.Request) {
 				"缺少能力 "+authz.JobExecute+"（自愈动作通过作业通道下发，审批人必须同时具备执行权限）")
 			return
 		}
-
-		var req remediateReq
-		if err := readJSON(r, &req); err != nil {
-			writeErr(w, http.StatusBadRequest, "请求格式错误")
-			return
-		}
-
-		ctx := r.Context()
-		fid := r.PathValue("fid")
-
-		// 先把提案读出来校验，**再**占位。
-		// 顺序反了的话，一条不合法的提案（未登记的动作、缺执行通道）
-		// 会把状态从 proposed 推到 approved 再退回 —— 而该条 finding 的
-		// 状态（不是同一条单）会变，页面据此渲染的卡片会闪一下「已批准、执行中」。
-		// 人在那个瞬间看到的不是真相。
-		f, err := s.rca.GetFinding(ctx, t.ID, fid)
-		if err != nil {
-			s.writeRCAErr(w, r, t.ID, err, "读取自愈提案失败")
-			return
-		}
-		// 重复点击与「这条已经批过了」在服务端要早点挡掉，别拖到 Claim 那一步 ——
-		// 那里报的是同一种错，但消息里没有「当前状态」，人得自己去刷新才知道。
-		if rca.RemediationActive(f.RemediationStatus) {
-			writeErr(w, http.StatusConflict,
-				"该自愈提案已在执行中（"+f.RemediationStatus+"），不能重复批准")
-			return
-		}
-
-		actions, err := rca.ValidateRemediationActions(f.Remediation, req.Steps)
-		if err != nil {
-			var refusal rca.RemediationRefusal
-			if errors.As(err, &refusal) {
-				// 拒绝理由是给人看的业务判断，不是 500。
-				writeErr(w, http.StatusBadRequest, refusal.Error())
-				return
-			}
-			s.writeRCAErr(w, r, t.ID, err, "校验自愈动作失败")
-			return
-		}
-
-		// 目标机器必须在线上、且声明了对应执行能力 —— 与 handleCreateJob 同一套判据。
-		//
-		// 这里**必须先判**而不是等作业入队后由 agent 领不到而超时：
-		// 超时兜底要等 15 分钟，而人在这 15 分钟里以为自愈正在跑。
-		targets, err := s.remediationTargets(ctx, actions)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-
-		// 原子占位：两个值班人同时点「批准」时只有一个人能成功。
-		if _, err := s.rca.ClaimRemediationApproval(ctx, t.ID, fid, id.Email); err != nil {
-			s.writeRCAErr(w, r, t.ID, err, "批准自愈提案失败")
-			return
-		}
-
-		s.dispatchRemediation(w, r, id, t, f, actions, targets)
+		s.approveRemediation(w, r, id, remediationScope{ticketID: t.ID, label: t.Code})
 	})(w, r)
+}
+
+// handleIncidentRemediateRCA 实例级自愈审批（ADR 0002 Q6 自愈整组化）。
+//
+// 实例级调查的提案覆盖整组，所以审批入口也必须挂在实例上：
+// 权限按实例下任一工单团队判（rcaIncident），结算按整组写回（见 rca 的 sweep）。
+// 工单入口会在读到实例级 finding 时回 ErrScopeMismatch，两侧不会互相串。
+func (s *Server) handleIncidentRemediateRCA(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		incID := r.PathValue("id")
+		if !s.rcaIncident(w, r, id, authz.RCAnalyze) {
+			return
+		}
+		if !id.Can(authz.JobExecute) {
+			writeErr(w, http.StatusForbidden,
+				"缺少能力 "+authz.JobExecute+"（自愈动作通过作业通道下发，审批人必须同时具备执行权限）")
+			return
+		}
+		s.approveRemediation(w, r, id, remediationScope{incidentID: incID})
+	})(w, r)
+}
+
+// approveRemediation 是两种入口共用的审批流程：读提案 → 校验 → 占位 → 派作业。
+func (s *Server) approveRemediation(w http.ResponseWriter, r *http.Request, id *Identity, sc remediationScope) {
+	var req remediateReq
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	ctx := r.Context()
+	fid := r.PathValue("fid")
+
+	// 先把提案读出来校验，**再**占位。
+	// 顺序反了的话，一条不合法的提案（未登记的动作、缺执行通道）
+	// 会把状态从 proposed 推到 approved 再退回 —— 而该条 finding 的
+	// 状态（不是同一条单）会变，页面据此渲染的卡片会闪一下「已批准、执行中」。
+	// 人在那个瞬间看到的不是真相。
+	f, err := s.getScopedFinding(ctx, sc, fid)
+	if err != nil {
+		s.writeRCAErr(w, r, sc, err, "读取自愈提案失败")
+		return
+	}
+	// 重复点击与「这条已经批过了」在服务端要早点挡掉，别拖到 Claim 那一步 ——
+	// 那里报的是同一种错，但消息里没有「当前状态」，人得自己去刷新才知道。
+	if rca.RemediationActive(f.RemediationStatus) {
+		writeErr(w, http.StatusConflict,
+			"该自愈提案已在执行中（"+f.RemediationStatus+"），不能重复批准")
+		return
+	}
+
+	actions, err := rca.ValidateRemediationActions(f.Remediation, req.Steps)
+	if err != nil {
+		var refusal rca.RemediationRefusal
+		if errors.As(err, &refusal) {
+			// 拒绝理由是给人看的业务判断，不是 500。
+			writeErr(w, http.StatusBadRequest, refusal.Error())
+			return
+		}
+		s.writeRCAErr(w, r, sc, err, "校验自愈动作失败")
+		return
+	}
+
+	// 目标机器必须在线上、且声明了对应执行能力 —— 与 handleCreateJob 同一套判据。
+	//
+	// 这里**必须先判**而不是等作业入队后由 agent 领不到而超时：
+	// 超时兜底要等 15 分钟，而人在这 15 分钟里以为自愈正在跑。
+	targets, err := s.remediationTargets(ctx, actions)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// 原子占位：两个值班人同时点「批准」时只有一个人能成功。
+	if _, err := s.claimScopedRemediation(ctx, sc, fid, id.Email); err != nil {
+		s.writeRCAErr(w, r, sc, err, "批准自愈提案失败")
+		return
+	}
+
+	s.dispatchRemediation(w, r, id, sc, f, actions, targets)
+}
+
+// getScopedFinding 按作用域读提案（实例入口只能用实例级 finding，反之亦然）。
+func (s *Server) getScopedFinding(ctx context.Context, sc remediationScope, fid string) (*rca.Finding, error) {
+	if sc.incident() {
+		return s.rca.GetIncidentFinding(ctx, sc.incidentID, fid)
+	}
+	return s.rca.GetFinding(ctx, sc.ticketID, fid)
+}
+
+func (s *Server) claimScopedRemediation(ctx context.Context, sc remediationScope, fid, email string) (*rca.Finding, error) {
+	if sc.incident() {
+		return s.rca.ClaimIncidentRemediationApproval(ctx, sc.incidentID, fid, email)
+	}
+	return s.rca.ClaimRemediationApproval(ctx, sc.ticketID, fid, email)
 }
 
 // dispatchRemediation 把已批准的动作派成作业，并把结果落回 finding。
@@ -128,7 +217,7 @@ func (s *Server) handleRemediateRCA(w http.ResponseWriter, r *http.Request) {
 // 失败**必须收口成 failed**：停在 approved 的后果是页面显示「正在执行」，
 // 而实际上一条作业都没建起来 —— 值班人会一直等一个不会发生的动作。
 func (s *Server) dispatchRemediation(w http.ResponseWriter, r *http.Request, id *Identity,
-	t *ticket.Ticket, f *rca.Finding, actions []rca.RemediationAction, targets map[string]string) {
+	sc remediationScope, f *rca.Finding, actions []rca.RemediationAction, targets map[string]string) {
 
 	ctx := r.Context()
 	fid := r.PathValue("fid")
@@ -139,12 +228,12 @@ func (s *Server) dispatchRemediation(w http.ResponseWriter, r *http.Request, id 
 		if !ok || !spec.Supported {
 			// 前面已经校验过，这里是兜底：注册表在两次调用之间被改过时
 			// （理论上不会，它在包初始化时固定）宁可失败也不派一个不确定的动作。
-			s.failRemediation(ctx, t.ID, fid, fmt.Sprintf(
+			s.failRemediation(ctx, sc, fid, fmt.Sprintf(
 				"动作 %s 在派发时已不可用（服务端登记与校验结果不一致）", a.Action))
 			writeErr(w, http.StatusInternalServerError, "派发自愈动作失败")
 			return
 		}
-		runID, err := s.createRemediationJob(ctx, id, t, f, spec, a, targets[a.Target])
+		runID, err := s.createRemediationJob(ctx, id, sc, f, spec, a, targets[a.Target])
 		if err != nil {
 			// 不中断已建的那些：已经派出去的作业会照常执行，把它们记进
 			// finding 再收口 —— 这样人能看到「第 1 步真干了，第 2 步没派出去」，
@@ -152,7 +241,7 @@ func (s *Server) dispatchRemediation(w http.ResponseWriter, r *http.Request, id 
 			//
 			// 也不能继续建后面的：动作序列有先后关系，跳过中间一步去建第三步
 			// 等于执行了一个前置条件不成立的动作用例。
-			s.failRemediation(ctx, t.ID, fid, fmt.Sprintf(
+			s.failRemediation(ctx, sc, fid, fmt.Sprintf(
 				"第 %d 步 %s 建作业失败（已成功派发 %d 条作业）：%s",
 				a.Step, a.Action, len(jobIDs), err))
 			writeErr(w, http.StatusInternalServerError, "派发自愈动作失败："+err.Error())
@@ -169,22 +258,27 @@ func (s *Server) dispatchRemediation(w http.ResponseWriter, r *http.Request, id 
 		// 那会掩盖「为什么第一次没写成功」（大概率是库不可用），
 		// 而库不可用时第二次也不会成功，只是让人以为已经修好了。
 		logx.Ctx(ctx).Error("落自愈执行状态失败（作业已派发）", "err", err,
-			"ticket", t.ID, "finding", fid, "jobs", jobIDs)
-		s.failRemediation(ctx, t.ID, fid, fmt.Sprintf(
+			sc.logKey(), sc.logVal(), "finding", fid, "jobs", jobIDs)
+		s.failRemediation(ctx, sc, fid, fmt.Sprintf(
 			"作业已派发（%s）但平台没能记录自愈状态，无法自动验收。请到作业页查看这些运行的结果",
 			strings.Join(jobIDs, "、")))
 		writeErr(w, http.StatusInternalServerError, "记录自愈状态失败，请到作业页查看已派发的运行")
 		return
 	}
 
-	_ = s.audit.Record(ctx, id.Email, id.ID, "rca.remediate", "ticket", t.ID, map[string]any{
+	details := map[string]any{
 		"finding_id": fid,
 		"steps":      stepNumbers(actions),
 		"actions":    actionNames(actions),
 		"jobs":       jobIDs,
 		"reason":     strings.TrimSpace(r.PathValue("reason")),
-	})
-	_ = s.tickets.SystemEvent(ctx, t.ID, "rca_remediate",
+	}
+	if sc.incident() {
+		details["incident_id"] = sc.incidentID
+		details["host_ticket_id"] = sc.ticketID
+	}
+	_ = s.audit.Record(ctx, id.Email, id.ID, "rca.remediate", sc.logKey(), sc.logVal(), details)
+	_ = s.scopeEvent(ctx, sc, "rca_remediate",
 		fmt.Sprintf("已批准并下发自愈动作（%d 步）：%s。执行完成后由司命自动验收",
 			len(actions), strings.Join(actionNames(actions), "、")))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "jobs": jobIDs})
@@ -196,7 +290,7 @@ func (s *Server) dispatchRemediation(w http.ResponseWriter, r *http.Request, id 
 // 「自愈派出去的重启」和「人手动发起的重启」落到同一张表、同一条 agent 通道、
 // 同一套日志与审计 —— 否则「这台机器今天被重启过几次、是谁要求的」
 // 要查两个地方，而事后追责时缺的正是那个汇总视图。
-func (s *Server) createRemediationJob(ctx context.Context, id *Identity, t *ticket.Ticket,
+func (s *Server) createRemediationJob(ctx context.Context, id *Identity, sc remediationScope,
 	f *rca.Finding, spec rca.RemediationActionSpec, a rca.RemediationAction, host string) (string, error) {
 
 	tpl, err := s.getTemplate(ctx, spec.Template)
@@ -231,6 +325,13 @@ func (s *Server) createRemediationJob(ctx context.Context, id *Identity, t *tick
 	// 显式传比依赖「两处默认值碰巧一致」更可预期。
 	specJSON := withDryRun(tpl.Spec, false)
 
+	// 作业标题里的标识：工单级是单号（INC-…），实例级是「故障实例 <短 id>」——
+	// 实例级时 t.Code 只是宿主单的号，写进标题会让作业页看上去是「在这一张单上做的」，
+	// 而实际它覆盖整组。
+	label := sc.label
+	if label == "" && sc.incident() {
+		label = "实例 " + shortID(sc.incidentID)
+	}
 	// 一次自愈只下发**一台**机器：动作的 target 是具体资产（哪台机器/哪个服务），
 	// 而作业通道是刻意支持 fan-out 的。用 fan-out 表达「一个动作一个目标」会让
 	// 「这次自愈碰了哪几台」变成要展开 targets 才知道 —— 而司命验收正要这个清单。
@@ -241,7 +342,7 @@ func (s *Server) createRemediationJob(ctx context.Context, id *Identity, t *tick
 			 risk, idempotent, state, batch_size, fail_fast, timeout_sec, started_at)
 		VALUES ($1,$2::uuid,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7,$8,$9,$10,$11,'pending',1,false,300, now())
 		RETURNING id::text`,
-		remediationJobTitle(t, a), tpl.ID, tpl.Executor, specJSON, string(paramsJSON),
+		remediationJobTitle(label, a), tpl.ID, tpl.Executor, specJSON, string(paramsJSON),
 		string(targetsJSON), "自愈（"+f.RemediationApprovedBy+"）", id.ID,
 		fmt.Sprintf("故障自愈：%s → %s", a.Action, a.Target),
 		// 风险取模板的：模板由我们 seed，风险等级由它定，**不听模型对风险的
@@ -257,12 +358,24 @@ func (s *Server) createRemediationJob(ctx context.Context, id *Identity, t *tick
 	return runID, nil
 }
 
+// shortID 取 UUID 的前 8 位做日志/标题里的短标识（完整 id 太长，标题会被截断）。
+// 非 UUID（测试里的假 id）原样返回，截断只是显示层的事，不能因为格式不对报错。
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
 // failRemediation 把一次派发失败收口（写 finding 终态 + 时间线）。
-func (s *Server) failRemediation(ctx context.Context, ticketID, findingID, reason string) {
+//
+// 时间线按作用域落：实例级写整组未关闭工单（否则只有宿主单上有这条失败记录，
+// 组里其余单页面上看不出这次自愈没下发）。
+func (s *Server) failRemediation(ctx context.Context, sc remediationScope, findingID, reason string) {
 	if err := s.rca.MarkRemediationFailed(ctx, findingID, reason); err != nil {
 		logx.Ctx(ctx).Warn("落自愈失败状态失败", "err", err, "finding", findingID)
 	}
-	_ = s.tickets.SystemEvent(ctx, ticketID, "rca_remediation_failed", "自愈未下发："+reason)
+	_ = s.scopeEvent(ctx, sc, "rca_remediation_failed", "自愈未下发："+reason)
 }
 
 func (s *Server) handleRejectRemediate(w http.ResponseWriter, r *http.Request) {
@@ -271,24 +384,53 @@ func (s *Server) handleRejectRemediate(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		var req rejectReq
-		if err := readJSON(r, &req); err != nil {
-			writeErr(w, http.StatusBadRequest, "请求格式错误")
-			return
-		}
-		// 拒绝不需要 job:execute —— 什么都不执行的动作不该要求执行权限。
-		// 要求它会把「我不想执行」变成一件没权限做的事，那很荒谬。
-		if err := s.rca.MarkRemediationRejected(r.Context(), t.ID, r.PathValue("fid"),
-			id.Email, strings.TrimSpace(req.Reason)); err != nil {
-			s.writeRCAErr(w, r, t.ID, err, "拒绝自愈提案失败")
-			return
-		}
-		_ = s.audit.Record(r.Context(), id.Email, id.ID, "rca.remediate.reject", "ticket", t.ID,
-			map[string]any{"finding_id": r.PathValue("fid"), "reason": req.Reason})
-		_ = s.tickets.SystemEvent(r.Context(), t.ID, "rca_rejected",
-			"已拒绝自愈提案："+firstNonEmpty(strings.TrimSpace(req.Reason), "（未填写原因）"))
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		s.rejectRemediation(w, r, id, remediationScope{ticketID: t.ID, label: t.Code})
 	})(w, r)
+}
+
+// handleIncidentRejectRemediate 实例级自愈拒绝（ADR 0002 Q6 自愈整组化）。
+//
+// 与工单入口的区别只有作用域与判权；拒绝同样不需要 job:execute
+// （什么都不执行的动作不该要求执行权限）。
+func (s *Server) handleIncidentRejectRemediate(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !s.rcaIncident(w, r, id, authz.RCAnalyze) {
+			return
+		}
+		s.rejectRemediation(w, r, id, remediationScope{incidentID: r.PathValue("id")})
+	})(w, r)
+}
+
+// rejectRemediation 是两种入口共用的拒绝流程。
+func (s *Server) rejectRemediation(w http.ResponseWriter, r *http.Request, id *Identity, sc remediationScope) {
+	var req rejectReq
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	// 拒绝不需要 job:execute —— 什么都不执行的动作不该要求执行权限。
+	// 要求它会把「我不想执行」变成一件没权限做的事，那很荒谬。
+	fid := r.PathValue("fid")
+	err := s.rejectScopedRemediation(r.Context(), sc, fid, id.Email, strings.TrimSpace(req.Reason))
+	if err != nil {
+		s.writeRCAErr(w, r, sc, err, "拒绝自愈提案失败")
+		return
+	}
+	details := map[string]any{"finding_id": fid, "reason": req.Reason}
+	if sc.incident() {
+		details["incident_id"] = sc.incidentID
+	}
+	_ = s.audit.Record(r.Context(), id.Email, id.ID, "rca.remediate.reject", sc.logKey(), sc.logVal(), details)
+	_ = s.scopeEvent(r.Context(), sc, "rca_rejected",
+		"已拒绝自愈提案："+firstNonEmpty(strings.TrimSpace(req.Reason), "（未填写原因）"))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) rejectScopedRemediation(ctx context.Context, sc remediationScope, fid, email, reason string) error {
+	if sc.incident() {
+		return s.rca.MarkIncidentRemediationRejected(ctx, sc.incidentID, fid, email, reason)
+	}
+	return s.rca.MarkRemediationRejected(ctx, sc.ticketID, fid, email, reason)
 }
 
 // writeRCAErr 把 rca 包的领域错误翻成 HTTP 状态。
@@ -296,10 +438,19 @@ func (s *Server) handleRejectRemediate(w http.ResponseWriter, r *http.Request) {
 // 抽出来是因为四个 handler（读/批/拒/验收）要回同一套映射，
 // 各自写一遍肯定会在某个分支上分叉 —— 比如「没有提案」在一处是 404、
 // 在另一处是 409，前端就得写两套判断。
-func (s *Server) writeRCAErr(w http.ResponseWriter, r *http.Request, ticketID string, err error, logMsg string) {
+//
+// sc 只用于把错误消息与日志里的作用域说对：「不属于该工单」与「不属于该实例」
+// 是两种不同的排查方向（前者工单填错了、后者找到别的实例的提案了）。
+func (s *Server) writeRCAErr(w http.ResponseWriter, r *http.Request, sc remediationScope, err error, logMsg string) {
 	switch {
 	case errors.Is(err, rca.ErrNotFound):
-		writeErr(w, http.StatusNotFound, "调查记录不存在或不属于该工单")
+		writeErr(w, http.StatusNotFound, "调查记录不存在或不属于"+sc.target())
+	case errors.Is(err, rca.ErrScopeMismatch):
+		if sc.incident() {
+			writeErr(w, http.StatusConflict, "这是一次工单级调查的提案，请到对应工单上审批")
+		} else {
+			writeErr(w, http.StatusConflict, "这是一次覆盖整组的实例级调查，请到故障实例上审批")
+		}
 	case errors.Is(err, rca.ErrRemediationNotFound):
 		writeErr(w, http.StatusConflict, "该调查没有可执行的自愈提案")
 	case errors.Is(err, rca.ErrRemediationState):
@@ -311,7 +462,7 @@ func (s *Server) writeRCAErr(w http.ResponseWriter, r *http.Request, ticketID st
 	case errors.Is(err, rca.ErrVerifyUnsupported):
 		writeErr(w, http.StatusConflict, "当前引擎不支持自愈验收")
 	default:
-		logx.Ctx(r.Context()).Error(logMsg, "err", err, "ticket", ticketID)
+		logx.Ctx(r.Context()).Error(logMsg, "err", err, sc.logKey(), sc.logVal())
 		writeErr(w, http.StatusInternalServerError, "操作失败")
 	}
 }
@@ -414,8 +565,11 @@ func remediationParams(a rca.RemediationAction) (map[string]string, error) {
 	return params, nil
 }
 
-func remediationJobTitle(t *ticket.Ticket, a rca.RemediationAction) string {
-	return fmt.Sprintf("自愈 %s（%s）%s", a.Action, a.Target, t.Code)
+func remediationJobTitle(label string, a rca.RemediationAction) string {
+	if label == "" {
+		label = "未命名"
+	}
+	return fmt.Sprintf("自愈 %s（%s）%s", a.Action, a.Target, label)
 }
 
 func stepNumbers(actions []rca.RemediationAction) []int {

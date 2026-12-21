@@ -15,6 +15,7 @@ package core
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestModelRoutesAreRegistered 断言八条路由都挂上了。
@@ -197,5 +198,51 @@ func TestEvalSeedNeverOverwritesLabels(t *testing.T) {
 	if !strings.Contains(body, "ON CONFLICT (ticket_id) DO NOTHING") {
 		t.Error("SeedReplay 必须 ON CONFLICT DO NOTHING：" +
 			"覆盖的话每跑一次导出就清空一次人工标注，而页面上看不出区别")
+	}
+}
+
+// TestDisambiguationCandidatesAreWindowed 断言消歧候选卡了时间窗，且判据与引擎同口径。
+//
+// 不卡时间窗的症状：同一个 merge_key 上早先开过、至今仍 open 的实例
+// 也会被摆到模型面前当候选 —— 模型没有"现在几点"的概念，只会照着候选挑，
+// 于是把「上午的抖」与「下午的故障」并成一次。
+func TestDisambiguationCandidatesAreWindowed(t *testing.T) {
+	body := funcBody(t, readCoreFile(t, "model_inputs.go"), "func (s *Server) disambiguationInput(")
+	for _, want := range []string{
+		"disambiguationWindowFor(",
+		"make_interval(secs => $2)",
+		"i.updated_at >=",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("disambiguationInput 缺 %s："+
+				"候选不按时间窗过滤等于把同一个 key 上半年前开的实例也当候选；"+
+				"判据必须与引擎 linkable 的 windowFor 一致（20m / 2h）", want)
+		}
+	}
+	// 判据只能有一份实现：窗口由 disambiguationWindowFor 给，
+	// 不允许在 SQL 里写死 interval 数字（那会和引擎常量各说各话）。
+	for _, bad := range []string{"interval '1 hour'", "interval '2 hours'", "interval '20 minutes'"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("disambiguationInput 里不能写死 %s："+
+				"时间窗必须来自 incident.DefaultWindow / DefaultEventWindow，"+
+				"写死数字后引擎改窗这一处不会跟着改", bad)
+		}
+	}
+}
+
+// TestDisambiguationWindowMatchesEngine 断言窗口判据就是引擎那套。
+func TestDisambiguationWindowMatchesEngine(t *testing.T) {
+	if got := disambiguationWindowFor([]string{"k8s-test Pod 频繁重启"}); got != 20*time.Minute {
+		t.Errorf("事件型规则应取 20m，得到 %v", got)
+	}
+	if got := disambiguationWindowFor([]string{"k8s-test PostgreSQL 写入耗时过高"}); got != 2*time.Hour {
+		t.Errorf("状态型规则应取 2h，得到 %v", got)
+	}
+	// 混合时取短窗（保守侧）：事件告警瞬时，2 小时会把不相干的几次事故凑一起。
+	if got := disambiguationWindowFor([]string{"k8s-test PostgreSQL 写入耗时过高", "k8s-test Pod 频繁重启"}); got != 20*time.Minute {
+		t.Errorf("混合规则应取 20m，得到 %v", got)
+	}
+	if got := disambiguationWindowFor(nil); got != 2*time.Hour {
+		t.Errorf("无规则时应回退到状态窗 2h，得到 %v", got)
 	}
 }

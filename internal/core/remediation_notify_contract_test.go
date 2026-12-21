@@ -91,19 +91,20 @@ func TestRemediationNotifyDoesNotMarkWhenNobodyReceived(t *testing.T) {
 	}
 }
 
-// TestRemediationNotifyTargetsTicketNotIncident 断言之三终态的通知入口指向工单。
+// TestRemediationNotifyTargetsScopedPage 断言之三终态的通知入口按作用域指向正确页面。
 //
-// 动作记录、失败原因、验收证据、回滚说明全在工单的处理记录里。
-// 指向实例页的话，值班看到的是告警与症状，看不到"平台对我的单做了什么"，
-// 于是他会回实例页找一圈然后放弃 —— 通知的入口等于没做。
-func TestRemediationNotifyTargetsTicketNotIncident(t *testing.T) {
+// 工单级提案指向工单：动作记录、失败原因、验收证据、回滚说明全在那张单的处理记录里；
+// 指向实例页的话，值班看到的是告警与症状，看不到「平台对我的单做了什么」。
+// 实例级提案（n.IncidentID 非空）指向故障实例：结算写回的是整组，
+// 指向宿主单会让人以为只有那一张单被改了。
+func TestRemediationNotifyTargetsScopedPage(t *testing.T) {
 	body := funcBody(t, readCoreFile(t, "remediation_notify_sweep.go"),
 		"func (s *Server) notifyRemediation(")
 	if !strings.Contains(body, "s.ticketURL(") {
-		t.Error("自愈终态通知的链接必须指向工单（动作与验收记录都在那里）")
+		t.Error("工单级自愈终态通知的链接必须指向工单（动作与验收记录都在那里）")
 	}
-	if strings.Contains(body, "s.incidentURL(") {
-		t.Error("自愈终态通知不该指向故障实例页 —— 那里看不到「平台做了什么」")
+	if !strings.Contains(body, "s.incidentURL(") || !strings.Contains(body, "n.IncidentID") {
+		t.Error("实例级自愈终态通知必须按 n.IncidentID 分流指向故障实例页")
 	}
 }
 

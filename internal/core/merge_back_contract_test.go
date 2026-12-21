@@ -232,3 +232,90 @@ func TestSplitOffStaysUnrevocableStandalone(t *testing.T) {
 		t.Error("拒绝单独撤销时必须提示改用「并回」入口，否则用户不知道正确出口在哪")
 	}
 }
+
+// ---- 显式指定目标实例（ADR 0002 Q5 遗留项）----
+//
+// 三条判断都要有：存在（404）、同合并键（400）、对目标实例有写权限（403）。
+// 任何一条漏掉，表现都是"并进去了"但并错了地方 —— 不报错、看不出。
+
+func TestMergeBackExplicitTargetIsWiredEndToEnd(t *testing.T) {
+	api := funcBody(t, readCoreFile(t, "feedback_api.go"), "func (s *Server) handleMergeBackTicket(")
+	// 请求体必须声明这个字段：readJSON 是 DisallowUnknownFields，
+	// 缺了字段前端一传就被拒（400 请求格式错误，且错误被 _ 吞掉更难查）。
+	if !strings.Contains(api, `json:"target_incident_id"`) {
+		t.Error("并回请求体必须声明 target_incident_id 字段")
+	}
+	// 形态校验：非法 uuid 会让 PG 抛 22P02 → 500，必须先在 400 挡掉。
+	if !strings.Contains(api, `badIDField("target_incident_id"`) {
+		t.Error("target_incident_id 必须先过 badIDField（非法 uuid 挡住 400）")
+	}
+	// 存在性：查不到实例要回 404 + 明确文案，不能带一个空 id 往下走。
+	if !strings.Contains(api, "MergeBackRefuseTargetGone") {
+		t.Error("目标实例不存在必须回明确文案（MergeBackRefuseTargetGone）")
+	}
+	// 权限：按**目标实例下工单的团队**判 —— 与实例级 RCA（rcaIncident）同一口径。
+	if !strings.Contains(api, "canWriteIncident(") {
+		t.Error("显式指定目标必须判对目标实例的 ticket:write（实例层无团队模型，取实例下工单团队）")
+	}
+	if !strings.Contains(api, "http.StatusForbidden") {
+		t.Error("无权把单并进目标实例必须回 403")
+	}
+	// 目标 id 必须传进 mergeBack 事务（在事务内做同键校验）。
+	if !strings.Contains(api, "s.mergeBack(r.Context(), t, targetID,") {
+		t.Error("目标实例 id 必须传入 mergeBack —— 同键校验在事务内做，不能在 handler 外边查边改")
+	}
+}
+
+func TestMergeBackExplicitTargetValidatesSameKey(t *testing.T) {
+	body := funcBody(t, readCoreFile(t, "feedback_api.go"), "func (s *Server) mergeBack(")
+	// 显式分支必须走 PlanMergeBackTo（纯函数），不能在这里再写一套判定。
+	if !strings.Contains(body, "PlanMergeBackTo(") {
+		t.Error("显式指定目标必须走 PlanMergeBackTo 纯函数 —— 不能在事务里另写一套同键判定")
+	}
+	// 目标存在 + 同键校验在事务内重读（targetID 存在性/键/状态）。
+	if !strings.Contains(body, "SELECT status, merge_key FROM core_incidents WHERE id = $1::uuid") {
+		t.Error("事务内必须重读目标实例的 status / merge_key（handler 里查过的可能已经变了）")
+	}
+	// 工单自己的键必须按建单口径**重算**：工单表没有 merge_key 列。
+	if !strings.Contains(body, "ticketMergeKeyTx(") {
+		t.Error("显式分支必须用 ticketMergeKeyTx 重算这张单的合并键（工单表里没有 merge_key 列）")
+	}
+	// 原实例被删（hasRecord && origInc == \"\"）只应在**自动分支**拒绝：
+	// 显式分支正是它文案里说的"请手工指定目标实例"的出路。
+	if !strings.Contains(body, "if targetID != \"\" {") {
+		t.Error("mergeBack 必须区分显式分支与自动分支")
+	}
+}
+
+func TestTicketMergeKeyReusesIngestIdentity(t *testing.T) {
+	// 重算合并键必须复用建单时那套函数（dimsOf/depOf/scopeOf + MergeKey），
+	// 另写一份的话改口径就静默漂移：同键校验要么永远拒绝、要么被兜底放行。
+	body := funcBody(t, readCoreFile(t, "feedback_api.go"), "func (s *Server) ticketMergeKeyTx(")
+	if !strings.Contains(body, "ticket.IdentityOfRow(") {
+		t.Error("ticketMergeKeyTx 必须走 ticket.IdentityOfRow（与 Ingest 同一套 dimsOf/depOf/scopeOf）")
+	}
+	if !strings.Contains(body, "incident.MergeKeyOf(") {
+		t.Error("ticketMergeKeyTx 必须走 incident.MergeKeyOf（与引擎同一份 MergeKey 实现）")
+	}
+	if strings.Contains(body, "dimsOf(") || strings.Contains(body, "depOf(") {
+		t.Error("ticketMergeKeyTx 不能自己再写一份取维度/依赖的逻辑 —— 口径漂移会静默")
+	}
+}
+
+func TestMergeBackExplicitTargetIsExposedToThePage(t *testing.T) {
+	api := readWebFile(t, "../../web/src/lib/api.js")
+	if !strings.Contains(api, "target_incident_id") {
+		t.Error("api.mergeBackTicket 必须能带 target_incident_id")
+	}
+	vue := readWebFile(t, "../../web/src/views/Tickets.vue")
+	if !strings.Contains(vue, "mb-target") || !strings.Contains(vue, "mergeBackTarget") {
+		t.Error("并回弹窗必须有可选的目标实例输入框")
+	}
+	// 显式目标并进去的结果必须照实区分（不是"并回同键实例"那个自动文案）。
+	if !strings.Contains(vue, "r.explicit_target") {
+		t.Error("toast 必须按 explicit_target 区分「并进指定实例」与自动选择目标")
+	}
+	if !strings.Contains(vue, "r.reopened_target") {
+		t.Error("toast 必须提示目标实例被重开（目标不是原实例时）")
+	}
+}

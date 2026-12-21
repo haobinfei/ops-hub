@@ -2,6 +2,7 @@ package rca
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -479,6 +480,52 @@ func TestRemediationNoticeStatusesAreExactlyTheThreeTerminals(t *testing.T) {
 		if inList(remediationNoticeStatuses, banned) {
 			t.Errorf("%q 不该通知：前者走 resolved 通路（会是同一件事说两遍），"+
 				"后者是人刚亲手做的动作（再通知等于告诉他自己点了什么）", banned)
+		}
+	}
+}
+
+// TestFindingScopeErr 钉住「一条调查在这个入口算不算数」的判据。
+//
+// 这不是排版：工单入口若放行了实例级调查，人批下动作后结算只会改宿主单
+// （静默缩窄）；实例入口若放行了别的实例的调查，等于拿一个从未被授权的
+// 作用域去发改线上系统的动作。
+//
+// 两种失败要分开说：跨作用域（工单级 ↔ 实例级）是 ErrScopeMismatch →
+// 页面能提示「请去另一个页面审批」；同作用域但 id 对不上是 ErrNotFound。
+func TestFindingScopeErr(t *testing.T) {
+	const (
+		t1   = "11111111-1111-1111-1111-111111111111"
+		t2   = "22222222-2222-2222-2222-222222222222"
+		incA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+		incB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	)
+	ticketL := &Finding{TicketID: t1}
+	ticketI := &Finding{TicketID: t1, IncidentID: incA}
+	cases := []struct {
+		name      string
+		f         *Finding
+		ticketID  string
+		incident  string
+		wantNil   bool
+		wantErrIs error
+	}{
+		{"工单入口 · 工单级调查 · 同单", ticketL, t1, "", true, nil},
+		{"工单入口 · 工单级调查 · 别的单", ticketL, t2, "", false, ErrNotFound},
+		{"工单入口 · 实例级调查（宿主单）", ticketI, t1, "", false, ErrScopeMismatch},
+		{"实例入口 · 实例级调查 · 同实例", ticketI, "", incA, true, nil},
+		{"实例入口 · 实例级调查 · 别的实例", ticketI, "", incB, false, ErrNotFound},
+		{"实例入口 · 工单级调查", ticketL, "", incA, false, ErrScopeMismatch},
+	}
+	for _, c := range cases {
+		err := findingScopeErr(c.f, c.ticketID, c.incident)
+		if c.wantNil {
+			if err != nil {
+				t.Errorf("%s：期望 nil，实际 %v", c.name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, c.wantErrIs) {
+			t.Errorf("%s：期望 %v，实际 %v", c.name, c.wantErrIs, err)
 		}
 	}
 }

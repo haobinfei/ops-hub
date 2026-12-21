@@ -14,6 +14,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
+	"github.com/haobinfei/ops-hub/internal/core/incident"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
@@ -551,9 +553,21 @@ func (s *Server) handleMergeBackTicket(w http.ResponseWriter, r *http.Request) {
 		}
 		var req struct {
 			Reason string `json:"reason"`
+			// TargetIncidentID 显式指定要并进去的实例（可选）。留空 = 平台
+			// 按 PlanMergeBack 自动选（同键未关闭实例 → 原实例）；有值 = 人工
+			// 点名目标，校验「存在 / 同 merge_key / 对目标实例有 ticket:write」
+			// （ADR 0002 Q5 遗留项）。原实例被删（MergeBackRefuseOrigGone）
+			// 或想并进同键的另一个实例时，这是唯一出路。
+			TargetIncidentID string `json:"target_incident_id"`
 		}
 		_ = readJSON(r, &req) // 理由可选，但强烈建议写（见下）
 		reason := strings.TrimSpace(req.Reason)
+		targetID := strings.TrimSpace(req.TargetIncidentID)
+		// id 形态先挡：非法 uuid 进 SQL 会被 PG 抛 22P02 → 500（见 looksLikeUUID）
+		if f := badIDField("target_incident_id", targetID); f != "" {
+			writeErr(w, http.StatusBadRequest, f+" 不是合法的 id")
+			return
+		}
 
 		t, err := s.tickets.Get(r.Context(), r.PathValue("id"))
 		if err != nil {
@@ -565,7 +579,34 @@ func (s *Server) handleMergeBackTicket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		res, err := s.mergeBack(r.Context(), t, reason, id.Email, id.Name)
+		// 显式指定目标：先判存在性 + 对目标实例的写权限。
+		// 权限按**目标实例下工单的团队**判（与实例级 RCA（rcaIncident）同一口径）——
+		// 放宽成"能写自己这张单就行"等于让 A 团队的人把单塞进 B 团队的实例。
+		if targetID != "" {
+			var exists bool
+			if err := s.db.QueryRow(r.Context(),
+				`SELECT EXISTS (SELECT 1 FROM core_incidents WHERE id = $1::uuid)`,
+				targetID).Scan(&exists); err != nil {
+				writeErr(w, http.StatusBadRequest, "无效的目标实例 id")
+				return
+			}
+			if !exists {
+				writeErr(w, http.StatusNotFound, MergeBackRefuseTargetGone)
+				return
+			}
+			ok, err := s.canWriteIncident(r, id, targetID)
+			if err != nil {
+				logx.Ctx(r.Context()).Error("判定目标实例权限失败", "err", err, "incident", targetID)
+				writeErr(w, http.StatusInternalServerError, "判定权限失败")
+				return
+			}
+			if !ok {
+				writeErr(w, http.StatusForbidden, "缺少目标实例下工单的 ticket:write")
+				return
+			}
+		}
+
+		res, err := s.mergeBack(r.Context(), t, targetID, reason, id.Email, id.Name)
 		switch {
 		case errors.Is(err, errMergeBackRefused):
 			// 拒绝是**用户操作问题**（单已经在实例里 / 没有拆分记录），
@@ -581,6 +622,8 @@ func (s *Server) handleMergeBackTicket(w http.ResponseWriter, r *http.Request) {
 					"target_incident_id": res.TargetIncidentID,
 					"target_is_orig":     res.TargetIsOrig,
 					"reopened_orig":      res.ReopenedOrig,
+					"reopened_target":    res.ReopenedTarget,
+					"explicit_target":    res.ExplicitTarget,
 					"revoked_marks":      res.RevokedMarks,
 					"reason":             reason,
 				})
@@ -623,9 +666,98 @@ type mergeBackResult struct {
 	// RevokedMarks 撤销掉的 split_off 排斥记录条数。0 说明**没有任何排斥被撤**，
 	// 页面要能讲出来（否则"并回了但排斥没撤"这种半成品状态不可见）。
 	RevokedMarks int `json:"revoked_marks"`
+	// ReopenedTarget 目标实例（显式指定的那个）被从 resolved/closed 重开为 open。
+	ReopenedTarget bool `json:"reopened_target"`
+	// ExplicitTarget 目标由请求体显式指定（不是平台自动选的）。
+	ExplicitTarget bool `json:"explicit_target"`
 }
 
-func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, note, by, byName string) (*mergeBackResult, error) {
+// canWriteIncident 判定「能不能把单并进这个实例」—— 实例级写权限。
+//
+// 与 rcaIncident 同一口径：实例层没有团队模型，取该实例下**全部**工单的
+// 团队去重，任一命中即放行。取全部（含已关闭）而不是像 ack 那样只取
+// open/in_progress：显式并回的目标常常是已收口的实例（要并回去就得重开它），
+// 只取活单会让"没有活单的实例"团队集合为空 → 连管理员都被 403。
+//
+// 实例下**一张单都没有**（共享资源父实例、或空实例）：找不到任何团队归属，
+// 此时要求全局 alert:silence（实例级资源没有团队边界可判）。不这样兜底
+// 的话，这类实例对所有人都是 403，等于显式目标功能对它们不存在。
+func (s *Server) canWriteIncident(r *http.Request, id *Identity, incidentID string) (bool, error) {
+	rows, err := s.db.Query(r.Context(), `
+		SELECT DISTINCT team_name FROM core_tickets WHERE incident_id = $1::uuid`, incidentID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var teams []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return false, err
+		}
+		teams = append(teams, t)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(teams) == 0 {
+		return id.Can(authz.AlertSilence), nil
+	}
+	for _, team := range teams {
+		if s.canWrite(r, id, team) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ticketMergeKeyTx 按**建单口径**重算一张工单的 merge_key。
+//
+// 为什么必须重算：工单表里没有 merge_key 列（工单可换实例、实例的键还会
+// 随锚点升级变），而显式并回要校验「目标实例与这张单同键」。重算走
+// ticket.IdentityOfRow + incident.MergeKeyOf —— 与 Ingest 建单时同一套
+// 函数（dimsOf/depOf/scopeOf + MergeKey），**不是**另写一份判定。
+//
+// 取哪条告警：优先 role='root'（建单那条），多条时取 first_seen 最早的；
+// root 的键算不出来（没有标签/规则名）再依次试其他告警。算不出来返回空串，
+// 由调用方按 MergeBackRefuseNoTicketKey 拒绝 —— 不能"算不出来就放行"。
+func (s *Server) ticketMergeKeyTx(ctx context.Context, tx pgx.Tx, ticketID string) (string, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT rule_name, COALESCE(target, ''), COALESCE(labels::text, '{}'), COALESCE(fault_class, '')
+		FROM core_ticket_alerts
+		WHERE ticket_id = $1::uuid
+		ORDER BY (role = 'root') DESC, first_seen ASC`, ticketID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ruleName, target, labelsJSON, class string
+		if err := rows.Scan(&ruleName, &target, &labelsJSON, &class); err != nil {
+			return "", err
+		}
+		labels := map[string]string{}
+		if err := json.Unmarshal([]byte(labelsJSON), &labels); err != nil {
+			labels = map[string]string{}
+		}
+		// fault_class 落库时是 faulttree.Route 的结论；存量数据可能为空
+		// （当时没配故障树），此时补查一次 Route，不要拿空 class 去算键。
+		if strings.TrimSpace(class) == "" && s.faultTree != nil {
+			class = s.faultTree.Classify(ctx, ruleName)
+		}
+		ident := ticket.IdentityOfRow(ticket.KeyedAlert{
+			RuleName: ruleName, Target: target, Labels: labels, Class: class,
+		})
+		if key := incident.MergeKeyOf(incident.Alert{
+			Class: ident.Class, Dims: ident.Dims, Scope: ident.Scope, Dep: ident.Dep,
+		}); key != "" {
+			return key, nil
+		}
+	}
+	return "", rows.Err()
+}
+
+func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, targetID, note, by, byName string) (*mergeBackResult, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -676,13 +808,6 @@ func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, note, by, byNa
 				break
 			}
 		}
-		// 有记录但 id 全空 = 原实例已被删除。这与"从没拆过"是两件事，
-		// 文案必须分开 —— 前者用户需要知道"去手工指定目标"，
-		// 后者提示他"这单本来就不属于任何实例"。混成一句会让前一种
-		// 情况的人反复点、始终失败而不知为什么。
-		if hasRecord && origInc == "" {
-			return nil, mergeBackErr{msg: MergeBackRefuseOrigGone}
-		}
 	}
 
 	// 读原实例的状态与 merge_key；再查同键的未关闭实例。
@@ -695,20 +820,51 @@ func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, note, by, byNa
 			return nil, err
 		}
 	}
-	var liveID string
-	if origKey != "" {
-		// 同 merge_key 的未关闭实例（ADR 0002 Q5 去掉了唯一索引，这里不再是「最多一个」，
-		// 取最近更新的一条作为并回目标）。
-		err := tx.QueryRow(ctx, `
-			SELECT id::text FROM core_incidents
-			WHERE merge_key = $1 AND status <> 'closed'
-			ORDER BY updated_at DESC LIMIT 1`, origKey).Scan(&liveID)
+
+	var plan MergeBackPlan
+	if targetID != "" {
+		// 显式指定目标（ADR 0002 Q5 遗留项）：不做"同键自动挑选"，
+		// 按 PlanMergeBackTo 校验目标存在 + 与这张单同 merge_key。
+		// 原实例不在了（hasRecord && origInc == ""）在这里**不是**拒绝理由 ——
+		// MergeBackRefuseOrigGone 的文案就是"请手工指定目标实例"，显式分支
+		// 正是它指的出路。
+		var targetKey, targetStatus string
+		err := tx.QueryRow(ctx,
+			`SELECT status, merge_key FROM core_incidents WHERE id = $1::uuid`,
+			targetID).Scan(&targetStatus, &targetKey)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
+		// 这张单自己的合并键：工单表里没有 merge_key 列（工单可换实例、
+		// 实例的键还会随锚点升级变），只能按建单口径从告警标签重算。
+		ticketKey, err := s.ticketMergeKeyTx(ctx, tx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		plan = PlanMergeBackTo(t.ID, curInc, origInc, origKey, ticketKey,
+			targetID, targetKey, targetStatus)
+	} else {
+		// 自动分支：有记录但 id 全空 = 原实例已被删除。这与"从没拆过"是两件事，
+		// 文案必须分开 —— 前者用户需要知道"去手工指定目标"，
+		// 后者提示他"这单本来就不属于任何实例"。混成一句会让前一种
+		// 情况的人反复点、始终失败而不知为什么。
+		if hasRecord && origInc == "" {
+			return nil, mergeBackErr{msg: MergeBackRefuseOrigGone}
+		}
+		var liveID string
+		if origKey != "" {
+			// 同 merge_key 的未关闭实例（ADR 0002 Q5 去掉了唯一索引，这里不再是「最多一个」，
+			// 取最近更新的一条作为并回目标）。
+			err := tx.QueryRow(ctx, `
+				SELECT id::text FROM core_incidents
+				WHERE merge_key = $1 AND status <> 'closed'
+				ORDER BY updated_at DESC LIMIT 1`, origKey).Scan(&liveID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+		}
+		plan = PlanMergeBack(t.ID, curInc, origInc, origStatus, liveID)
 	}
-
-	plan := PlanMergeBack(t.ID, curInc, origInc, origStatus, liveID)
 	if !plan.OK {
 		// 拒绝理由直接带给用户 —— 说清楚"为什么不能并回"，
 		// 不要让他对着一个 400 猜。
@@ -733,14 +889,16 @@ func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, note, by, byNa
 		return nil, err
 	}
 
-	// 3) 原实例被重开（只有目标是原实例且它不是 open 时才做）。
+	// 3) 目标实例被重开（只有目标不是 open 时才做）。
 	//    status='open' + 清 resolved_at/closed_at，否则"重开"只是改了个状态
 	//    却留着"已于 X 恢复"的时间戳，页面上看着自相矛盾。
-	if plan.ReopenOrig {
+	//    显式分支里目标可能是另一个实例（不是原实例）—— 同样要重开，
+	//    否则单会挂在一个 resolved/closed 实例下，而 sweep 只看 open。
+	if plan.ReopenOrig || plan.ReopenTarget {
 		if _, err := tx.Exec(ctx, `
 			UPDATE core_incidents
 			SET status = 'open', resolved_at = NULL, closed_at = NULL, updated_at = now()
-			WHERE id = $1::uuid`, plan.OrigIncidentID); err != nil {
+			WHERE id = $1::uuid`, plan.TargetIncidentID); err != nil {
 			return nil, err
 		}
 	}
@@ -760,9 +918,17 @@ func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, note, by, byNa
 
 	// 5) 时间线：单上说被并回（kind=merge_back，迁移 0052 加的值）。
 	body := MergeBackReason(note)
-	if plan.TargetIsOrig {
+	switch {
+	case plan.TargetIsOrig:
 		body += fmt.Sprintf("；并回原实例 id=%s", plan.TargetIncidentID)
-	} else {
+	case plan.ExplicitTarget:
+		// 人工点名目标：这是人的决定（不是平台自动挑的），时间线必须
+		// 写出"是谁点的/点哪去了"—— 否则复盘时说不清这张单为什么挂到这。
+		body += fmt.Sprintf("；人工指定目标实例 id=%s", plan.TargetIncidentID)
+		if plan.OrigIncidentID != "" {
+			body += fmt.Sprintf("（原实例 id=%s）", plan.OrigIncidentID)
+		}
+	default:
 		// 目标是新实例时**必须显式写出来**：人以为并回了原实例，
 		// 时间线不说的话，整件事在事后复盘时是查不出来的。
 		body += fmt.Sprintf("；原实例 %s 已收口，并回同合并键的实例 id=%s",
@@ -785,5 +951,7 @@ func (s *Server) mergeBack(ctx context.Context, t *ticket.Ticket, note, by, byNa
 		TargetIsOrig:     plan.TargetIsOrig,
 		ReopenedOrig:     plan.ReopenOrig,
 		RevokedMarks:     revoked,
+		ReopenedTarget:   plan.ReopenTarget,
+		ExplicitTarget:   plan.ExplicitTarget,
 	}, nil
 }

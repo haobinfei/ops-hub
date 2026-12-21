@@ -1067,13 +1067,13 @@ func (s *Service) run(findingID, ticketID, incidentID string) {
 	var remediationStatus string
 	if plan != nil && (plan.Eligible || len(plan.Actions) > 0) {
 		remediationJSON, _ = json.Marshal(plan)
-		// 实例级调查不进入 proposed（自愈审批待支持）：
-		// 审批入口按单张工单校验（GetFinding(ticketID, findingID)），
-		// 而实例级 finding 的 ticket_id 只是宿主单 —— 放它进 proposed，
-		// 人批了之后结算只改宿主单（SetRootCause/Resolve 都按 ticketID），
-		// 其余成员工单不被处理，页面上还看不出区别（静默缩窄）。
-		// 提案本身仍落 remediation JSON 供人看；补齐整组结算后再放开。
-		if plan.Eligible && len(plan.Actions) > 0 && incidentID == "" {
+		// 工单级与实例级（incidentID 非空）都进 proposed（2026-12-21 放开）：
+		// 审批入口按作用域分开（工单入口 GetFinding / 实例入口 GetIncidentFinding，
+		// 跨作用域返回 ErrScopeMismatch），结算也按 f.IncidentID 分流到整组写回
+		// （SetRootCauseByIncident / ResolveByIncident / IncidentSystemEventAs）。
+		// 曾经的门是「实例级不进 proposed」，理由是结算按 ticket_id 走会静默缩窄；
+		// 现在两半都补齐了，门就没有保留的理由 —— 留着它反而是能力缺失。
+		if plan.Eligible && len(plan.Actions) > 0 {
 			remediationStatus = RemediationProposed
 		}
 	}

@@ -158,6 +158,9 @@ func (s *Service) runVerify(ctx context.Context, c RemediationCandidate, f *Find
 	// 拿**实际批准并下发**的动作，不是提案原文：提案里没批的步骤根本没执行，
 	// 让它进 executed_actions 等于对模型撒谎（司命会去查那些目标的指标，
 	// 查不到就得出一个关于「动作失败」的结论）。
+	// 实例级提案的 f.TicketID 是宿主单 —— 但司命（v1/verify）只用 executed_actions
+	// 的 target 与 original_ask 做验收，ticket_id 只作留痕，传宿主单即可
+	// （Python 侧 VerifyRequest.ticket_id 必填，传空会让请求 422）。
 	vr, err := s.Verify(ctx, VerifyRequest{
 		RequestID:       f.ID,
 		TicketID:        f.TicketID,
@@ -178,6 +181,11 @@ func (s *Service) runVerify(ctx context.Context, c RemediationCandidate, f *Find
 
 // settleVerified 按司命的决策落地。
 //
+// 作用域分流（ADR 0002 Q6 自愈整组化）：f.IncidentID 非空表示这条提案来自
+// 一次**覆盖整组**的实例级调查 —— 写出结果时必须写回整组（整组写 root_cause、
+// 整组 resolve / 提级、整组留痕），否则就退化成「批一次只改了宿主单」的
+// 静默缩窄。工单级提案仍只改那一张单（原有路径不变）。
+//
 // 三种决策对应三种**不同**的后续动作，且都不是「改状态就完事」：
 //
 //	close_ticket  → 写根因与处理过程并置 resolved。之所以要写根因：
@@ -193,19 +201,28 @@ func (s *Service) runVerify(ctx context.Context, c RemediationCandidate, f *Find
 func (s *Service) settleVerified(ctx context.Context, f *Finding, vr *VerifyResponse) {
 	switch vr.Decision {
 	case "close_ticket":
-		if err := s.tickets.SetRootCause(ctx, f.TicketID, "", "自愈执行器",
-			remediationRootCause(f, vr)); err != nil {
-			logx.Ctx(ctx).Warn("写入自愈根因失败", "err", err, "ticket", f.TicketID)
+		if f.IncidentID != "" {
+			// 实例级：一次事务写整组（root_cause + resolve + 每单一条 rca_remediated 事件）
+			if _, err := s.tickets.SettleRemediationByIncident(ctx, f.IncidentID, "自愈执行器",
+				remediationRootCause(f, vr), remediationResolution(f, vr), vr.Summary); err != nil {
+				logx.Ctx(ctx).Warn("整组写回自愈结论失败", "err", err,
+					"incident", f.IncidentID, "finding", f.ID)
+			}
+		} else {
+			if err := s.tickets.SetRootCause(ctx, f.TicketID, "", "自愈执行器",
+				remediationRootCause(f, vr)); err != nil {
+				logx.Ctx(ctx).Warn("写入自愈根因失败", "err", err, "ticket", f.TicketID)
+			}
+			// Resolve 只接受 open / in_progress。已经是 resolved 的单再调会报 ErrBadState，
+			// 那种情况不该当成失败：结论已经在了，只是状态早走一步。
+			if _, err := s.tickets.Resolve(ctx, f.TicketID, "", "自愈执行器",
+				remediationRootCause(f, vr), remediationResolution(f, vr)); err != nil {
+				logx.Ctx(ctx).Info("自愈验收通过但工单状态不允许解决（可能已被人处理）",
+					"err", err, "ticket", f.TicketID)
+			}
+			_ = s.tickets.SystemEvent(ctx, f.TicketID, "rca_remediated",
+				"自愈验收通过："+vr.Summary)
 		}
-		// Resolve 只接受 open / in_progress。已经是 resolved 的单再调会报 ErrBadState，
-		// 那种情况不该当成失败：结论已经在了，只是状态早走一步。
-		if _, err := s.tickets.Resolve(ctx, f.TicketID, "", "自愈执行器",
-			remediationRootCause(f, vr), remediationResolution(f, vr)); err != nil {
-			logx.Ctx(ctx).Info("自愈验收通过但工单状态不允许解决（可能已被人处理）",
-				"err", err, "ticket", f.TicketID)
-		}
-		_ = s.tickets.SystemEvent(ctx, f.TicketID, "rca_remediated",
-			"自愈验收通过："+vr.Summary)
 		if err := s.SettleRemediation(ctx, f.ID, RemediationSucceeded, vr, ""); err != nil {
 			logx.Ctx(ctx).Error("落自愈成功状态失败", "err", err, "finding", f.ID)
 		}
@@ -216,7 +233,7 @@ func (s *Service) settleVerified(ctx context.Context, f *Finding, vr *VerifyResp
 			body += fmt.Sprintf("\n- 第 %d 步 %s（%s）：%s", a.Step, a.Action, a.Target, a.Rollback)
 		}
 		body += "\n\n※ 平台不会自动回滚：回滚同样会改线上系统，需要另行审批。"
-		_ = s.tickets.SystemEvent(ctx, f.TicketID, "rca_rollback_required", body)
+		s.scopeNote(ctx, f, "rca_rollback_required", body)
 		if err := s.SettleRemediation(ctx, f.ID, RemediationRolledBack, vr, vr.Summary); err != nil {
 			logx.Ctx(ctx).Error("落自愈回滚状态失败", "err", err, "finding", f.ID)
 		}
@@ -227,17 +244,50 @@ func (s *Service) settleVerified(ctx context.Context, f *Finding, vr *VerifyResp
 			logx.Ctx(ctx).Error("落自愈升级状态失败", "err", err, "finding", f.ID)
 		}
 	}
-	logx.Ctx(ctx).Info("自愈闭环结束", "finding", f.ID, "ticket", f.TicketID,
+	// 日志的作用域字段：实例级打 incident（宿主单可能只是组里某一单）
+	scopeKey, scopeVal := "ticket", f.TicketID
+	if f.IncidentID != "" {
+		scopeKey, scopeVal = "incident", f.IncidentID
+	}
+	logx.Ctx(ctx).Info("自愈闭环结束", "finding", f.ID, scopeKey, scopeVal,
 		"decision", vr.Decision, "recovered", vr.Recovered)
 }
 
+// scopeNote 往正确的作用域写一条系统时间线事件。
+//
+// 实例级提案写整组未关闭工单的时间线（IncidentSystemEventAs），工单级写那一张。
+// 写错作用域的后果不是报错，而是「成员工单上看不到这次自愈做了什么」。
+func (s *Service) scopeNote(ctx context.Context, f *Finding, kind, body string) {
+	if f.IncidentID != "" {
+		_ = s.tickets.IncidentSystemEventAs(ctx, f.IncidentID, kind, "自愈执行器", body)
+		return
+	}
+	_ = s.tickets.SystemEvent(ctx, f.TicketID, kind, body)
+}
+
 // escalateTicket 把工单提级到 S1 并留痕。
+//
+// 实例级提案提的是**整组**未关闭工单（EscalateByIncident），不是宿主单：
+// 一次覆盖整组的自愈没救回来，说明这一组故障都压不住，只提一张单会让
+// 其余单看起来仍然「平静」。
 //
 // 为什么不直接调 cored 的通知：rcad 没有通知渠道（那是 cored 的装配）。
 // 落一条**事件**就够了 —— cored 的升级扫描只看「未确认 + 未升级 + 还开着的实例」，
 // 提级会改变它的严重度输入；而「自愈没救回来」这件事由时间线事件与页面卡片承载。
 // 这是刻意的分工：避免两个进程各持一套通知渠道、各自发一遍。
 func (s *Service) escalateTicket(ctx context.Context, f *Finding, vr *VerifyResponse) {
+	if f.IncidentID != "" {
+		n, err := s.tickets.EscalateByIncident(ctx, f.IncidentID, "自愈执行器", vr.Summary)
+		if err != nil {
+			logx.Ctx(ctx).Error("整组提级失败", "err", err, "incident", f.IncidentID)
+			return
+		}
+		if n == 0 {
+			s.scopeNote(ctx, f, "rca_escalate",
+				"自愈验收未通过，本组工单均已是最高级别："+vr.Summary)
+		}
+		return
+	}
 	cur, err := s.tickets.Get(ctx, f.TicketID)
 	if err != nil {
 		logx.Ctx(ctx).Warn("读工单失败，跳过提级", "err", err, "ticket", f.TicketID)
@@ -281,11 +331,16 @@ func severityRankOf(sev string) int {
 }
 
 func (s *Service) settleFailed(ctx context.Context, f *Finding, reason string) {
-	_ = s.tickets.SystemEvent(ctx, f.TicketID, "rca_remediation_failed", "自愈未完成："+reason)
+	// 实例级失败写整组时间线：宿主单之外的单也要能看到「这次自愈没成」
+	s.scopeNote(ctx, f, "rca_remediation_failed", "自愈未完成："+reason)
 	if err := s.MarkRemediationFailed(ctx, f.ID, reason); err != nil {
 		logx.Ctx(ctx).Warn("落自愈失败状态失败", "err", err, "finding", f.ID)
 	}
-	logx.Ctx(ctx).Info("自愈收口为失败", "finding", f.ID, "ticket", f.TicketID, "reason", reason)
+	scopeKey, scopeVal := "ticket", f.TicketID
+	if f.IncidentID != "" {
+		scopeKey, scopeVal = "incident", f.IncidentID
+	}
+	logx.Ctx(ctx).Info("自愈收口为失败", "finding", f.ID, scopeKey, scopeVal, "reason", reason)
 }
 
 // sinceApproved 距离审批通过过了多久。没有审批时刻（理论上不该发生）时返回 0，

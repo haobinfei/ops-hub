@@ -105,3 +105,34 @@ func TestNullableUUID(t *testing.T) {
 }
 
 var _ = time.Now
+
+// TestIdentityOfRowMatchesIngest 钉住「并回同键校验用的重算口径 = 建单口径」。
+//
+// 这条不是形式主义：工单表没有 merge_key 列，显式并回要靠 IdentityOfRow
+// 从告警标签重算。重算与建单不一致的表现是"并回永远被判不同键而拒绝"
+// 或"被兜底放行" —— 两种都不报错。
+func TestIdentityOfRowMatchesIngest(t *testing.T) {
+	labels := map[string]string{
+		"cluster": "c1", "service": "api", "app_service": "api",
+		"middleware_kind": "postgresql", "middleware_id": "pg",
+		"instance": "10.1.2.3:9187", "pod": "api-abc",
+	}
+	ev := AlertEvent{RuleName: "数据库连接打满", Labels: labels, Target: "10.1.2.3:9187"}
+	fromEvent := IdentityOf(ev, "db-exhausted")
+	fromRow := IdentityOfRow(KeyedAlert{
+		RuleName: ev.RuleName, Target: ev.Target, Labels: labels, Class: "db-exhausted",
+	})
+	if fromEvent.Scope != fromRow.Scope || fromEvent.Dep != fromRow.Dep ||
+		fromEvent.Class != fromRow.Class || fromEvent.EventRule != fromRow.EventRule {
+		t.Fatalf("重算身份必须与建单身份一致：event=%+v row=%+v", fromEvent, fromRow)
+	}
+	for k, v := range fromEvent.Dims {
+		if fromRow.Dims[k] != v {
+			t.Fatalf("dims[%s] 不一致：event=%q row=%q", k, v, fromRow.Dims[k])
+		}
+	}
+	// 中间件身份要走 global + dep（ADR 0002 决定二），不能落成 cluster 键。
+	if fromRow.Scope != "global" || fromRow.Dep != "postgresql:pg" {
+		t.Fatalf("中间件应判为 global + dep，得到 scope=%q dep=%q", fromRow.Scope, fromRow.Dep)
+	}
+}

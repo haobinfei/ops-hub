@@ -287,19 +287,60 @@ func (s *Service) MarkRemediationProposed(ctx context.Context, findingID string)
 	return nil
 }
 
-// GetFinding 读一条调查，并校验它属于这张单。
+// findingScopeErr 校验一条调查是否属于这个入口的作用域。
+//
+// 工单入口（incidentID 为空）只认**工单级**调查：实例级调查的 ticket_id 只是宿主单，
+// 放它进工单入口的后果是「人批了，动作执行了，结算只改宿主单」——其余成员工单
+// 不被处理（静默缩窄）。实例入口只认**本实例**的调查：拿 A 实例的身份去批
+// B 实例的提案，等于在一个从未被授权的作用域下发改线上系统的动作。
+//
+// 跨作用域（工单级 ↔ 实例级）返回 ErrScopeMismatch（用法不对，应去另一个页面）；
+// 同一作用域但 id 对不上返回 ErrNotFound。与 acceptScoped 同一套口径。
+func findingScopeErr(f *Finding, ticketID, incidentID string) error {
+	if incidentID != "" {
+		if f.IncidentID == incidentID {
+			return nil
+		}
+		if f.IncidentID == "" {
+			return ErrScopeMismatch
+		}
+		return ErrNotFound
+	}
+	if f.TicketID != ticketID {
+		return ErrNotFound
+	}
+	if f.IncidentID != "" {
+		return ErrScopeMismatch
+	}
+	return nil
+}
+
+// GetFinding 读一条**工单级**调查，并校验它属于这张单。
 //
 // 导出这个是为了让 cored 的审批接口在**批准之前**能先读到提案做校验
 // （动作白名单、目标在线、执行器能力）。校验必须在占位之前完成 ——
 // 先占位再校验的话，一条不合法的提案会把状态从 proposed 推到 approved
 // 然后立刻要退回，而那个中间态是可见的（页面会闪一下「已批准」）。
 func (s *Service) GetFinding(ctx context.Context, ticketID, findingID string) (*Finding, error) {
+	return s.getFindingScoped(ctx, ticketID, "", findingID)
+}
+
+// GetIncidentFinding 读一条**实例级**调查，并校验它属于这个故障实例。
+//
+// 实例级自愈提案的审批入口挂在实例上（ADR 0002 Q6 自愈整组化）：结算会写回
+// 整组未关闭工单，所以入口必须也是实例本身，否则一次「覆盖整组」的动作会
+// 被某一张单的页面发起 —— 权限与覆盖面都会说两套话。
+func (s *Service) GetIncidentFinding(ctx context.Context, incidentID, findingID string) (*Finding, error) {
+	return s.getFindingScoped(ctx, "", incidentID, findingID)
+}
+
+func (s *Service) getFindingScoped(ctx context.Context, ticketID, incidentID, findingID string) (*Finding, error) {
 	f, err := s.get(ctx, findingID)
 	if err != nil {
 		return nil, err
 	}
-	if f.TicketID != ticketID {
-		return nil, ErrNotFound
+	if err := findingScopeErr(f, ticketID, incidentID); err != nil {
+		return nil, err
 	}
 	return f, nil
 }
@@ -322,35 +363,55 @@ func (s *Service) GetFinding(ctx context.Context, ticketID, findingID string) (*
 // 并发下别处可能刚改过 needs_review / accepted_at 等字段，
 // 拿快照去建作业等于按一份过时的事实行动。
 func (s *Service) ClaimRemediationApproval(ctx context.Context, ticketID, findingID, email string) (*Finding, error) {
+	return s.claimRemediationScoped(ctx, ticketID, "", findingID, email)
+}
+
+// ClaimIncidentRemediationApproval 把一条**实例级**调查的提案占为「已批准」。
+//
+// 与工单级共用同一个状态机与同一套允许状态（proposed/failed），差别只在
+// 作用域条件：`incident_id = $2::uuid` 且要求它非空（NULL 在 = 里不成立，
+// 天然把工单级调查挡在外面 —— 不会出现「拿实例入口批了一张单的提案」）。
+func (s *Service) ClaimIncidentRemediationApproval(ctx context.Context, incidentID, findingID, email string) (*Finding, error) {
+	return s.claimRemediationScoped(ctx, "", incidentID, findingID, email)
+}
+
+func (s *Service) claimRemediationScoped(ctx context.Context, ticketID, incidentID, findingID, email string) (*Finding, error) {
 	if !s.Enabled() {
 		return nil, ErrDisabled
+	}
+	// 作用域条件只来自两个白名单调用点（一个传 ticketID，一个传 incidentID），
+	// 不是用户输入拼接。
+	scopeCol, scopeVal := "ticket_id", ticketID
+	if incidentID != "" {
+		scopeCol, scopeVal = "incident_id", incidentID
 	}
 	tag, err := s.db.Exec(ctx, `
 		UPDATE rca_finding
 		SET remediation_status = $3, remediation_approved_by = $4, remediation_approved_at = now(),
 		    remediation_error = '', remediation_finished_at = NULL, remediation_notified_at = NULL
-		WHERE id = $1 AND ticket_id = $2::uuid
+		WHERE id = $1 AND `+scopeCol+` = $2::uuid
 		  AND remediation_status = ANY($5::text[])`,
-		findingID, ticketID, RemediationApproved, email,
+		findingID, scopeVal, RemediationApproved, email,
 		[]string{RemediationProposed, RemediationFailed})
 	if err != nil {
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
-		// 分不清是「不存在」还是「状态不对」，就再查一次说清楚。
+		// 分不清是「不存在」「作用域不对」还是「状态不对」，就再查一次说清楚。
 		// 直接回 ErrRemediationState 会让「工单填错了」显示成「状态不对」，
-		// 前端于是去刷新列表 —— 而真正的问题是那条 finding 根本不属于这张单。
+		// 前端于是去刷新列表 —— 而真正的问题是那条 finding 根本不属于这张单
+		// （或属于另一个实例）。
 		f, gerr := s.get(ctx, findingID)
-		switch {
-		case gerr != nil:
+		if gerr != nil {
 			return nil, gerr
-		case f.TicketID != ticketID:
-			return nil, ErrNotFound
-		case f.Remediation == nil || len(f.Remediation.Actions) == 0:
-			return nil, ErrRemediationNotFound
-		default:
-			return nil, fmt.Errorf("%w（当前 %s）", ErrRemediationState, f.RemediationStatus)
 		}
+		if err := findingScopeErr(f, ticketID, incidentID); err != nil {
+			return nil, err
+		}
+		if f.Remediation == nil || len(f.Remediation.Actions) == 0 {
+			return nil, ErrRemediationNotFound
+		}
+		return nil, fmt.Errorf("%w（当前 %s）", ErrRemediationState, f.RemediationStatus)
 	}
 	return s.get(ctx, findingID)
 }
@@ -402,18 +463,31 @@ func (s *Service) MarkRemediationFailed(ctx context.Context, findingID, reason s
 	return nil
 }
 
-// MarkRemediationRejected 人工拒绝。**终态**：拒绝过的提案不会再被执行，
+// MarkRemediationRejected 人工拒绝一张工单的提案。**终态**：拒绝过的提案不会再被执行，
 // 要执行得等下次调查出新提案（重跑会新建 finding，天然隔离）。
 func (s *Service) MarkRemediationRejected(ctx context.Context, ticketID, findingID, email, reason string) error {
+	return s.markRemediationRejectedScoped(ctx, ticketID, "", findingID, email, reason)
+}
+
+// MarkIncidentRemediationRejected 人工拒绝一条**实例级**调查的提案（实例入口）。
+func (s *Service) MarkIncidentRemediationRejected(ctx context.Context, incidentID, findingID, email, reason string) error {
+	return s.markRemediationRejectedScoped(ctx, "", incidentID, findingID, email, reason)
+}
+
+func (s *Service) markRemediationRejectedScoped(ctx context.Context, ticketID, incidentID, findingID, email, reason string) error {
 	if !s.Enabled() {
 		return ErrDisabled
+	}
+	scopeCol, scopeVal := "ticket_id", ticketID
+	if incidentID != "" {
+		scopeCol, scopeVal = "incident_id", incidentID
 	}
 	tag, err := s.db.Exec(ctx, `
 		UPDATE rca_finding
 		SET remediation_status = $3, remediation_approved_by = $4, remediation_approved_at = now(),
 		    remediation_error = $5, remediation_finished_at = now()
-		WHERE id = $1 AND ticket_id = $2::uuid AND remediation_status = $6`,
-		findingID, ticketID, RemediationRejected, email, truncate(reason, 500), RemediationProposed)
+		WHERE id = $1 AND `+scopeCol+` = $2::uuid AND remediation_status = $6`,
+		findingID, scopeVal, RemediationRejected, email, truncate(reason, 500), RemediationProposed)
 	if err != nil {
 		return err
 	}
@@ -517,7 +591,13 @@ func (s *Service) RemediationOriginalAsk(ctx context.Context, findingID string) 
 type RemediationNotice struct {
 	FindingID string
 	TicketID  string
-	Status    string
+	// IncidentID 非空 = 这条提案来自**实例级**调查（覆盖整组）。
+	//
+	// cored 的通知 sweep 靠它决定通知的落点：工单级提案指向那张单（动作记录在
+	// 那张单的时间线里）；实例级提案指向故障实例（结算写回的是整组，指向宿主单
+	// 会让值班以为「只有这一张单被改了」）。
+	IncidentID string
+	Status     string
 	// Note 是给通知正文的一句话（失败原因 / 验收摘要）。
 	// 由这里拼好而不是让 cored 自己拼：原因字段的口径（哪个为空时怎么退）
 	// 只有 rca 包知道，两处各拼一遍必然分叉。
@@ -548,7 +628,7 @@ var remediationNoticeStatuses = []string{
 // 一次发几十条也救不了人，反而把 cored 拖住。
 func (s *Service) RemediationPendingNotices(ctx context.Context) ([]RemediationNotice, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT f.id::text, f.ticket_id::text, f.remediation_status,
+		SELECT f.id::text, f.ticket_id::text, COALESCE(f.incident_id::text, ''), f.remediation_status,
 		       COALESCE(f.remediation_error, ''),
 		       COALESCE(f.remediation_verify->>'summary', ''),
 		       COALESCE(f.remediation_finished_at, now())
@@ -566,7 +646,7 @@ func (s *Service) RemediationPendingNotices(ctx context.Context) ([]RemediationN
 	for rows.Next() {
 		var n RemediationNotice
 		var errText, verifySummary string
-		if err := rows.Scan(&n.FindingID, &n.TicketID, &n.Status,
+		if err := rows.Scan(&n.FindingID, &n.TicketID, &n.IncidentID, &n.Status,
 			&errText, &verifySummary, &n.SettledAt); err != nil {
 			return nil, err
 		}

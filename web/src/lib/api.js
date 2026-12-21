@@ -137,8 +137,14 @@ export const api = {
     request(`/api/v1/tickets/${id}/split`, { method: 'POST', body: JSON.stringify({ reason }) }),
   // 并回：拆分是可逆的。会把单并回实例**并撤销排斥记录** —— 只设归属
   // 不撤排斥的话，拒斥门会继续挡住同指纹（排斥门在建单之前查它）。
-  mergeBackTicket: (id, reason = '') =>
-    request(`/api/v1/tickets/${id}/merge-back`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  // targetIncidentId 可选：显式指定目标实例（ADR 0002 Q5 遗留项）。
+  // 留空 = 平台自动选（同键未关闭实例 → 原实例）；有值则后端校验
+  // 存在 / 同 merge_key / 对目标实例有 ticket:write，不满足回 400/403。
+  mergeBackTicket: (id, reason = '', targetIncidentId = '') =>
+    request(`/api/v1/tickets/${id}/merge-back`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, target_incident_id: targetIncidentId }),
+    }),
   ticketEvents: (id) => request(`/api/v1/tickets/${id}/events`),
   ticketRCA: (id) => request(`/api/v1/tickets/${id}/rca`),
   triggerRCA: (id) => request(`/api/v1/tickets/${id}/rca`, { method: 'POST' }),

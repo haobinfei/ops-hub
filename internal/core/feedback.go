@@ -280,6 +280,13 @@ type MergeBackPlan struct {
 	// ReopenOrig 需要把原实例从 resolved/closed 重开为 open（只有
 	// "目标是原实例且它不是 open"这一种情况才会是 true）。
 	ReopenOrig bool
+	// ExplicitTarget 目标由请求体显式指定（不是平台自动选的）。页面与时间线
+	// 要区分「自动并回同键实例」与「人工指定目标」—— 后者是人的决定，
+	// 不写出来的话复盘时无从解释"为什么单挂到了这个实例"。
+	ExplicitTarget bool
+	// ReopenTarget 显式目标（且不是原实例）需要从 resolved/closed 重开为 open。
+	// 不重开的话单会挂在一个「已恢复/已收口」的实例下，页面自相矛盾。
+	ReopenTarget bool
 	// OK=false 时 Refuse 说明为什么不能并回（直接回给用户的中文）。
 	OK     bool
 	Refuse string
@@ -297,6 +304,14 @@ const (
 	MergeBackRefuseOrigGone = "拆分时的原实例已不存在，无法并回（请手工指定目标实例）"
 	// 同键已有未关闭实例、但目标无法唯一确定（数据异常，宁可拒绝也不乱并）。
 	MergeBackRefuseAmbiguous = "存在多个同合并键的未关闭实例，无法唯一确定并回目标"
+	// 显式指定的目标实例不存在（或刚被删）。
+	MergeBackRefuseTargetGone = "指定的目标故障实例不存在"
+	// 显式指定了目标，但它与这张单不是同一个合并键。
+	// 并错实例不会报错、只会让单挂在一个不相干的故障下 —— 宁可拒绝。
+	MergeBackRefuseTargetKeyMismatch = "指定的目标实例与这张单不是同一个合并键，不能并回（只能并入同合并键的实例）"
+	// 这张单没有告警标签 / 规则名，算不出合并键 → 无法校验目标是否同键。
+	// 不能因为算不出来就放行（等于校验没做）。
+	MergeBackRefuseNoTicketKey = "无法从告警标签确定这张单的合并键，不能校验指定的目标实例；可留空让平台自动选目标"
 )
 
 // PlanMergeBack 决定"重新并回"的目标实例。
@@ -329,6 +344,11 @@ const (
 //
 // （ADR 0002 Q5 已去掉 0036 的 core_incidents_live_key 唯一索引，所以「重开原实例」
 // 不再撞唯一索引；上面的取舍依据是语义而不是约束，方案仍未改。）
+//
+// 显式指定目标不走这里，走同文件的 PlanMergeBackTo —— 自动选择与
+// "人工点名"是两条分支：显式分支**不做**同键自动挑选，只校验目标
+// 同键 / 存在；把两者混在一个签名里，参数会变成"有值就跳过选择"
+// 的隐式约定，下一个调用方很容易传错。
 func PlanMergeBack(ticketID, curIncidentID, origIncidentID, origStatus, sameKeyLiveID string) MergeBackPlan {
 	p := MergeBackPlan{TicketID: ticketID, OrigIncidentID: strings.TrimSpace(origIncidentID)}
 	if strings.TrimSpace(curIncidentID) != "" {
@@ -377,6 +397,82 @@ func PlanMergeBack(ticketID, curIncidentID, origIncidentID, origStatus, sameKeyL
 		// 状态取值不在预期集合内 —— 数据异常。宁可拒绝，也不猜一个目标并进去。
 		p.Refuse = MergeBackRefuseAmbiguous
 	}
+	return p
+}
+
+// PlanMergeBackTo 是「人工显式指定目标实例」的并回计划（ADR 0002 Q5 遗留项）。
+//
+// 与 PlanMergeBack 的关系：那条是**平台自动选目标**（同键未关闭实例 → 原实例）；
+// 这条是人在请求体里点名 `target_incident_id`。两条分支的判定完全不同，
+// 所以拆成两个函数而不是在一个签名里塞可选参数 —— 可选参数会让"没传"
+// 与"传了空串"在调用处长得一样，下一处调用很难写对。
+//
+// 传参都是库里读出来的事实，函数里不查库：
+//
+//	ticketID         被并回的单
+//	curIncidentID    单当前的 incident_id（非空即拒绝，与自动分支同一条前提）
+//	origIncidentID   拆分记录里的原实例 id（"" = 无记录，或原实例被删后置空）
+//	origKey          原实例当前的 merge_key（"" = 原实例不存在）
+//	ticketKey        从这张单的告警标签按**建单口径**重算的 merge_key
+//	targetIncidentID 人工指定的目标实例 id
+//	targetKey        目标实例的 merge_key（"" = 目标不存在）
+//	targetStatus     目标实例的状态（"" = 目标不存在）
+//
+// 显式分支不要求必须有 split_off 记录：自动分支拒绝 NoSplit 是因为
+// "猜一个目标比不并更糟"；人点名了目标，就不存在猜的问题。仍然照常
+// 撤销该单的 split_off 排斥记录（并回的定义：归属 + 撤销排斥一起做）。
+//
+// **同 merge_key 的参照键**：原实例还在时取原实例的 merge_key（不是重算
+// 出来的 ticketKey）—— 实例的 merge_key 会随**锚点升级**变成更靠根因的
+// 那条告警的类别（见 incident.Store.touch），与这张单自己告警的键可能
+// 已经不同；拿 ticketKey 比会把"同一实例升过锚点"误判成不同键。原实例
+// 不在了（OrigGone 场景、或本来就没记录）才退到 ticketKey；连它都算不
+// 出来就拒绝 —— 算不出键等于校验做不了，不能放行。
+func PlanMergeBackTo(ticketID, curIncidentID, origIncidentID, origKey, ticketKey,
+	targetIncidentID, targetKey, targetStatus string) MergeBackPlan {
+	p := MergeBackPlan{
+		TicketID:       ticketID,
+		OrigIncidentID: strings.TrimSpace(origIncidentID),
+		ExplicitTarget: true,
+	}
+	if strings.TrimSpace(curIncidentID) != "" {
+		p.Refuse = MergeBackRefuseHasIncident
+		return p
+	}
+	target := strings.TrimSpace(targetIncidentID)
+	st := strings.TrimSpace(targetStatus)
+	if target == "" || st == "" {
+		p.Refuse = MergeBackRefuseTargetGone
+		return p
+	}
+	ref := strings.TrimSpace(origKey)
+	if ref == "" {
+		ref = strings.TrimSpace(ticketKey)
+	}
+	if ref == "" {
+		p.Refuse = MergeBackRefuseNoTicketKey
+		return p
+	}
+	if strings.TrimSpace(targetKey) != ref {
+		p.Refuse = MergeBackRefuseTargetKeyMismatch
+		return p
+	}
+	switch st {
+	case "open", "resolved", "closed":
+		// 状态已知才允许改。
+	default:
+		// 状态取值不在预期集合内 —— 数据异常。宁可拒绝，也不猜一个目标并进去。
+		p.Refuse = MergeBackRefuseAmbiguous
+		return p
+	}
+	p.TargetIncidentID = target
+	p.TargetIsOrig = target == p.OrigIncidentID
+	p.OK = true
+	// 目标不是 open 就必须重开：挂在 resolved/closed 实例下的单在页面上
+	// 是"已恢复的故障还在处理"，而且 notify sweep 只扫 status='open'
+	// （结束判据看的是实例状态），不重开会把这张单的活动漏在扫描之外。
+	p.ReopenOrig = p.TargetIsOrig && st != "open"
+	p.ReopenTarget = !p.TargetIsOrig && st != "open"
 	return p
 }
 

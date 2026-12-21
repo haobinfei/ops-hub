@@ -84,6 +84,14 @@ func (s *Server) sweepRemediationNotices(ctx context.Context) {
 // 标记已经写上，下一轮扫不到它，那个结论只在库里躺着。
 // 与 quality_alert_sweep 的"先发后落库"是同一条纪律，理由也完全相同。
 func (s *Server) notifyRemediation(ctx context.Context, n rca.RemediationNotice) {
+	// 作用域分流：工单级提案指向工单（动作记录在那张单的 rca_remediate / 验收事件里）；
+	// 实例级提案指向故障实例（结算写回的是整组，指向宿主单会让值班以为只改了那一单）。
+	sev := s.severityOfTicket(ctx, n.TicketID)
+	url := s.ticketURL(n.TicketID)
+	if n.IncidentID != "" {
+		sev = s.severityOfGroup(ctx, n.IncidentID)
+		url = s.incidentURL(n.IncidentID)
+	}
 	ev := notify.Event{
 		// RootID 传 **finding id** 而不是工单 id，这是刻意的：
 		//
@@ -99,14 +107,11 @@ func (s *Server) notifyRemediation(ctx context.Context, n rca.RemediationNotice)
 		RootID:   n.FindingID,
 		RootName: s.remediationRootName(ctx, n),
 		Kind:     remediationKind(n.Status),
-		Severity: s.severityOfTicket(ctx, n.TicketID),
+		Severity: sev,
 		At:       n.SettledAt,
-		// URL 指向**工单**：动作记录、失败原因、验收证据、回滚说明全在
-		// 工单的处理记录里。指向实例页的话，值班看到的是告警与症状，
-		// 看不到"平台对我的单做了什么"。
-		URL:   s.ticketURL(n.TicketID),
-		Note:  n.Note,
-		Round: remediationRound(n.SettledAt),
+		URL:      url,
+		Note:     n.Note,
+		Round:    remediationRound(n.SettledAt),
 	}
 	res, err := s.dispatchNotifyResult(ctx, ev)
 	if err != nil {
@@ -186,6 +191,24 @@ func remediationRound(at time.Time) int {
 func (s *Server) remediationRootName(ctx context.Context, n rca.RemediationNotice) string {
 	if s.db == nil {
 		return "一张工单"
+	}
+	// 实例级提案的标题用故障实例的显示名（类别 · 维度）而不是宿主单的号：
+	// 一次覆盖整组的自愈在通知里写成「INC-20261221-001」会让人以为只动了那一张单。
+	if n.IncidentID != "" {
+		var class, anchor string
+		var dimsRaw []byte
+		if err := s.db.QueryRow(ctx, `
+			SELECT COALESCE(fault_class, ''), COALESCE(anchor_level, ''), dims
+			FROM core_incidents WHERE id = $1::uuid`, n.IncidentID).
+			Scan(&class, &anchor, &dimsRaw); err != nil {
+			logx.Ctx(ctx).Warn("读故障实例标题失败，通知改用通用标题",
+				"err", err, "incident", n.IncidentID, "finding", n.FindingID)
+			return "一次故障实例自愈"
+		}
+		if title := InstanceTitle(class, anchor, decodeDims(dimsRaw)); title != "" {
+			return title
+		}
+		return "一次故障实例自愈"
 	}
 	var code, title string
 	if err := s.db.QueryRow(ctx,

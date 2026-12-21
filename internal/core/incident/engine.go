@@ -249,7 +249,14 @@ func (e *Engine) WithRepel(r *Repel) *Engine {
 //
 // 集群外共享资源优先：scope=global 时用 dep:<kind>:<id>，故意不带 class ——
 // 同一个 DB 的连接打满和它引发的超时属于同一次故障，键必须能撞上。
-func (e *Engine) MergeKey(a Alert) string {
+func (e *Engine) MergeKey(a Alert) string { return mergeKeyOf(a) }
+
+// MergeKeyOf 是 MergeKey 的包级形态：不依赖 Engine 实例，给"手里只有
+// 告警标签、需要按建单口径重算一张工单的合并键"的调用方用（人工并回的
+// 同键校验，见 core.PlanMergeBackTo）。两份实现会漂移，所以只留这里一份。
+func MergeKeyOf(a Alert) string { return mergeKeyOf(a) }
+
+func mergeKeyOf(a Alert) string {
 	if a.Scope == scopeGlobal && a.Dep != "" {
 		return "dep:" + a.Dep
 	}
