@@ -126,7 +126,7 @@ func TestChildSymptomsAreNotSuppressed(t *testing.T) {
 // 归属看分诊）。清单必须从**子实例的工单**里取 —— 不然那条
 // 「共同根因」通知会写着"受影响 0 个应用"，而实际上有 10 个。
 //
-// 逻辑在 notifyFiringR（带代际）；notifyFiring 只剩一层默认代际的委托，
+// 逻辑在 notifyFiringR（带代际）；旧的一层委托 notifyFiring 已删除，
 // 所以断言读 notifyFiringR 的函数体。
 func TestNotifyFiringCarriesChildrenApps(t *testing.T) {
 	body := funcBody(t, readCoreFile(t, "notify_send.go"), "func (s *Server) notifyFiringR(")
