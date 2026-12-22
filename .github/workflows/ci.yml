@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # PR 上新的 push 取消旧 run，省掉排队等待；main 不取消，避免打断正在推镜像/回写 chart 的 run。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   ALERTD_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd
   AUTH_IMAGE: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
@@ -59,6 +64,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu
+      # 缓存 ~/.cargo 与 agent/target，依赖不重编；key 按 Cargo.lock / rustc 版本变化。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
       - name: 装交叉编译工具链
         run: |
           sudo apt-get update -qq
@@ -85,17 +94,58 @@ jobs:
           path: dist/
 
   image:
-    name: image · buildx → ACR（alertd / auth / core / web / tfrun / rcad / rca-agent）
+    name: image · ${{ matrix.name }} → ACR
     runs-on: ubuntu-latest
     needs: [go, web, agent]
     if: github.event_name == 'push'
     outputs:
+      # matrix 多个实例各自输出同一个 guard 值（secrets 有没有配），取哪个都一样
       pushed: ${{ steps.guard.outputs.ready }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: auth
+            context: .
+            file: ./Dockerfile.auth
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
+            scope: auth
+          - name: alertd
+            context: .
+            file: ./Dockerfile.alertd
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd
+            scope: alertd
+          - name: core
+            context: .
+            file: ./Dockerfile.core
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core
+            scope: core
+          - name: tfrun
+            context: .
+            file: ./Dockerfile.tfrun
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun
+            scope: tfrun
+          - name: rcad
+            context: .
+            file: ./Dockerfile.rcad
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad
+            scope: rcad
+          - name: rca-agent
+            context: ./rca-agent
+            file: ./rca-agent/Dockerfile
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rca-agent
+            scope: rca-agent
+          - name: web
+            context: ./web
+            file: ./web/Dockerfile
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
+            scope: web
     steps:
       - uses: actions/checkout@v7
 
-      # agent 二进制会被 COPY 进 web 镜像（web/public/agent/ → dist/agent/）
-      - uses: actions/download-artifact@v4
+      # 只有 web 镜像需要 agent 二进制（web/public/agent/ → dist/agent/）
+      - if: matrix.name == 'web'
+        uses: actions/download-artifact@v4
         with:
           name: agent-binaries
           path: web/public/agent
@@ -132,108 +182,22 @@ jobs:
           fi
 
       # --provenance=false --sbom=false 是硬要求：ACR 拒 OCI 空层 manifest
+      # 各镜像独立 matrix 并行构建，cache scope 与之前保持一致（已有缓存还能命中）
       - if: steps.guard.outputs.ready == 'true'
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: ./Dockerfile.auth
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           platforms: linux/amd64   # 集群现在只有 amd64；出现 arm 节点时改回 amd64,arm64
           push: true
           provenance: false
           sbom: false
-          tags: ${{ env.AUTH_IMAGE }}:${{ steps.ver.outputs.ver }}
-          cache-from: type=gha,scope=auth
-          cache-to: type=gha,mode=max,scope=auth
+          tags: ${{ matrix.image }}:${{ steps.ver.outputs.ver }}
+          cache-from: type=gha,scope=${{ matrix.scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
 
       - if: steps.guard.outputs.ready == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile.alertd
-          platforms: linux/amd64   # 集群现在只有 amd64；出现 arm 节点时改回 amd64,arm64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ env.ALERTD_IMAGE }}:${{ steps.ver.outputs.ver }}
-          cache-from: type=gha,scope=alertd
-          cache-to: type=gha,mode=max,scope=alertd
-
-      - if: steps.guard.outputs.ready == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile.core
-          platforms: linux/amd64   # 集群现在只有 amd64；出现 arm 节点时改回 amd64,arm64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ env.CORE_IMAGE }}:${{ steps.ver.outputs.ver }}
-          cache-from: type=gha,scope=core
-          cache-to: type=gha,mode=max,scope=core
-
-      - if: steps.guard.outputs.ready == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile.tfrun
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ env.TF_IMAGE }}:${{ steps.ver.outputs.ver }}
-          cache-from: type=gha,scope=tfrun
-          cache-to: type=gha,mode=max,scope=tfrun
-
-      - if: steps.guard.outputs.ready == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile.rcad
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ env.RCAD_IMAGE }}:${{ steps.ver.outputs.ver }}
-          cache-from: type=gha,scope=rcad
-          cache-to: type=gha,mode=max,scope=rcad
-
-      # 多 Agent 根因分析引擎（Python）：上下文是 rca-agent/ 子目录
-      - if: steps.guard.outputs.ready == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: ./rca-agent
-          file: ./rca-agent/Dockerfile
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ env.RCA_AGENT_IMAGE }}:${{ steps.ver.outputs.ver }}
-          cache-from: type=gha,scope=rca-agent
-          cache-to: type=gha,mode=max,scope=rca-agent
-
-      - if: steps.guard.outputs.ready == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: ./web
-          file: ./web/Dockerfile
-          platforms: linux/amd64   # 集群现在只有 amd64；出现 arm 节点时改回 amd64,arm64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ env.WEB_IMAGE }}:${{ steps.ver.outputs.ver }}
-          cache-from: type=gha,scope=web
-          cache-to: type=gha,mode=max,scope=web
-
-      - if: steps.guard.outputs.ready == 'true'
-        run: |
-          echo "已推送 tag: ${{ steps.ver.outputs.ver }}"
-          echo "  ${{ env.ALERTD_IMAGE }}"
-          echo "  ${{ env.AUTH_IMAGE }}"
-          echo "  ${{ env.CORE_IMAGE }}"
-          echo "  ${{ env.WEB_IMAGE }}"
-          echo "  ${{ env.TF_IMAGE }}"
-          echo "  ${{ env.RCAD_IMAGE }}"
-          echo "  ${{ env.RCA_AGENT_IMAGE }}"
+        run: echo "已推送 ${{ matrix.image }}:${{ steps.ver.outputs.ver }}"
 
   # 镜像推成功后把 chart 里的 tag 改成刚构建的那个，ArgoCD 会自动同步。
   # 提交带 [skip ci]，否则这次提交又会触发一轮构建（自激）。
