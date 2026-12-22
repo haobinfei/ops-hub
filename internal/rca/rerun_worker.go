@@ -184,7 +184,10 @@ func (s *Service) scanIncidentRerunCandidates(ctx context.Context) []rerunCandid
 			ORDER BY incident_id, started_at DESC, id DESC
 		)
 		SELECT i.id::text,
-		       COALESCE(host.id::text, ''),
+		       -- 宿主单来自 LATERAL a 的 id 列（a.id）：之前误写成 host 的 id，
+		       -- 但 FROM 里没有 host 这个别名，整个查询报 42P01 missing FROM-clause
+		       -- entry for table host，实例级重跑扫描每 5 秒整轮失败。
+		       COALESCE(a.id::text, ''),
 		       COALESCE(f.id::text, ''), COALESCE(f.status, ''), COALESCE(f.accepted, false),
 		       COALESCE(f.analysis, ''),
 		       COALESCE(f.started_at, to_timestamp(0)), COALESCE(f.anchor_up_seen, 0),

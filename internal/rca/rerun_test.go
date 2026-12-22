@@ -1,6 +1,7 @@
 package rca
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -230,4 +231,18 @@ func contains(s, sub string) bool {
 		}
 		return false
 	})()
+}
+
+// 实例级重跑扫描的宿主单列必须引用 LATERAL 别名 a.id（不是不存在的 host.id）。
+// 2026-12-22 线上实测：写成 host.id → PG 42P01 missing FROM-clause entry for
+// table "host"，rcad 每 5 秒整轮扫描失败、实例级重跑完全不工作。
+func TestIncidentRerunScanReferencesLateralAlias(t *testing.T) {
+	src := readRCASrc(t, "rerun_worker.go")
+	body := funcBodyRCA(t, src, "func (s *Service) scanIncidentRerunCandidates(")
+	if strings.Contains(body, "host.id") {
+		t.Error("scanIncidentRerunCandidates 仍引用不存在的 host.id —— PG 会报 42P01")
+	}
+	if !strings.Contains(body, "COALESCE(a.id::text, '')") {
+		t.Error("scanIncidentRerunCandidates 需要 SELECT COALESCE(a.id::text, '') 取宿主单")
+	}
 }
