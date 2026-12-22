@@ -20,12 +20,12 @@ import (
 
 // Alert 是引擎需要的告警信息，与 core 的 AlertEvent 解耦。
 type Alert struct {
-	Class string            `json:"class"`         // 故障类别（故障树上的 class）
-	Dims  map[string]string `json:"dims"`          // 已知维度：cluster / node / service / namespace
-	Scope string            `json:"scope"`         // cluster:<name> 或 global（来自资源台账）
-	Dep   string            `json:"dep,omitempty"` // scope=global 时：<kind>:<id>，如 rds:pg-prod-01
-	At    time.Time         `json:"at"`
-	Rule  string            `json:"rule,omitempty"`
+	RuleID string            `json:"rule_id"`       // 规则 id（规则中心不可变身份）
+	Dims   map[string]string `json:"dims"`          // 已知维度：cluster / node / service / namespace
+	Scope  string            `json:"scope"`         // cluster:<name> 或 global（来自资源台账）
+	Dep    string            `json:"dep,omitempty"` // scope=global 时：<kind>:<id>，如 rds:pg-prod-01
+	At     time.Time         `json:"at"`
+	Rule   string            `json:"rule,omitempty"`
 	// Fingerprint 是告警指纹。只用于排斥表匹配（US-105 拆分后"别再并回来"）：
 	// 判定发生在建单之前，那时还没有工单 id，指纹是唯一的两端共同标识。
 	Fingerprint string `json:"fingerprint,omitempty"`
@@ -36,14 +36,14 @@ type Alert struct {
 	// 会把上午一次抖动与下午一次真故障聚成同一个实例。
 	//
 	// 由调用方（ticket 包）按规则名判定后填入，引擎不认识规则名：
-	// 判据在 faulttree.IsEventRule 一处实现，引擎只消费结论。
+	// 判据在 alertkind.IsEventRule 一处实现，引擎只消费结论。
 	Event bool `json:"event,omitempty"`
 }
 
 // Incident 是已存在的故障实例（引擎只读它需要的字段）。
 type Incident struct {
 	ID          string            `json:"id"`
-	Class       string            `json:"fault_class"`
+	RuleID      string            `json:"rule_id"`
 	AnchorLevel string            `json:"anchor_level"`
 	Dims        map[string]string `json:"dims"`
 	MergeKey    string            `json:"merge_key"`
@@ -55,12 +55,12 @@ type Incident struct {
 
 // Tree 是引擎需要的故障树能力：谁能导致谁、谁更靠根因。
 //
-// 带 ctx 是因为实现方（faulttree.Resolver）会查库并缓存，不能假设是纯内存。
+// 带 ctx 是因为实现方（rules.Catalog）会查库并缓存，不能假设是纯内存。
 type Tree interface {
-	// Causes 返回 class 的直接上游类别（causes 边 from → to 中的 from）。
-	Causes(ctx context.Context, class string) []string
-	// Depth 越小越靠根因（没有上游的类别 depth=0）。
-	Depth(ctx context.Context, class string) int
+	// Causes 返回规则 ruleID 的直接上游规则（causes 边 from → to 中的 from）。
+	Causes(ctx context.Context, ruleID string) []string
+	// Depth 越小越靠根因（没有上游的规则 depth=0）。
+	Depth(ctx context.Context, ruleID string) int
 }
 
 // cand 是内部候选，排序与平局判断都用它。
@@ -86,7 +86,7 @@ type Decision struct {
 	// 事后从 merge_decision 反推是做不到的（那时已经被覆盖了）。
 	//
 	// ⚠️ 类别 id 是英文（如 db_conn），给用户看的文案由 core 层
-	// FaultClassLabel 翻中文 —— 引擎不认识 UI 文案。
+	// 规则中文名由 core 层解析 —— 引擎不认识 UI 文案。
 	AnchorFrom string `json:"anchor_from,omitempty"`
 	AnchorTo   string `json:"anchor_to,omitempty"`
 	MergeKey   string `json:"merge_key"`
@@ -194,12 +194,12 @@ const DefaultWindow = 2 * time.Hour
 // 那么久），对点事件就太宽 —— 上午一次抖动与下午一次真故障会被聚成同一个
 // 实例，而页面上看不出这是两次独立的事。
 //
-// ⚠️ 这个值**必须与 faulttree.EventWindow 一致**，真正的来源是那里
+// ⚠️ 这个值**必须与 alertkind.EventWindow 一致**，真正的来源是那里
 // （窗口只能有一处定义）。这里给的是"调用方没注入时的回退值"，不是第二套
-// 口径：产线在 core 的组合根（server.go）把 faulttree.EventWindow 注进来，
+// 口径：产线在 core 的组合根（server.go）把 alertkind.EventWindow 注进来，
 // 所以线上跑的一定是同一个数。若哪天两边不一致，回退值只在单测里生效。
 //
-// 之所以不 import faulttree 直接引用：incident 包对 faulttree **零依赖**
+// 之所以不 import alertkind 直接引用：incident 包对 alertkind **零依赖**
 // 是既有设计（它要能脱离故障树单独测、能回放），Tree 接口就是这个边界的产物。
 // 为了一个常量破坏它，会把"合并策略"和"故障树数据结构"焊在一起。
 const DefaultEventWindow = 20 * time.Minute
@@ -224,7 +224,7 @@ func NewEngine(tree Tree) *Engine {
 	return &Engine{tree: tree, Window: DefaultWindow, EventWindow: DefaultEventWindow}
 }
 
-// WithEventWindow 注入事件型告警的时间窗（产线传 faulttree.EventWindow）。
+// WithEventWindow 注入事件型告警的时间窗（产线传 alertkind.EventWindow）。
 //
 // 用注入而不是让 incident 自己写一个 20 分钟：窗口是"唯一常量"那条纪律的
 // 直接产物，两处各写一个 20 分钟同样是第二定义（改一处漏一处就漂移）。
@@ -262,7 +262,7 @@ func mergeKeyOf(a Alert) string {
 	}
 	for _, lv := range levels {
 		if v := a.Dims[lv]; v != "" {
-			return lv + ":" + v + "|" + a.Class
+			return lv + ":" + v + "|" + a.RuleID
 		}
 	}
 	return ""
@@ -377,13 +377,13 @@ func (e *Engine) decideInner(ctx context.Context, in Alert, openIncidents []Inci
 		d.Edge = cands[0].edge
 		d.Reason = mergeReason(cands[0].inc, cands[0].level)
 		d.LowConfidence = cands[0].level == weakestLevel
-		e.anchorUp(ctx, &d, in.Class, cands[0].inc.Class)
+		e.anchorUp(ctx, &d, in.RuleID, cands[0].inc.RuleID)
 		return d
 	}
 
 	// 多候选排序：重合维度多 → 层级更靠根因 → 症状起点更早（US-102）
 	rank := func(c cand) rankKey {
-		return rankKey{overlap: -c.overlap, depth: e.depth(ctx, c.inc.Class), opened: c.inc.OpenedAt}
+		return rankKey{overlap: -c.overlap, depth: e.depth(ctx, c.inc.RuleID), opened: c.inc.OpenedAt}
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return less(rank(cands[i]), rank(cands[j])) })
 	best := cands[0]
@@ -403,7 +403,7 @@ func (e *Engine) decideInner(ctx context.Context, in Alert, openIncidents []Inci
 	d.Edge = best.edge
 	d.Reason = mergeReason(best.inc, best.level)
 	d.LowConfidence = best.level == weakestLevel
-	e.anchorUp(ctx, &d, in.Class, best.inc.Class)
+	e.anchorUp(ctx, &d, in.RuleID, best.inc.RuleID)
 	return d
 }
 
@@ -414,13 +414,13 @@ func (e *Engine) decideInner(ctx context.Context, in Alert, openIncidents []Inci
 // 的通知正是靠它拼"由 X 升为 Y"的，漏一处就会变成一条说不出升级内容的通知。
 //
 // 只上移不回落（US-104）：moreRoot 为假时不改任何东西。
-func (e *Engine) anchorUp(ctx context.Context, d *Decision, newClass, oldClass string) {
-	if !e.moreRoot(ctx, newClass, oldClass) {
+func (e *Engine) anchorUp(ctx context.Context, d *Decision, newRule, oldRule string) {
+	if !e.moreRoot(ctx, newRule, oldRule) {
 		return
 	}
 	d.AnchorUp = true
-	d.AnchorFrom = oldClass
-	d.AnchorTo = newClass
+	d.AnchorFrom = oldRule
+	d.AnchorTo = newRule
 }
 
 // linkHit 是一次"关联成立"的细节，给宿主排序用。
@@ -604,16 +604,16 @@ func depOfMergeKey(key string) (dep, label string, ok bool) {
 //   - 告警是实例锚点的上游（根因迟到）—— 这时还要升级锚点
 func (e *Engine) related(ctx context.Context, in Alert, inc Incident) (edge string, ok, crossScope bool) {
 	crossScope = in.Scope == scopeGlobal || inc.Scope == scopeGlobal
-	if in.Class == inc.Class {
+	if in.RuleID == inc.RuleID {
 		return "", true, crossScope
 	}
-	// 症状后到：in 的上游链里有 inc.Class
-	if up := e.upstreamChain(ctx, in.Class); contains(up, inc.Class) {
-		return inc.Class + " → " + in.Class, true, crossScope
+	// 症状后到：in 的上游链里有 inc.RuleID
+	if up := e.upstreamChain(ctx, in.RuleID); contains(up, inc.RuleID) {
+		return inc.RuleID + " → " + in.RuleID, true, crossScope
 	}
-	// 根因迟到：inc 的上游链里有 in.Class
-	if up := e.upstreamChain(ctx, inc.Class); contains(up, in.Class) {
-		return in.Class + " → " + inc.Class, true, crossScope
+	// 根因迟到：inc 的上游链里有 in.RuleID
+	if up := e.upstreamChain(ctx, inc.RuleID); contains(up, in.RuleID) {
+		return in.RuleID + " → " + inc.RuleID, true, crossScope
 	}
 	return "", false, crossScope
 }
@@ -626,16 +626,16 @@ func (e *Engine) moreRoot(ctx context.Context, a, b string) bool {
 	return e.depth(ctx, a) < e.depth(ctx, b)
 }
 
-func (e *Engine) depth(ctx context.Context, class string) int {
-	if e.tree == nil || class == "" {
+func (e *Engine) depth(ctx context.Context, ruleID string) int {
+	if e.tree == nil || ruleID == "" {
 		return 1 << 20
 	}
-	return e.tree.Depth(ctx, class)
+	return e.tree.Depth(ctx, ruleID)
 }
 
 // upstreamChain 返回 class 的所有上游（含间接），用于因果通路判断。
-func (e *Engine) upstreamChain(ctx context.Context, class string) []string {
-	if e.tree == nil || class == "" {
+func (e *Engine) upstreamChain(ctx context.Context, ruleID string) []string {
+	if e.tree == nil || ruleID == "" {
 		return nil
 	}
 	seen := map[string]bool{}
@@ -651,7 +651,7 @@ func (e *Engine) upstreamChain(ctx context.Context, class string) []string {
 			walk(up)
 		}
 	}
-	walk(class)
+	walk(ruleID)
 	return out
 }
 
@@ -750,7 +750,7 @@ func mergeReason(inc Incident, level string) string {
 	if level == "" {
 		return "同类续报，并入实例"
 	}
-	return "按 " + level + " 维度命中实例（锚点 " + inc.Class + "）"
+	return "按 " + level + " 维度命中实例（锚点规则 " + inc.RuleID + "）"
 }
 
 func contains(xs []string, v string) bool {

@@ -65,7 +65,7 @@ func replay(t *testing.T, alerts []Alert) ([]Incident, map[string][]string) {
 			id := fmt.Sprintf("i%d", i)
 			live = append(live, Incident{
 				ID:        id,
-				Class:     a.Class,
+				RuleID:    a.RuleID,
 				Dims:      a.Dims,
 				Scope:     a.Scope,
 				MergeKey:  e.MergeKey(a),
@@ -86,7 +86,7 @@ func replay(t *testing.T, alerts []Alert) ([]Incident, map[string][]string) {
 				}
 				if d.AnchorUp {
 					// 锚点只上移：类别、维度都跟着换（US-103）
-					live[k].Class = a.Class
+					live[k].RuleID = a.RuleID
 					live[k].Dims = a.Dims
 					live[k].Scope = a.Scope
 				}
@@ -112,9 +112,9 @@ func replay(t *testing.T, alerts []Alert) ([]Incident, map[string][]string) {
 // 这是 US-101 真正要的东西 —— 只是收敛形状换了。
 func TestMergeBothArrivalOrders(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	root := Alert{Class: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", Dims: map[string]string{}, At: t0}
-	timeout := Alert{Class: "timeout", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
-	gateway := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(2 * time.Minute)}
+	root := Alert{RuleID: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", Dims: map[string]string{}, At: t0}
+	timeout := Alert{RuleID: "timeout", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
+	gateway := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(2 * time.Minute)}
 
 	check := func(order string, live []Incident, links map[string][]string) {
 		t.Helper()
@@ -134,7 +134,7 @@ func TestMergeBothArrivalOrders(t *testing.T) {
 		}
 		// 业务实例的类别不该被 DB 告警改掉（锚点升级只发生在同一实例内部）
 		for _, inc := range live {
-			if inc.ID == child && inc.Class == "db_conn" {
+			if inc.ID == child && inc.RuleID == "db_conn" {
 				t.Errorf("%s：业务实例的锚点被共享资源告警改成了 db_conn —— "+
 					"父子模型下 DB 不该并入业务实例", order)
 			}
@@ -157,8 +157,8 @@ func TestMergeBothArrivalOrders(t *testing.T) {
 
 func TestCrossClusterNeverMerges(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	a := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
-	b := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c2", "service": "api"}, At: t0.Add(time.Minute)}
+	a := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
+	b := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c2", "service": "api"}, At: t0.Add(time.Minute)}
 	if live, _ := replay(t, []Alert{a, b}); len(live) != 2 {
 		t.Fatalf("跨集群：期望 2 个实例（绝不合并），得到 %d", len(live))
 	}
@@ -175,10 +175,10 @@ func TestCrossClusterNeverMerges(t *testing.T) {
 func TestGlobalDepWithMultipleClustersMakesParent(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	open := []Incident{
-		{ID: "i1", Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0, UpdatedAt: t0},
-		{ID: "i2", Class: "gateway", Dims: map[string]string{"cluster": "c2", "service": "api"}, Status: "open", OpenedAt: t0, UpdatedAt: t0},
+		{ID: "i1", RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0, UpdatedAt: t0},
+		{ID: "i2", RuleID: "gateway", Dims: map[string]string{"cluster": "c2", "service": "api"}, Status: "open", OpenedAt: t0, UpdatedAt: t0},
 	}
-	db := Alert{Class: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(2 * time.Minute)}
+	db := Alert{RuleID: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(2 * time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), db, open)
 
 	if d.Action != ActionCreate {
@@ -195,12 +195,12 @@ func TestGlobalDepWithMultipleClustersMakesParent(t *testing.T) {
 func TestTimeWindowRejectsStale(t *testing.T) {
 	// 两天前那张同类单不该把今天的告警吞进去（否则"巧合"会被时间串起来）
 	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	open := []Incident{{ID: "old", Class: "gateway",
+	open := []Incident{{ID: "old", RuleID: "gateway",
 		Dims:      map[string]string{"cluster": "c1", "service": "api"},
 		Status:    "open",
 		OpenedAt:  t0.Add(-48 * time.Hour),
 		UpdatedAt: t0.Add(-48 * time.Hour)}}
-	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
+	in := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
 	if d := NewEngine(newTree()).Decide(context.Background(), in, open); d.Action != ActionCreate {
 		t.Fatalf("超出时间窗应新建，得到 %s", d.Action)
 	}
@@ -219,10 +219,10 @@ func TestTimeWindowRejectsStale(t *testing.T) {
 func TestTieCreatesNewGroup(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	open := []Incident{
-		{ID: "a", Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0},
-		{ID: "b", Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0},
+		{ID: "a", RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0},
+		{ID: "b", RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, Status: "open", OpenedAt: t0},
 	}
-	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
+	in := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), in, open)
 	if d.Action != ActionCreate {
 		t.Fatalf("平局应新建一组（不猜、也不丢），得到 %s（%s）", d.Action, d.Reason)
@@ -238,10 +238,10 @@ func TestMergeKey(t *testing.T) {
 		in   Alert
 		want string
 	}{
-		{Alert{Class: "gateway", Scope: "global", Dep: "rds:pg-prod-01"}, "dep:rds:pg-prod-01"},
-		{Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "node": "n1"}}, "cluster:c1|gateway"},
-		{Alert{Class: "timeout", Dims: map[string]string{"node": "n1", "service": "api"}}, "node:n1|timeout"},
-		{Alert{Class: "gateway"}, ""},
+		{Alert{RuleID: "gateway", Scope: "global", Dep: "rds:pg-prod-01"}, "dep:rds:pg-prod-01"},
+		{Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "node": "n1"}}, "cluster:c1|gateway"},
+		{Alert{RuleID: "timeout", Dims: map[string]string{"node": "n1", "service": "api"}}, "node:n1|timeout"},
+		{Alert{RuleID: "gateway"}, ""},
 	}
 	for _, c := range cases {
 		if got := e.MergeKey(c.in); got != c.want {
@@ -259,10 +259,10 @@ func TestMergeKey(t *testing.T) {
 func TestAnchorNeverDowngrades(t *testing.T) {
 	t0 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	open := []Incident{{
-		ID: "a", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
+		ID: "a", RuleID: "db_conn", Dims: map[string]string{}, Scope: "global",
 		MergeKey: "dep:rds:pg-prod-01", Status: "open", OpenedAt: t0,
 	}}
-	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
+	in := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), in, open)
 
 	if d.Action != ActionCreate {
@@ -286,14 +286,14 @@ func TestAnchorNeverDowngrades(t *testing.T) {
 func TestEventWindowIsShorter(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{{
-		ID: "a", Class: "gateway",
+		ID: "a", RuleID: "gateway",
 		Dims:      map[string]string{"cluster": "c1", "service": "api"},
 		Status:    "open",
 		OpenedAt:  t0,
 		UpdatedAt: t0,
 	}}
 	// 40 分钟前开的实例：状态型窗（2h）内，事件型窗（20m）外
-	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
+	in := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
 		At: t0.Add(40 * time.Minute), Rule: "Pod 重启次数异常", Event: true}
 
 	e := NewEngine(newTree()).WithEventWindow(20 * time.Minute)
@@ -316,7 +316,7 @@ func TestEventWindowIsShorter(t *testing.T) {
 func TestEventWindowStillMergesWithinWindow(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{{
-		ID: "a", Class: "gateway",
+		ID: "a", RuleID: "gateway",
 		Dims:      map[string]string{"cluster": "c1", "service": "api"},
 		Status:    "open",
 		OpenedAt:  t0,
@@ -324,7 +324,7 @@ func TestEventWindowStillMergesWithinWindow(t *testing.T) {
 	}}
 	e := NewEngine(newTree()).WithEventWindow(20 * time.Minute)
 	for _, delta := range []time.Duration{time.Second, 5 * time.Minute, 19 * time.Minute} {
-		in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
+		in := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
 			At: t0.Add(delta), Rule: "Pod 重启次数异常", Event: true}
 		if d := e.Decide(context.Background(), in, open); d.Action != ActionMerge {
 			t.Errorf("事件窗内（+%v）的同类事件应收进同一实例，得到 %s", delta, d.Action)
@@ -345,9 +345,9 @@ func TestWindowForKeepsStateWindowIntact(t *testing.T) {
 		t.Errorf("状态型应取 DefaultWindow（%v），得到 %v —— "+
 			"注入事件窗把状态窗也改了的话，跨小时的真故障续报会被拆开", DefaultWindow, got)
 	}
-	// 没注入时的回退值必须与 faulttree.EventWindow 同值（20 分钟），
+	// 没注入时的回退值必须与 alertkind.EventWindow 同值（20 分钟），
 	// 见 DefaultEventWindow 的注释：产线会注入，这里只是兜底。
 	if got := NewEngine(newTree()).windowFor(Alert{Event: true}); got != 20*time.Minute {
-		t.Errorf("未注入时事件窗回退值应为 20 分钟（与 faulttree.EventWindow 同值），得到 %v", got)
+		t.Errorf("未注入时事件窗回退值应为 20 分钟（与 alertkind.EventWindow 同值），得到 %v", got)
 	}
 }

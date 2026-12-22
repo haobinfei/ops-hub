@@ -18,63 +18,6 @@ import (
 	"testing"
 )
 
-// TestBranchSaveValidatesBeforeWrite 断言分支写路径**先校验再落库**。
-//
-// 没有这条：非法条件（无条件 / 指标缺阈值 / JSON 语法错）会被原样存进
-// fault_branches，而读路径 Evaluate 遇到解析失败的分支只会 `continue`
-// （不能让一张单的求值炸掉）—— 于是"保存成功、刷新还在、这条分支永远不命中"，
-// 与"这次故障确实不是这一类"完全同形。
-// 校验必须来自 ParseBranch 本身，不能另写一套"看着差不多"的判据。
-func TestBranchSaveValidatesBeforeWrite(t *testing.T) {
-	body := funcBody(t, readCoreFile(t, "faulttree/branch.go"), "func ValidateBranch(")
-	if !strings.Contains(body, "ParseBranch(") {
-		t.Error("ValidateBranch 必须调用 ParseBranch 做校验：\n" +
-			"另写一套判据的话，「能存进去的」与「能被求值读懂的」成了两个集合 ——" +
-			"差集里的配置就是那种「保存成功但永远不生效」的分支")
-	}
-	// 写路径必须真的走校验：UpsertBranch 自己不校验而是直接 Exec 的话，
-	// 绕过上面那条（ValidateBranch 写得再对也没人调）。
-	up := funcBody(t, readCoreFile(t, "faulttree/branch.go"), "func (r *Resolver) UpsertBranch(")
-	if !strings.Contains(up, "ValidateBranch(") {
-		t.Error("UpsertBranch 必须先 ValidateBranch 再落库：\n" +
-			"校验函数写了但写路径不调，等于没有校验 —— 非法分支照样进库，静默不生效")
-	}
-}
-
-// TestBranchDeleteReportsMissing 断言删除分支能区分「删掉了」与「不存在」。
-//
-// 没有这条：删除一个不存在的 id 也回 ok，页面提示"已删除"、刷新后行还在，
-// 用户会当成权限问题或页面 bug，而真实原因是那行的 id 早就不在了。
-func TestBranchDeleteReportsMissing(t *testing.T) {
-	body := funcBody(t, readCoreFile(t, "faulttree/branch.go"), "func (r *Resolver) DeleteBranch(")
-	if !strings.Contains(body, "DELETE FROM fault_branches") {
-		t.Fatal("DeleteBranch 没找到 DELETE 语句，测试要跟着改")
-	}
-	// 必须返回影响行数：只返回 error 的话，"删了 0 行"与"删成功了"无法区分。
-	if !strings.Contains(body, "RowsAffected()") {
-		t.Error("DeleteBranch 必须返回受影响行数：\n" +
-			"只回 error 时，删一个不存在的 id 也是 nil 错误 —— 表现是「页面提示已删除、" +
-			"刷新后行还在」，而调用方没有任何依据能发现这一点")
-	}
-	// 空 id 必须直接拒：DELETE ... WHERE id='' 影响 0 行且不报错。
-	if !strings.Contains(body, `id == ""`) && !strings.Contains(body, "TrimSpace(id)") {
-		t.Error("DeleteBranch 必须拦住空 id（路径参数缺失时很容易发生）")
-	}
-	// handler 必须把 0 行翻成 404，而不是 ok:true。
-	api := stripLineComments(readCoreFile(t, "config_api.go"))
-	if !strings.Contains(api, "没有这个 id 的分支") {
-		t.Error("分支删除接口必须在 0 行时回 404：回 ok:true 会让页面显示「已删除」而列表没变")
-	}
-	// 手册删除是同一类判据，必须有同样的保护 ——
-	// 注入验证时发现：只给分支那条写了断言，把手册的 404 改成 ok:true
-	// **没有任何测试变红**。两份代码单看都对，而它们要挡的是同一件事。
-	if !strings.Contains(api, "没有这个名字的手册") {
-		t.Error("手册删除接口必须在 0 行时回 404：\n" +
-			"与分支删除是同一类判据（DeletePlaybook 返回 RowsAffected），" +
-			"少一处保护就会出现「手册删了但还在列表里」")
-	}
-}
-
 // TestPlaybookValidateRejectsUnsupportedComponent 断言依赖组件校验**引用同一份清单**。
 //
 // 这是本项最容易静默失效的一处：dependencyPlaybooks 里写的是
@@ -141,8 +84,8 @@ func TestConfigWritesReturn400OnValidation(t *testing.T) {
 	src := stripLineComments(readCoreFile(t, "config_api.go"))
 	// 三个写接口（分支 / 手册）都必须在 save 失败时报 400。
 	// 断言的是"存在 writeErr(..., StatusBadRequest, err.Error())"这个形态。
-	if n := strings.Count(src, "http.StatusBadRequest, err.Error()"); n < 2 {
-		t.Errorf("分支与手册的保存失败都应报 400 并带上原因（找到 %d 处）：\n"+
+	if n := strings.Count(src, "http.StatusBadRequest, err.Error()"); n < 1 {
+		t.Errorf("保存失败应报 400 并带上原因（找到 %d 处）：\n"+
 			"校验失败是用户输入问题，报 500 会让人去翻日志找服务端故障；"+
 			"而 err.Error() 里写着到底是哪个条件不合法", n)
 	}
@@ -213,49 +156,6 @@ func TestDimensionChainIsNotDuplicatedInIncident(t *testing.T) {
 	}
 }
 
-// TestClassNotifyIsGoneFromCode 断言死配置 fault_classes.notify 已从代码里移除。
-//
-// 迁移 0039 早就把它标成死配置（加了 COMMENT、值域收口），但结构体一直在
-// 读写它：/fault-tree 把它当"可配项"下发，页面能改，而改完不参与任何判定 ——
-// 「看起来能配、实际不生效」正是本项目反复出现的静默失效。
-// 列本身保留（滚动发布期删列有窗口），所以断言的是**代码里不再出现**。
-func TestClassNotifyIsGoneFromCode(t *testing.T) {
-	src := stripLineComments(readCoreFile(t, "faulttree/faulttree.go"))
-	// FaultClass 结构体不得再有 Notify 字段。
-	if strings.Contains(src, "Notify        string `json:\"notify\"`") ||
-		strings.Contains(src, "Notify string `json:\"notify\"`") {
-		t.Error("FaultClass 不应再有 Notify 字段（US-604）：\n" +
-			"它是死配置（判定只用 fault_rule_map.notify）——" +
-			"留在结构体里就会被当成可配项下发到页面")
-	}
-	// reload 的 SELECT / Scan 不得再读它。
-	reload := funcBody(t, src, "func (r *Resolver) reload(")
-	if strings.Contains(reload, "&c.Notify") {
-		t.Error("reload 不应再 Scan fault_classes.notify（死配置）")
-	}
-	// SELECT 的列清单也不许把它加回来。
-	//
-	// 这条是注入验证时补的：只断言 Scan 侧不含 `&c.Notify` 时，
-	// 把 notify 加回 SELECT（列数 8、Scan 目标 7）**测试全绿**。
-	// 那种错在运行期是 pgx 的 "number of field descriptions must equal
-	// number of destinations"，而 reload 根本没有脱库测试覆盖 ——
-	// 也就是说这个错误只会在线上第一次查询时暴露。
-	if strings.Contains(reload, "action, notify, description") {
-		t.Error("reload 的 SELECT 不应再列出 fault_classes.notify（死配置）：\n" +
-			"加回来会让列数与 Scan 目标数不匹配，而 reload 没有脱库测试覆盖 ——" +
-			"错误只在线上第一次查询时出现")
-	}
-	// UpsertClass 不得再写它。
-	up := funcBody(t, src, "func (r *Resolver) UpsertClass(")
-	if strings.Contains(up, "c.Notify") {
-		t.Error("UpsertClass 不应再写 fault_classes.notify（死配置）")
-	}
-	// INSERT 的列清单同样不许它回来。
-	if strings.Contains(up, "action, notify, description") {
-		t.Error("UpsertClass 的 INSERT 不应再列出 fault_classes.notify（死配置）")
-	}
-}
-
 // TestConfigFrontendRendersAllThree 断言前端页确实渲染了三块配置。
 //
 // 后端接口通了而页面没入口，等于没做（US-601~603 的原文都是
@@ -264,7 +164,6 @@ func TestClassNotifyIsGoneFromCode(t *testing.T) {
 func TestConfigFrontendRendersAllThree(t *testing.T) {
 	vue := stripLineComments(readWebFile(t, "../../web/src/views/Config.vue"))
 	for _, want := range []struct{ kw, why string }{
-		{"branches", "分支（US-601）页面上没有"},
 		{"playbooks", "排查手册（US-602）页面上没有"},
 		{"dimensions", "维度回退链（US-603）页面上没有"},
 	} {

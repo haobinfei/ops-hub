@@ -61,16 +61,10 @@ func (s *Service) buildAskScoped(ctx context.Context, ticketID, incidentID strin
 	if strings.TrimSpace(t.Description) != "" {
 		fmt.Fprintf(&b, "描述：%s\n", strings.TrimSpace(t.Description))
 	}
-	// 故障类别：规则树按整单求值的结果。作用域只是缩小搜索空间，不是结论——
-	// 写成「仅供参考」是为了让模型去验证，而不是照着编。
-	// 优先用整单求值的结果；老单没有（功能上线前建的）就退回按告警汇总。
-	if fc := strings.TrimSpace(t.FaultClass); fc != "" {
-		fmt.Fprintf(&b, "故障类别（规则树按整单求值，仅供参考，需自行验证）：%s\n", fc)
-		if rb := strings.TrimSpace(t.FaultRunbook); rb != "" {
-			fmt.Fprintf(&b, "该类别的处置建议（规则树配置，不是结论）：%s\n", truncate(rb, 300))
-		}
-	} else if classes := alertClasses(alerts); len(classes) > 0 {
-		fmt.Fprintf(&b, "故障类别（按告警规则分类汇总，仅供参考，需自行验证）：%s\n", strings.Join(classes, "、"))
+	// 命中的规则：作用域只是缩小搜索空间，不是结论——写成「仅供参考」
+	// 是为了让模型去验证，而不是照着编。
+	if names := alertRuleNames(alerts); len(names) > 0 {
+		fmt.Fprintf(&b, "命中的告警规则（仅供参考，需自行验证）：%s\n", strings.Join(names, "、"))
 	}
 
 	if len(alerts) > 0 {
@@ -180,15 +174,15 @@ func (s *Service) buildAskScoped(ctx context.Context, ticketID, incidentID strin
 	// 只给规则/对象/时间/工单号，不带对方标签全集。
 	//
 	// 标注「他队」是刻意的：模型可以把它当线索，但不该建议去改别人的资源。
-	if class := ticketClass(t.FaultClass, alerts); class != "" {
-		if up := s.upstreamAlertsOf(ctx, ticketID, incidentID, class, cluster, 30*time.Minute); len(up) > 0 {
-			fmt.Fprintf(&b, "\n同集群、其他团队的疑似上游告警（按规则树因果边从 %s 反查，**仅供参考、需自行验证**；这些单属于别的团队，处置建议不要越界）：\n", class)
+	if ruleIDs := alertRuleIDs(alerts); len(ruleIDs) > 0 {
+		if up := s.upstreamAlertsOf(ctx, ticketID, incidentID, ruleIDs, cluster, 30*time.Minute); len(up) > 0 {
+			fmt.Fprintf(&b, "\n同集群、其他团队的疑似上游告警（按规则级因果边从 %s 反查，**仅供参考、需自行验证**；这些单属于别的团队，处置建议不要越界）：\n", strings.Join(alertRuleNames(alerts), "、"))
 			for _, a := range up {
 				fmt.Fprintf(&b, "- 工单 %s（%s）：[%s] %s", a.code, a.team, a.severity, a.rule)
 				if a.target != "" {
 					fmt.Fprintf(&b, " @ %s", a.target)
 				}
-				fmt.Fprintf(&b, "（类别 %s，触发于 %s，值 %.2f）\n", a.class, a.firedAt.In(cst).Format("2006-01-02 15:04"), a.value)
+				fmt.Fprintf(&b, "（规则 %s，触发于 %s，值 %.2f）\n", a.rule, a.firedAt.In(cst).Format("2006-01-02 15:04"), a.value)
 			}
 			b.WriteString("  （它可能才是根因，也可能只是同集群的另一个故障；用时间线判断，别直接照抄。）\n")
 		}
@@ -336,12 +330,27 @@ func (s *Service) buildAskScoped(ctx context.Context, ticketID, incidentID strin
 	return b.String(), meta, alerts, nil
 }
 
-// alertClasses 汇总本单告警的故障类别（去重、保序）。空类别不写。
-func alertClasses(alerts []ticket.TicketAlert) []string {
+// alertRuleNames 汇总本单告警命中的规则名（去重、保序）。
+func alertRuleNames(alerts []ticket.TicketAlert) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, a := range alerts {
-		c := strings.TrimSpace(a.FaultClass)
+		c := strings.TrimSpace(a.RuleName)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	return out
+}
+
+// alertRuleIDs 汇总本单告警命中的规则 id（去重、保序）。
+func alertRuleIDs(alerts []ticket.TicketAlert) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, a := range alerts {
+		c := strings.TrimSpace(a.RuleID)
 		if c == "" || seen[c] {
 			continue
 		}
@@ -451,28 +460,38 @@ func (s *Service) siblingAlertsOf(ctx context.Context, teamName, cluster, ticket
 //
 // 只取 firing 且 30 分钟内有活动的：更早的上游告警即使是同一次故障，
 // 也已经在别的窗口里处理过了，拉进来只会让模型把旧故障当新原因。
-func (s *Service) upstreamAlerts(ctx context.Context, ticketID, class, cluster string, window time.Duration) []upstreamAlert {
-	return s.upstreamAlertsOf(ctx, ticketID, "", class, cluster, window)
+func (s *Service) upstreamAlerts(ctx context.Context, ticketID string, ruleIDs []string, cluster string, window time.Duration) []upstreamAlert {
+	return s.upstreamAlertsOf(ctx, ticketID, "", ruleIDs, cluster, window)
 }
 
 // upstreamAlertsOf 同 upstreamAlerts，可排除整个实例（口径同 siblingAlertsOf）。
-func (s *Service) upstreamAlertsOf(ctx context.Context, ticketID, incidentID, class, cluster string, window time.Duration) []upstreamAlert {
-	if class == "" || cluster == "" {
+func (s *Service) upstreamAlertsOf(ctx context.Context, ticketID, incidentID string, ruleIDs []string, cluster string, window time.Duration) []upstreamAlert {
+	if len(ruleIDs) == 0 || cluster == "" {
 		return nil
 	}
-	causes := s.causes(ctx, class)
+	var causes []string
+	seen := map[string]bool{}
+	for _, id := range ruleIDs {
+		for _, up := range s.causes(ctx, id) {
+			if !seen[up] {
+				seen[up] = true
+				causes = append(causes, up)
+			}
+		}
+	}
 	if len(causes) == 0 {
 		return nil
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT t.code, t.team_name, ta.severity, ta.rule_name, ta.target, ta.fault_class,
+		SELECT t.code, t.team_name, ta.severity, COALESCE(ta.rule_name, ta.rule_id), ta.target,
+		       COALESCE(ta.rule_name, ta.rule_id),
 		       COALESCE(ta.fired_at, ta.first_seen), ta.value
 		FROM core_ticket_alerts ta
 		JOIN core_tickets t ON t.id = ta.ticket_id
 		WHERE ta.ticket_id <> $1::uuid
 		  AND ($5::text = '' OR t.incident_id IS DISTINCT FROM $5::uuid)
 		  AND ta.status = 'firing'
-		  AND ta.fault_class = ANY($2::text[])
+		  AND ta.rule_id = ANY($2::text[])
 		  AND ta.labels->>'cluster' = $3
 		  AND COALESCE(ta.fired_at, ta.first_seen) > now() - make_interval(secs => $4)
 		ORDER BY COALESCE(ta.fired_at, ta.first_seen) ASC
@@ -492,26 +511,12 @@ func (s *Service) upstreamAlertsOf(ctx context.Context, ticketID, incidentID, cl
 	return out
 }
 
-// ticketClass 本单的类别：优先用按单求值的结果；老单没有就用告警类别，
-// 但只在恰好一个类别时才用——多类别拼出来的不是「本单属于哪类」。
-func ticketClass(ticketClass string, alerts []ticket.TicketAlert) string {
-	if c := strings.TrimSpace(ticketClass); c != "" {
-		return c
-	}
-	cs := alertClasses(alerts)
-	if len(cs) == 1 {
-		return cs[0]
-	}
-	return ""
-}
-
-// causes 查规则树的因果上游。Resolver 未配置时返回 nil（RCA 是可选增强）。
-func (s *Service) causes(ctx context.Context, class string) []string {
-	// faulttree 在 rca 里只作为只读依赖：rcad 启动时已装配 resolver。
-	if s.faultTree == nil {
+// causes 查规则级因果上游。RuleSource 未配置时返回 nil（RCA 是可选增强）。
+func (s *Service) causes(ctx context.Context, ruleID string) []string {
+	if s.rulesSrc == nil {
 		return nil
 	}
-	return s.faultTree.CauseOf(ctx, class)
+	return s.rulesSrc.UpstreamRules(ctx, ruleID)
 }
 
 // alertLabelKeys 快照标签里值得给模型看的键，按信息量排序。

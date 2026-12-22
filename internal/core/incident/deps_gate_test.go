@@ -107,11 +107,11 @@ func TestEngineGateDecidesCrossDomainMerge(t *testing.T) {
 	t0 := timeForGate()
 	tree := newTree()
 	open := []Incident{{
-		ID: "i1", Class: "gateway",
+		ID: "i1", RuleID: "gateway",
 		Dims:   map[string]string{"cluster": "c1", "service": "api"},
 		Status: "open", OpenedAt: t0, UpdatedAt: t0,
 	}}
-	db := Alert{Class: "db_conn", Scope: "global", Dep: "postgresql:db-a", At: t0.Add(time.Minute)}
+	db := Alert{RuleID: "db_conn", Scope: "global", Dep: "postgresql:db-a", At: t0.Add(time.Minute)}
 
 	// 证据说 db-a 服务 api → 认成子
 	e := NewEngine(tree).WithGate(NewGate(fakeLookup{

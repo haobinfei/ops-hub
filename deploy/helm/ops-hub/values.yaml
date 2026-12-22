@@ -31,11 +31,9 @@ opsHub:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { cpu: 500m, memory: 256Mi }
 
-  # 告警评估。规则来自 gitops 的 ConfigMap（alertd-rules），不打进镜像。
+  # 告警评估。规则来自数据库生效版本（ADR 0003，不再挂 ConfigMap）。
   alertd:
     replicas: 1
-    # ConfigMap 不能跨命名空间挂载，所以 ops-hub 命名空间里也有一份（gitops 的 92 模板渲染两份）
-    rulesConfigMap: alertd-rules
     vmURL: http://vmselect.victoriametrics.svc:8481/select/0/prometheus
     redisAddr: redis-master.redis.svc:6379
     lokiURL: http://loki.logging.svc:3100

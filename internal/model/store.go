@@ -269,7 +269,7 @@ func targetHint(kind Kind) string {
 	case KindRuleMapping:
 		return "需要 pattern"
 	case KindBranchCondition:
-		return "需要 fault_class"
+		return "需要 rule_id"
 	case KindEdgeMining:
 		return "需要 from 与 to"
 	case KindVerdictAction, KindDisambiguation, KindCrossIncidentMerge:

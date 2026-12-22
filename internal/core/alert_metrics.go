@@ -42,10 +42,11 @@ type RuleMetric struct {
 	Tickets  int    `json:"tickets"`
 }
 
-// ClassMetric 是按故障类别下钻的一行（建单口径）。
-type ClassMetric struct {
-	FaultClass string `json:"fault_class"`
-	Tickets    int    `json:"tickets"`
+// RuleTicketMetric 是按锚点规则下钻的一行（建单口径）。
+type RuleTicketMetric struct {
+	RuleID   string `json:"rule_id"`
+	RuleName string `json:"rule_name"`
+	Tickets  int    `json:"tickets"`
 }
 
 // AlertMetrics 是一次度量查询的结果。字段名即前端读的名字。
@@ -61,8 +62,8 @@ type AlertMetrics struct {
 		Merged      int `json:"merged"`
 	} `json:"funnel"`
 
-	ByRule  []RuleMetric  `json:"by_rule"`
-	ByClass []ClassMetric `json:"by_class"`
+	ByRule        []RuleMetric       `json:"by_rule"`
+	ByRuleTickets []RuleTicketMetric `json:"by_rule_tickets"`
 
 	Health struct {
 		OrphansOpen       int     `json:"orphans_open"`
@@ -175,11 +176,11 @@ func (s *Server) alertMetrics(ctx context.Context, days int) (*AlertMetrics, err
 func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetrics, error) {
 	since := time.Now().AddDate(0, 0, -days)
 	m := &AlertMetrics{
-		WindowDays:  days,
-		Since:       since.Format(time.RFC3339),
-		GeneratedAt: time.Now().Format("2006-01-02 15:04:05"),
-		ByRule:      []RuleMetric{},
-		ByClass:     []ClassMetric{},
+		WindowDays:    days,
+		Since:         since.Format(time.RFC3339),
+		GeneratedAt:   time.Now().Format("2006-01-02 15:04:05"),
+		ByRule:        []RuleMetric{},
+		ByRuleTickets: []RuleTicketMetric{},
 	}
 
 	// 1) 静默 → 正则映射：Postgres 没有 glob，规则模式在 Go 里转成正则后按行查 jsonb。
@@ -302,24 +303,26 @@ func (s *Server) computeAlertMetrics(ctx context.Context, days int) (*AlertMetri
 		m.ByRule = m.ByRule[:20]
 	}
 
-	// 5) 按类别下钻（求值后的 fault_class 才有意义，空的不列）
+	// 5) 按锚点规则下钻
 	rows, err = s.db.Query(ctx, `
-		SELECT a.fault_class, count(DISTINCT a.ticket_id)::int
+		SELECT i.anchor_rule_id, count(DISTINCT a.ticket_id)::int
 		FROM core_ticket_alerts a
 		JOIN core_tickets t ON t.id = a.ticket_id
-		WHERE t.created_at >= $1 AND a.fault_class <> '' AND t.source <> 'alert_evidence'
-		GROUP BY a.fault_class
+		JOIN core_incidents i ON i.id = t.incident_id
+		WHERE t.created_at >= $1 AND i.anchor_rule_id <> '' AND t.source <> 'alert_evidence'
+		GROUP BY i.anchor_rule_id
 		ORDER BY 2 DESC`, since)
 	if err != nil {
-		return nil, fmt.Errorf("按类别统计: %w", err)
+		return nil, fmt.Errorf("按规则统计: %w", err)
 	}
 	for rows.Next() {
-		var c ClassMetric
-		if err := rows.Scan(&c.FaultClass, &c.Tickets); err != nil {
+		var c RuleTicketMetric
+		if err := rows.Scan(&c.RuleID, &c.Tickets); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		m.ByClass = append(m.ByClass, c)
+		c.RuleName = s.ruleNameOrID(ctx, c.RuleID)
+		m.ByRuleTickets = append(m.ByRuleTickets, c)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

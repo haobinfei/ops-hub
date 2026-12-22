@@ -146,7 +146,7 @@ func TestToConfidenceDoesNotFabricate(t *testing.T) {
 
 // TestRequireNonEmptyAll 钉住 US-803 唯一会静默失效的地方。
 //
-// 空的 conditions.all 存进 fault_branches 后，求值侧 ParseBranch 失败 →
+// 空的 conditions.all 存进 分支表 后，求值侧 ParseBranch 失败 →
 // Evaluate continue → 该分支**永不命中**。页面上它是一条正常的分支
 // （有 id、有类别、有 runbook），而它一次都不会生效 ——
 // 与"这次故障确实不是这一类"完全同形。
@@ -155,7 +155,7 @@ func TestRequireNonEmptyAll(t *testing.T) {
 		name string
 		p    Payload
 	}{
-		{"缺 conditions", Payload{"fault_class": "node"}},
+		{"缺 conditions", Payload{"rule_id": "node"}},
 		{"all 不是数组", Payload{"conditions": map[string]any{"all": "x"}}},
 		{"all 空数组", Payload{"conditions": map[string]any{"all": []any{}}}},
 		{"条件既无 rule 也无 metric", Payload{"conditions": map[string]any{"all": []any{map[string]any{"note": "x"}}}}},
@@ -237,7 +237,7 @@ func TestBranchPromptStatesHardConstraints(t *testing.T) {
 
 // TestRuleMapPromptForbidsInventingClass 断言类别约束写在 prompt 里。
 //
-// 自创的 class 会写进 fault_rule_map 的外键，**采纳那一刻**才报错。
+// 自创的 class 会写进 规则映射表 的外键，**采纳那一刻**才报错。
 // 断言 system 与 ask 两处拼起来：id→中文名 的对照表在 ask 里（数据相关），
 // "不能自创"在 system 里（契约相关）。
 func TestRuleMapPromptForbidsInventingClass(t *testing.T) {

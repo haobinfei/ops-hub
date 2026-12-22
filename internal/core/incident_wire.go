@@ -24,7 +24,7 @@ type incidentAdapter struct{ s *incident.Store }
 // Resolve 把 ticket 的入参转成 incident 的入参，结果再转回去。
 func (a incidentAdapter) Resolve(ctx context.Context, in ticket.IncidentAlert) (ticket.IncidentResolved, error) {
 	res, err := a.s.Resolve(ctx, incident.ResolveAlert{
-		Class:       in.Class,
+		RuleID:      in.RuleID,
 		Dims:        in.Dims,
 		Scope:       in.Scope,
 		Dep:         in.Dep,

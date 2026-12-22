@@ -45,7 +45,7 @@ func (s *Store) WithRepel(l RepelLookup) *Store {
 	return s
 }
 
-// WithEventWindow 注入事件型告警的时间窗（US-503，产线传 faulttree.EventWindow）。
+// WithEventWindow 注入事件型告警的时间窗（US-503，产线传 alertkind.EventWindow）。
 //
 // 与 WithGate / WithRepel 同形态：Store 只做转发，判据与常量都留在 Engine 那侧，
 // 避免出现"Store 有一套窗口、Engine 有另一套"。
@@ -86,7 +86,7 @@ type Resolved struct {
 // 返回值带上父子关系与代际号：通知层据此决定发哪一类通知（ADR 0002 Q3：
 // 父子各自通知，不再有抑制分支）。让它自己查库反推等于把判据写第二遍。
 func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (Resolved, error) {
-	alert := Alert{Class: in.Class, Dims: in.Dims, Scope: in.Scope, Dep: in.Dep,
+	alert := Alert{RuleID: in.RuleID, Dims: in.Dims, Scope: in.Scope, Dep: in.Dep,
 		Rule: in.Rule, At: in.At, Fingerprint: in.Fingerprint, Event: in.Event}
 	d, err := s.Decide(ctx, alert)
 	if err != nil {
@@ -95,7 +95,7 @@ func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (Resolved, error) 
 	if d.Action == ActionAmbiguous {
 		// 兜底：引擎现已不再产出 ambiguous（平局改为新建一组，ADR 0002 Q2）。
 		// 万一有别的实现产出了它，也按"新建一组"处理，绝不静默丢单。
-		logx.Ctx(ctx).Warn("归并平局，按新建一组处理", "rule", in.Rule, "class", in.Class,
+		logx.Ctx(ctx).Warn("归并平局，按新建一组处理", "rule", in.Rule, "rule_id", in.RuleID,
 			"candidates", d.Candidates, "reason", d.Reason)
 		d.Action = ActionCreate
 	}
@@ -112,12 +112,12 @@ func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (Resolved, error) 
 		Round: round, Recur: recur,
 	}
 	if d.Action == ActionCreate {
-		logx.Ctx(ctx).Info("新建故障实例", "incident", id, "class", in.Class,
+		logx.Ctx(ctx).Info("新建故障实例", "incident", id, "rule_id", in.RuleID,
 			"scope", d.Scope, "merge_key", d.MergeKey, "rule", in.Rule,
 			"is_resource", out.IsResource, "children", len(d.LinkChildren))
 		return out, nil
 	}
-	logx.Ctx(ctx).Info("告警并入已有实例", "incident", id, "class", in.Class,
+	logx.Ctx(ctx).Info("告警并入已有实例", "incident", id, "rule_id", in.RuleID,
 		"edge", d.Edge, "anchor_up", d.AnchorUp, "rule", in.Rule,
 		"parents", len(d.LinkParents))
 	return out, nil
@@ -125,12 +125,12 @@ func (s *Store) Resolve(ctx context.Context, in ResolveAlert) (Resolved, error) 
 
 // ResolveAlert 是 ticket 包传进来的告警信息（避免两个包互相 import）。
 type ResolveAlert struct {
-	Class string
-	Dims  map[string]string
-	Scope string
-	Dep   string
-	Rule  string
-	At    time.Time
+	RuleID string
+	Dims   map[string]string
+	Scope  string
+	Dep    string
+	Rule   string
+	At     time.Time
 	// Fingerprint 只给排斥表用（拆分后的"别再并回来"）。
 	Fingerprint string
 	// Event 表示事件型告警（US-503），合并侧据此取更短的时间窗。
@@ -192,7 +192,7 @@ func (s *Store) roundOf(ctx context.Context, id string) int {
 
 func (s *Store) live(ctx context.Context) ([]Incident, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, fault_class, anchor_level, dims, merge_key, scope, status,
+		SELECT id::text, anchor_rule_id, anchor_level, dims, merge_key, scope, status,
 		       opened_at, updated_at
 		FROM core_incidents WHERE status = 'open'`)
 	if err != nil {
@@ -203,7 +203,7 @@ func (s *Store) live(ctx context.Context) ([]Incident, error) {
 	for rows.Next() {
 		var inc Incident
 		var dims []byte
-		if err := rows.Scan(&inc.ID, &inc.Class, &inc.AnchorLevel, &dims,
+		if err := rows.Scan(&inc.ID, &inc.RuleID, &inc.AnchorLevel, &dims,
 			&inc.MergeKey, &inc.Scope, &inc.Status, &inc.OpenedAt, &inc.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -303,10 +303,10 @@ func (s *Store) create(ctx context.Context, in Alert, d Decision) (string, int, 
 
 	var id string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO core_incidents (fault_class, anchor_level, dims, merge_key, scope, merge_decision, round, recur_count)
+		INSERT INTO core_incidents (anchor_rule_id, anchor_level, dims, merge_key, scope, merge_decision, round, recur_count)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id::text`,
-		in.Class, level, dims, d.MergeKey, scope, decision, round, recurCount).Scan(&id)
+		in.RuleID, level, dims, d.MergeKey, scope, decision, round, recurCount).Scan(&id)
 	if err != nil {
 		return "", 0, false, fmt.Errorf("建 incident 失败: %w", err)
 	}
@@ -394,12 +394,12 @@ func (s *Store) touch(ctx context.Context, in Alert, d Decision) error {
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE core_incidents
-			SET fault_class = $2, anchor_level = $3, dims = $4, scope = $5,
+			SET anchor_rule_id = $2, anchor_level = $3, dims = $4, scope = $5,
 			    merge_key = $6, alert_count = alert_count + 1,
 			    anchor_up_count = anchor_up_count + 1,
 			    updated_at = now(), merge_decision = $7
 			WHERE id = $1`,
-			d.IncidentID, in.Class, anchorLevel(in), dims, scope, d.MergeKey, decision); err != nil {
+			d.IncidentID, in.RuleID, anchorLevel(in), dims, scope, d.MergeKey, decision); err != nil {
 			return err
 		}
 	} else {

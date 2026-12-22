@@ -137,21 +137,19 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 | `RCA_TIMEOUT` | `180s` | 单次调查上限 |
 | `VICTORIAMETRICS_URL` | 空 | 拓扑 / preflight / 症状反推；空则跳过 |
 | `LOKI_URL` | 空 | 熔断日志探测；空则跳过 |
-| `ALERT_RULES_DIR` | `/etc/alerts` | 与 alertd 同一份规则 ConfigMap |
 
 排查手册存在 `rca_playbook`，本版没有管理页，用 SQL 维护；命中的规则名由 PG 正则 `~` 匹配。目前只种子了 OOM 一类，其余按现场经验逐步补。
 
-## 故障树判定（分诊 / 抑制 / 按单求值）
+## 规则中心（分诊 / 抑制 / 规则级因果边）
 
-从 portal 搬来的是**判定逻辑**，组织模型仍是团队（没有业务组/多棵树）：
+ADR 0003 起，规则是数据库中的结构化对象，**DB 是唯一真相源**（不再挂规则 ConfigMap / 读 `ALERT_RULES_DIR`）：
 
-- **规则分诊**：`fault_rule_map.notify` 决定建不建单——`page`/`ticket` 建单，`evidence` 不建单。未配置按 `page`，漏配不会丢告警。
-- **证据去向**：`evidence` 告警先找宿主（同团队、上游类别还在响、30 分钟内有活动）；找不到就建一张「证据暂存」孤儿单（`source=alert_evidence`），**宿主出现后由后台每分钟自动吸收**（只有候选宿主恰好一个时才并，多个候选留给人工）。
-- **抑制**：`fault_edges.kind=suppresses` + `equal` 维度（如 `node`）。维度取不到不抑制——宁可多建一张单，也不要把别人的告警吞进不相干的单里。
-- **跨团队关联**：基础设施与业务分属两个团队时，RCA 按 **cluster + 因果边** 拉他队的上游告警（只读、字段最小化），role 降级也改成集群级；`findHost` / 孤儿单吸收默认仍限同团队，需要跨团队并证据时显式打开 `EVIDENCE_CROSS_TEAM=true`（默认关，避免 infra 单吞掉业务告警）。
-- **按单求值**：建单 / 新规则并入 / 证据挂载后打 `needs_eval`，45 秒后按 `fault_branches.position` 依次判定。指标条件查不到记 `skipped`、**不给类别**（未校验不算命中）；结果写 `core_tickets.fault_class` 与 `fault_runbook`，RCA 的 prompt 直接用。
-
-配置入口：故障树页面的「规则 → 类别映射」（响应级别）和「类别关系」（导致/抑制 + 维度）；分支条件目前用 SQL 维护，种子在 `0031_fault_decision.sql`（按现有规则映射生成，行为与改造前一致）。
+- **生效版本**：`alert_rule_state.active_version` → `alert_rule_releases.payload` 全量快照；`alert_rules` / `alert_rule_edges` 是生效版物化表。发布事务 = 写 release + 物化 + 切指针；回滚前向生成新版本（只增不回拨）。
+- **传播**：`alertd` 每 30 秒轮询 `active_version`，变了才拉快照校验后热加载；失败保留上一份有效规则；`/metrics` 暴露 `alert_rules_active_version`。`core` 直读库，RCA 规则来源同样切到库。
+- **编辑**：页面「管理 → 规则与收敛配置」（`/rules` 四页签：规则 / 因果全图 / 覆盖缺口 / 版本历史）。规则级检出锁（15 分钟 TTL）+ 按规则一份共享草稿；**保存草稿即释放锁**，下一位检出者看到同一份草稿继续改；草稿 `rev` 校验防丢更新；发布校验整版（`causes` 环带路径、自环、重复 id、空 expr、非法 notify/severity、recover=0、抑制边缺等值维度、被引用规则停用等）。
+- **分诊**：`alert_rules.notify`（ticket / evidence，evidence 术语称「线索」）；`scope` / `signal` 可为空并进覆盖缺口看板。建单/证据/抑制/归并依据全部来自规则列与规则级边。
+- **归并**：`merge_key = <level>:<value>|<rule_id>`；跨规则归并走 `causes` 边，锚点深度来自规则级上游链，抑制检查走 `suppresses` 边（空 `equal` 不抑制）。旧的 `fault_class` / 类别图 / 按单求值链已删除。
+- **历史清零**：一次性脚本 `deploy/sql/cleanup_alert_history.sql`（先快照行数写 audit → TRUNCATE 12 表 → 核对），再 `deploy/sql/drop_fault_class.sql`、`deploy/sql/cleanup_alert_redis.sh`。导入旧 YAML：`go run ./cmd/ruleimport -dir <rules-dir>`（同时把旧 glob 桶转 `implies` 簇边）。
 
 ## 接口
 

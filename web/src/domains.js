@@ -62,8 +62,11 @@ export const DOMAINS = [
     cap: 'iam:manage', pages: [], view: () => import('./views/Iam.vue'),
   },
   {
-    key: 'fault-tree', name: '故障树', path: '/fault-tree', pattern: '/fault-tree', icon: 'git-branch', group: 'admin', kind: 'shell',
-    cap: 'iam:manage', pages: [], view: () => import('./views/FaultTree.vue'),
+    // 规则中心（ADR 0003）：规则 / 因果全图 / 覆盖缺口 / 版本历史。
+    // 编辑权 alert:write（与后端写接口判权一致）；域入口按 alert:write 可见。
+    key: 'rules', name: '规则与收敛配置', path: '/rules', pattern: '/rules/:page?',
+    icon: 'sliders-horizontal', group: 'admin', kind: 'service',
+    cap: 'alert:write', pages: PAGES.rules, view: () => import('./views/Rules.vue'),
   },
   {
     // 配置管理（PRD 05 #17 / M6）：判定分支、排查手册、合并维度。

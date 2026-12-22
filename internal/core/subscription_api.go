@@ -62,7 +62,7 @@ func (s *Server) handleMyIncidents(w http.ResponseWriter, r *http.Request) {
 		}
 
 		rows, err := s.db.Query(r.Context(), `
-			SELECT i.id::text, i.fault_class, i.status, i.opened_at, i.resolved_at,
+			SELECT i.id::text, i.anchor_rule_id, i.status, i.opened_at, i.resolved_at,
 			       COALESCE(t.severity, ''),
 			       COALESCE(t.namespaces, '{}'), COALESCE(t.app_ids, '{}'), COALESCE(t.owners, '{}'),
 			       COALESCE(t.open_tickets, '[]'::jsonb)
@@ -137,7 +137,7 @@ func (s *Server) handleMyIncidents(w http.ResponseWriter, r *http.Request) {
 				canWrite = s.canComment(r, id, tteam)
 			}
 			page.Incidents = append(page.Incidents, BuildSubscriptionRow(
-				incID, class, status, severity, openedAt, resolvedAt, now, myAff, tid, tcode, canWrite))
+				incID, class, s.ruleNameOrID(r.Context(), class), status, severity, openedAt, resolvedAt, now, myAff, tid, tcode, canWrite))
 		}
 		if err := rows.Err(); err != nil {
 			logx.Ctx(r.Context()).Error("遍历我的受影响故障失败", "err", err)

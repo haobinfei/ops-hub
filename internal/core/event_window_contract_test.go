@@ -5,7 +5,7 @@ package core
 // 这一条链有四段，任何一段断掉都**不报错**，只是行为悄悄退回改造前
 // （点事件按 2 小时聚合，"上午抖动 + 下午真故障"混成一个实例）：
 //
-//	faulttree.IsEventRule 判定 → ticket.Ingest 没填 Event → 引擎永远认为不是事件型
+//	alertkind.IsEventRule 判定 → ticket.Ingest 没填 Event → 引擎永远认为不是事件型
 //	ticket.IncidentAlert 有 Event → wire 适配器没透传      → 同上，且看起来到处都"有"
 //	incident.ResolveAlert 有 Event → Resolve 没塞进 Alert   → 引擎收到零值
 //	incident.Alert 有 Event → windowFor 没按它选窗          → 字段是个摆设
@@ -18,19 +18,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/alertkind"
 )
 
 // TestIngestFillsEventFlag 断言分诊路径把"是不是事件型"填进了归属请求。
 //
-// 没有这条：faulttree.IsEventRule 写好了、测试钉得很牢，而 Ingest 从不调用它 ——
+// 没有这条：alertkind.IsEventRule 写好了、测试钉得很牢，而 Ingest 从不调用它 ——
 // 于是每个告警的 Event 都是 false，事件窗永远不生效。
 func TestIngestFillsEventFlag(t *testing.T) {
 	body := funcBody(t, readCoreFile(t, "ticket/ingest.go"), "func (s *Store) Ingest(")
-	if !strings.Contains(body, "Event: faulttree.IsEventRule(") {
-		t.Error("Ingest 必须用 faulttree.IsEventRule 填 IncidentAlert.Event：\n" +
-			"少了它，所有告警都被当成状态型 —— 点事件仍按 2 小时窗聚合，US-503 等于没做；\n" +
-			"而且不报错：症状与\"这次故障确实只发生了一次重启\"长得一样")
+	if !strings.Contains(body, "Event: dec.event") {
+		t.Error("Ingest 必须把分诊结论里的 Event 填进 IncidentAlert.Event")
+	}
+	route := funcBody(t, readCoreFile(t, "ticket/ingest.go"), "func (s *Store) route(")
+	if !strings.Contains(route, "alertkind.IsEventRule(") && !strings.Contains(route, "meta.IsEvent()") {
+		t.Error("route 必须按规则 signal / alertkind.IsEventRule 算出事件型")
 	}
 }
 
@@ -81,7 +83,7 @@ func TestEnginePicksWindowByEventFlag(t *testing.T) {
 	}
 }
 
-// TestServerInjectsEventWindow 断言产线把 faulttree.EventWindow 注进了引擎。
+// TestServerInjectsEventWindow 断言产线把 alertkind.EventWindow 注进了引擎。
 //
 // 没有这条：引擎用的是 DefaultEventWindow 那个回退值。当前两者数值相同，
 // 所以**测不出任何差异** —— 但 faulttree 那边一改（改窗口是有据可查的常规操作），
@@ -89,8 +91,8 @@ func TestEnginePicksWindowByEventFlag(t *testing.T) {
 // 这正是"一份判据两处实现"的另一种形态：数值相同不是同源。
 func TestServerInjectsEventWindow(t *testing.T) {
 	body := funcBody(t, readCoreFile(t, "server.go"), "func New(")
-	if !strings.Contains(body, "WithEventWindow(faulttree.EventWindow)") {
-		t.Error("组合根必须把 faulttree.EventWindow 注入 incident（WithEventWindow）：\n" +
+	if !strings.Contains(body, "WithEventWindow(alertkind.EventWindow)") {
+		t.Error("组合根必须把 alertkind.EventWindow 注入 incident（WithEventWindow）：\n" +
 			"不注入的话合并侧用自己的回退值 —— 数值当前巧合相同，改了 faulttree 那侧就静默分叉，\n" +
 			"而窗口对不上正是 US-503 与 US-501 都明确要避免的事")
 	}
@@ -110,7 +112,7 @@ func TestEventWindowIsNotRedefinedInIncident(t *testing.T) {
 			// 注释里提这些词是为了说明，剥掉注释后不该再出现。
 			if strings.Contains(stripLineComments(src), bad) {
 				t.Errorf("incident/engine.go 里出现了规则名关键词 %q（非注释）：\n"+
-					"\"哪些规则算事件型\"只能有一处实现（faulttree.IsEventRule）；"+
+					"\"哪些规则算事件型\"只能有一处实现（alertkind.IsEventRule）；"+
 					"在这里再判一次必然与它漂移", bad)
 			}
 		}
@@ -126,7 +128,7 @@ func TestEventWindowIsNotRedefinedInIncident(t *testing.T) {
 // TestPolicyPageDoesNotHardcodeWindow 断言策略页**不写死窗口**（既不用兜底数字，
 // 也不自己把秒数换算成分钟）。
 //
-// 后端已改成由 faulttree.EventWindow 派生（现在是 20 分钟）并直接下发中文说法
+// 后端已改成由 alertkind.EventWindow 派生（现在是 20 分钟）并直接下发中文说法
 // （`restart_window_text`），而页面原来写着 `restartWinSec = ref(300)` +
 // `d.restart_window_seconds || 300`，渲染时再 `restartWinSec / 60`。
 // 这在接口正常时看不出问题，一旦字段缺失或加载失败，页面会显示"5 分钟内"
@@ -147,7 +149,7 @@ func TestPolicyPageDoesNotHardcodeWindow(t *testing.T) {
 	} {
 		if strings.Contains(code, bad) {
 			t.Errorf("策略页里出现了已废掉的窗口换算 %q：\n"+
-				"窗口只有后端知道（由 faulttree.EventWindow 派生），且中文说法由\n"+
+				"窗口只有后端知道（由 alertkind.EventWindow 派生），且中文说法由\n"+
 				"restart_window_text 下发。前端再拿秒数除 60 就是同一个窗口的第二处\n"+
 				"换算 —— 字段缺失时显示\"5 分钟\"而实际按 20 分钟判，文案在替代码撒谎", bad)
 		}
@@ -167,12 +169,12 @@ func TestPolicyPageDoesNotHardcodeWindow(t *testing.T) {
 // 于是"文案撒谎"只是从页面挪到了接口里，页面照样显示 5 分钟、判定照样按 20 分钟。
 //
 // 判据必须是**行为**而不是源码里有没有出现常量名：写死 "5 分钟" 与
-// 由常量拼出来，两者都能让 `strings.Contains(src, "faulttree.EventWindow")` 为真
+// 由常量拼出来，两者都能让 `strings.Contains(src, "alertkind.EventWindow")` 为真
 // （前者只要在别处用一次该常量即可）—— 这正是本项目反复踩到的"grep 型假保护"。
 func TestWindowTextDerivesFromConstant(t *testing.T) {
 	// 分钟口径：与常量严格一致。
-	if got, want := windowText(), strconv.Itoa(int(faulttree.EventWindow.Minutes()))+" 分钟"; got != want {
-		t.Errorf("windowText() 应为 %q（由 faulttree.EventWindow 派生），得到 %q：\n"+
+	if got, want := windowText(), strconv.Itoa(int(alertkind.EventWindow.Minutes()))+" 分钟"; got != want {
+		t.Errorf("windowText() 应为 %q（由 alertkind.EventWindow 派生），得到 %q：\n"+
 			"它是策略页的口径说明，与分档/聚合共用一个常量。写死数字后改窗口时\n"+
 			"这里必然漏改 → 页面拿旧窗口解释新行为，运维照着它调规则越调越偏", want, got)
 	}

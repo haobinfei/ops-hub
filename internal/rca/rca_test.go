@@ -104,19 +104,17 @@ func TestStripInlineToolRefs(t *testing.T) {
 	}
 }
 
-func TestTicketClass(t *testing.T) {
-	// 求值结果优先；老单没有时只在「恰好一个类别」时退回告警类别，
-	// 多类别拼出来不是「本单属于哪类」。
-	if got := ticketClass("dependency", nil); got != "dependency" {
-		t.Fatalf("求值结果应优先: %q", got)
+func TestAlertRuleIDsAndNames(t *testing.T) {
+	alerts := []ticket.TicketAlert{
+		{RuleID: "r1", RuleName: "PG 连接数打满"},
+		{RuleID: "r2", RuleName: "5xx 升高"},
+		{RuleID: "r1", RuleName: "PG 连接数打满"},
 	}
-	one := []ticket.TicketAlert{{FaultClass: "service"}}
-	if got := ticketClass("", one); got != "service" {
-		t.Fatalf("单一告警类别应可用: %q", got)
+	if got := alertRuleIDs(alerts); len(got) != 2 || got[0] != "r1" || got[1] != "r2" {
+		t.Fatalf("规则 id 去重保序失败: %v", got)
 	}
-	two := []ticket.TicketAlert{{FaultClass: "service"}, {FaultClass: "dependency"}}
-	if got := ticketClass("", two); got != "" {
-		t.Fatalf("多类别不应猜: %q", got)
+	if got := alertRuleNames(alerts); len(got) != 2 || got[0] != "PG 连接数打满" {
+		t.Fatalf("规则名去重保序失败: %v", got)
 	}
 }
 

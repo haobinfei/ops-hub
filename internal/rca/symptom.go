@@ -229,7 +229,7 @@ func (s *Service) ResolveSymptomStart(ctx context.Context, ticketID string) {
 // 取的是整组告警，症状起点也必须落在整组上，只算宿主单那几条等于
 // 对同一次故障给出不完整的「最早起点」）。
 func (s *Service) resolveSymptomStartScoped(ctx context.Context, ticketID, incidentID string) {
-	if s.cfg.MetricsURL == "" || s.cfg.RulesDir == "" {
+	if s.cfg.MetricsURL == "" || s.rulesSrc == nil {
 		return
 	}
 	// 规则按团队取，实例下可能有多个团队。取所有成员的团队并集：
@@ -271,7 +271,7 @@ func (s *Service) resolveSymptomStartScoped(ctx context.Context, ticketID, incid
 
 	byName := make(map[string]alertengine.Rule)
 	for _, team := range nonEmpty {
-		rules, err := s.rulesForTeam(team)
+		rules, err := s.rulesForTeam(ctx, team)
 		if err != nil {
 			logx.Errorf("反推症状起点失败（读规则）ticket=%s incident=%s team=%s: %v",
 				ticketID, incidentID, team, err)
@@ -404,7 +404,7 @@ func warnNoRuleMeta(ticketID string, want []string, got int) {
 	noRuleMetaWarnAt.Store(now)
 	logx.Infof("排队校准拿不到规则元数据 ticket=%s（本单 %d 条规则，规则源返回 %d 条）："+
 		"排队退化成固定时长，等不到 for 更长的级联告警。"+
-		"检查 ALERT_RULES_DIR 是否挂载、规则名与本单 rule_name 是否一致",
+		"检查规则中心是否有生效版本、规则名与本单 rule_name 是否一致",
 		ticketID, len(want), got)
 }
 
@@ -476,8 +476,8 @@ func (s *Service) calibrateQueue(ctx context.Context, ticketID, incidentID strin
 // 组名也可能在上游改过；而规则名是全局唯一的标识，按名字匹配照样成立。
 // 宁可按名字多匹配几条，也不要让整单反推集体失效——那会让排队永久
 // 退化成固定时长，且只在日志里留一行。
-func (s *Service) rulesForTeam(team string) ([]alertengine.Rule, error) {
-	all, err := s.loadRules()
+func (s *Service) rulesForTeam(ctx context.Context, team string) ([]alertengine.Rule, error) {
+	all, err := s.loadRules(ctx)
 	if err != nil {
 		return nil, err
 	}

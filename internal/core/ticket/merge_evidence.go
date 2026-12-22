@@ -22,7 +22,7 @@ import (
 // AbsorbEvidence 尝试把一张孤儿单并入唯一宿主。返回宿主 id；没有唯一宿主
 // 时返回空串（保持原样，等宿主出现或多候选人工消歧）。
 func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, error) {
-	if s.faultTree == nil {
+	if s.rules == nil {
 		return "", nil
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -31,13 +31,13 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var team, class, code, rule, status, cluster string
+	var team, ruleID, code, rule, status, cluster string
 	err = tx.QueryRow(ctx, `
-		SELECT team_name, COALESCE(fault_class, ''), code, rule_name, status,
+		SELECT team_name, COALESCE(rule_id, ''), code, rule_name, status,
 		       COALESCE(alert_labels->>'cluster', '')
 		FROM core_tickets
 		WHERE id = $1 AND source = 'alert_evidence' AND merged_into IS NULL
-		FOR UPDATE`, orphanID).Scan(&team, &class, &code, &rule, &status, &cluster)
+		FOR UPDATE`, orphanID).Scan(&team, &ruleID, &code, &rule, &status, &cluster)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -50,7 +50,7 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 		return "", nil
 	}
 
-	causes := s.faultTree.CauseOf(ctx, class)
+	causes := s.rules.UpstreamRules(ctx, ruleID)
 	if len(causes) == 0 {
 		return "", nil
 	}
@@ -67,15 +67,15 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO core_ticket_alerts (
 			ticket_id, fingerprint, rule_id, rule_name, app_id, app_service,
-			status, value, fault_class, role, severity, target, labels,
+			status, value, role, severity, target, labels,
 			fired_at, recovered_at, rule_for_seconds, rule_note, first_seen, last_seen)
 		SELECT $1, fingerprint, rule_id, rule_name, app_id, app_service,
-		       status, value, fault_class, role, severity, target, labels,
+		       status, value, role, severity, target, labels,
 		       fired_at, recovered_at, rule_for_seconds, rule_note, first_seen, last_seen
 		FROM core_ticket_alerts WHERE ticket_id = $2
 		ON CONFLICT (ticket_id, fingerprint) DO UPDATE
 		SET status = EXCLUDED.status, value = EXCLUDED.value, last_seen = now(),
-		    fault_class = EXCLUDED.fault_class, role = EXCLUDED.role,
+		    role = EXCLUDED.role,
 		    labels = EXCLUDED.labels, recovered_at = EXCLUDED.recovered_at`,
 		host, orphanID); err != nil {
 		return "", err
@@ -84,11 +84,7 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 		return "", err
 	}
 
-	// 宿主多了规则 → 类别要重算。
-	if _, err := tx.Exec(ctx, `
-		UPDATE core_tickets
-		SET fault_class = '', needs_eval = true, needs_eval_at = now(), updated_at = now()
-		WHERE id = $1`, host); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE core_tickets SET updated_at = now() WHERE id = $1`, host); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -116,7 +112,7 @@ func (s *Store) AbsorbEvidence(ctx context.Context, orphanID string) (string, er
 
 // absorbHosts 找候选宿主，最多取 2 个——调用方只需要知道「是否唯一」。
 //
-// 未关闭、上游类别还在 firing、6 小时内有活动的单；
+// 未关闭、上游规则还在 firing、6 小时内有活动的单；
 // 不走 source='alert_evidence' 的孤儿单，避免证据单互相吸收成链。
 //
 // scopeMode 与 findHost 同一口径（0=同团队 / 1=按 cluster / 2=无团队），
@@ -146,7 +142,7 @@ func absorbHosts(ctx context.Context, tx pgx.Tx, team, cluster string, causes []
 		  AND t.source <> 'alert_evidence'
 		  AND t.id <> $2::uuid
 		  AND a.status = 'firing'
-		  AND a.fault_class = ANY($3::text[])
+		  AND a.rule_id = ANY($3::text[])
 		  AND a.last_seen > now() - interval '6 hours'
 		LIMIT 2`, scope), args...)
 	if err != nil {

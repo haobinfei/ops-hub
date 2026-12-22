@@ -17,7 +17,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/alertkind"
 )
 
 // RestartView 是下发给页面的重启汇总（JSON 直接可用）。
@@ -27,7 +27,7 @@ import (
 // 而 `restarts_total > 0` 类规则里它是**累计计数器**）。合成一个数会撒谎。
 type RestartView struct {
 	Count int `json:"count"`
-	// OOMCount 是窗口内 OOM 类规则的触发次数（OOMStreak 的近似，见 faulttree）。
+	// OOMCount 是窗口内 OOM 类规则的触发次数（OOMStreak 的近似，见 alertkind）。
 	OOMCount int `json:"oom_count,omitempty"`
 	// WindowSeconds 是统计窗口。必须下发：页面要写明"最近 N 分钟"，
 	// 不写的话"7 次"会被读成"整个故障期间 7 次"。
@@ -48,7 +48,7 @@ type RestartView struct {
 	//
 	// ⚠️ 这是读时重算，不是建单那一刻的判定（那时的次数已经过去了）。
 	// 页面上必须写成"按当前窗口"，写成"当时的判定"就是撒谎。
-	// 重算走的是同一个纯函数 faulttree.RestartNotify，没有第二套阈值。
+	// 重算走的是同一个纯函数 alertkind.RestartNotify，没有第二套阈值。
 	Tier     string `json:"tier"`
 	Severity string `json:"severity,omitempty"`
 	Reason   string `json:"reason"`
@@ -64,7 +64,7 @@ type RestartView struct {
 // 两种都不该在页面上渲染那块内容（渲染一个"0 次"会让人以为查过了、确实没重启，
 // 而真相可能是这条规则根本不是重启类）。
 func (s *Store) RestartSummary(ctx context.Context, fingerprint, ruleName string) (RestartView, bool, error) {
-	if !faulttree.IsRestartRule(ruleName) {
+	if !alertkind.IsRestartRule(ruleName) {
 		return RestartView{}, false, nil
 	}
 	st, err := s.restartEventsSince(ctx, fingerprint)
@@ -84,14 +84,14 @@ func (s *Store) RestartSummary(ctx context.Context, fingerprint, ruleName string
 // 一次故障可能带多张单（不同 pod / 不同规则），次数分散在每张单上时，
 // 单看任何一张都看不出"这个实例一共重启了多少次"。
 //
-// 判据仍是 faulttree.IsRestartRule（在 Go 里过滤规则名），**不写进 SQL**：
+// 判据仍是 alertkind.IsRestartRule（在 Go 里过滤规则名），**不写进 SQL**：
 // "哪些算重启类"只应该有一处实现，写一份 SQL LIKE 就会与 Go 那份漂移，
 // 于是分档认、页面不认（或反过来）。
 func (s *Store) IncidentRestartSummary(ctx context.Context, incidentID string) (RestartView, bool, error) {
 	if incidentID == "" {
 		return RestartView{}, false, nil
 	}
-	since := time.Now().Add(-faulttree.EventWindow)
+	since := time.Now().Add(-alertkind.EventWindow)
 	// DISTINCT e.id：同一 fingerprint 可能同时挂在多张单上（历史单 + 当前单），
 	// 不去重会把同一次重启数成两次 —— 次数直接翻倍，而页面看不出哪里错了。
 	rows, err := s.pool.Query(ctx, `
@@ -105,14 +105,14 @@ func (s *Store) IncidentRestartSummary(ctx context.Context, incidentID string) (
 		return RestartView{}, false, err
 	}
 	defer rows.Close()
-	events := make([]faulttree.RestartEvent, 0, 16)
+	events := make([]alertkind.RestartEvent, 0, 16)
 	for rows.Next() {
 		var id int64
-		var e faulttree.RestartEvent
+		var e alertkind.RestartEvent
 		if err := rows.Scan(&id, &e.Rule, &e.At, &e.Value); err != nil {
 			return RestartView{}, false, err
 		}
-		if !faulttree.IsRestartRule(e.Rule) {
+		if !alertkind.IsRestartRule(e.Rule) {
 			continue
 		}
 		events = append(events, e)
@@ -122,7 +122,7 @@ func (s *Store) IncidentRestartSummary(ctx context.Context, incidentID string) (
 	}
 	// count 另查一次（不带 DISTINCT 的明细可能被规则名过滤掉一部分，
 	// 所以直接对过滤后的切片取长度即可 —— 这里没有再打一次库）。
-	st := faulttree.SummarizeRestarts(events, since, time.Now(), 0)
+	st := alertkind.SummarizeRestarts(events, since, time.Now(), 0)
 	if st.Count == 0 {
 		return RestartView{}, false, nil
 	}
@@ -137,35 +137,35 @@ func (s *Store) IncidentRestartSummary(ctx context.Context, incidentID string) (
 //
 // ⚠️ 这里 `at >= now() - EventWindow` 与分档用的是**同一个常量**。
 // 两处各写一个窗口（比如 5 分钟 / 20 分钟），就会出现"页面 7 次、分档按 10 次判"。
-func (s *Store) restartEventsSince(ctx context.Context, fingerprint string) (faulttree.RestartStats, error) {
-	since := time.Now().Add(-faulttree.EventWindow)
+func (s *Store) restartEventsSince(ctx context.Context, fingerprint string) (alertkind.RestartStats, error) {
+	since := time.Now().Add(-alertkind.EventWindow)
 	var n int
 	if err := s.pool.QueryRow(ctx, `
 		SELECT count(*)::int FROM core_alert_events
 		WHERE fingerprint = $1 AND status = 'firing' AND at >= $2`,
 		fingerprint, since).Scan(&n); err != nil {
-		return faulttree.RestartStats{}, err
+		return alertkind.RestartStats{}, err
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT rule_name, at, COALESCE(value, 0) FROM core_alert_events
 		WHERE fingerprint = $1 AND status = 'firing' AND at >= $2
 		ORDER BY at LIMIT $3`, fingerprint, since, restartDetailLimit)
 	if err != nil {
-		return faulttree.RestartStats{}, err
+		return alertkind.RestartStats{}, err
 	}
 	defer rows.Close()
-	events := make([]faulttree.RestartEvent, 0, n)
+	events := make([]alertkind.RestartEvent, 0, n)
 	for rows.Next() {
-		var e faulttree.RestartEvent
+		var e alertkind.RestartEvent
 		if err := rows.Scan(&e.Rule, &e.At, &e.Value); err != nil {
-			return faulttree.RestartStats{}, err
+			return alertkind.RestartStats{}, err
 		}
 		events = append(events, e)
 	}
 	if err := rows.Err(); err != nil {
-		return faulttree.RestartStats{}, err
+		return alertkind.RestartStats{}, err
 	}
-	st := faulttree.SummarizeRestarts(events, since, time.Now(), restartDetailLimit)
+	st := alertkind.SummarizeRestarts(events, since, time.Now(), restartDetailLimit)
 	st.Truncated = n > len(events)
 	st.Count = n // 明细可能被截断，次数以 count(*) 为准
 	return st, nil
@@ -181,11 +181,11 @@ const restartDetailLimit = 200
 //
 // 间隔在这里算（而不是让前端算）：前端的 `i - i-1` 没有测试能钉住，
 // 差一或倒序都会静默画错。
-func restartView(st faulttree.RestartStats, scope string) RestartView {
+func restartView(st alertkind.RestartStats, scope string) RestartView {
 	v := RestartView{
 		Count:         st.Count,
 		OOMCount:      st.OOMCount,
-		WindowSeconds: int(faulttree.EventWindow.Seconds()),
+		WindowSeconds: int(alertkind.EventWindow.Seconds()),
 		Scope:         scope,
 		MaxValue:      st.MaxValue,
 		Truncated:     st.Truncated,
@@ -200,7 +200,7 @@ func restartView(st faulttree.RestartStats, scope string) RestartView {
 			v.IntervalSeconds = append(v.IntervalSeconds, int(st.Events[i].Sub(st.Events[i-1]).Seconds()))
 		}
 	}
-	d := faulttree.RestartNotify(st.Count, st.OOMStreak())
+	d := alertkind.RestartNotify(st.Count, st.OOMStreak())
 	v.Tier = string(d.Notify)
 	v.Severity = d.Severity
 	v.Reason = d.Reason

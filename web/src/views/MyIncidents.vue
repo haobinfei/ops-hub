@@ -8,7 +8,7 @@
 //     塞进工单页的话，没有 alert:read 的人根本进不了那个域。
 //
 // 判据一律由后端下发（PRD 02 §0 #11），前端只负责显示：
-//   incident_id / class_label / status_label / duration_text /
+//   incident_id / anchor_rule_name / status_label / duration_text /
 //   my_affected / actions / my_teams / scope_note
 // 前端**不重算**"哪些算我的""持续多久""能不能操作"—— 那三件事都出过漂移。
 import { computed, onMounted, ref } from 'vue';
@@ -154,9 +154,9 @@ onMounted(load);
                 <!-- 能进告警域才做成链接；进不去就只是文字。
                      做成死链接比不做更糟：点一下落到 403，看着像平台坏了。 -->
                 <a v-if="canOpenIncident" class="link" @click="goIncident(r.incident_id)">
-                  {{ r.class_label || r.fault_class || '未判定类别' }}
+                  {{ r.anchor_rule_name || r.anchor_rule_id || '未判定规则' }}
                 </a>
-                <span v-else>{{ r.class_label || r.fault_class || '未判定类别' }}</span>
+                <span v-else>{{ r.anchor_rule_name || r.anchor_rule_id || '未判定规则' }}</span>
                 <span v-if="r.severity" class="pill" :class="r.severity === 'S1' ? 'bad' : 'idle'">
                   {{ r.severity }}
                 </span>

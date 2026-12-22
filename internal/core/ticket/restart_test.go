@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/alertkind"
 )
 
 // restartView 的间隔必须由后端算好下发。
@@ -13,7 +13,7 @@ import (
 // 都会静默把图画错，而且没有任何测试能钉住渲染里的算术。
 func TestRestartViewIntervals(t *testing.T) {
 	base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	st := faulttree.RestartStats{
+	st := alertkind.RestartStats{
 		Count: 3,
 		Events: []time.Time{
 			base.Add(-4 * time.Minute),
@@ -37,9 +37,9 @@ func TestRestartViewIntervals(t *testing.T) {
 		t.Errorf("scope 必须如实下发，得到 %q", v.Scope)
 	}
 	// 窗口必须下发：页面要写"近 N 分钟"，不写会被读成"整个故障期间"。
-	if v.WindowSeconds != int(faulttree.EventWindow.Seconds()) {
+	if v.WindowSeconds != int(alertkind.EventWindow.Seconds()) {
 		t.Errorf("窗口应是 %d 秒（与分档同一个常量），得到 %d",
-			int(faulttree.EventWindow.Seconds()), v.WindowSeconds)
+			int(alertkind.EventWindow.Seconds()), v.WindowSeconds)
 	}
 	if v.LastAt == nil {
 		t.Error("LastAt 应下发（页面要显示「最后一次多久前」）")
@@ -49,12 +49,12 @@ func TestRestartViewIntervals(t *testing.T) {
 // 一个时刻时不该产出间隔（0 个），也不能 panic。
 func TestRestartViewSingleEvent(t *testing.T) {
 	base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	v := restartView(faulttree.RestartStats{Count: 1, Events: []time.Time{base}, LastAt: base}, "ticket")
+	v := restartView(alertkind.RestartStats{Count: 1, Events: []time.Time{base}, LastAt: base}, "ticket")
 	if len(v.IntervalSeconds) != 0 {
 		t.Errorf("只有一次触发时不该有间隔，得到 %v", v.IntervalSeconds)
 	}
 	// 1 次 → evidence（分档与展示必须同一口径）
-	if v.Tier != string(faulttree.NotifyEvidence) {
+	if v.Tier != string(alertkind.NotifyEvidence) {
 		t.Errorf("1 次触发应判 evidence，得到 %s", v.Tier)
 	}
 }
@@ -62,9 +62,9 @@ func TestRestartViewSingleEvent(t *testing.T) {
 // 分档与展示必须走同一个纯函数：这里锁住"视图里的 tier 来自 RestartNotify"。
 func TestRestartViewTierMatchesPureFunction(t *testing.T) {
 	for _, n := range []int{1, 3, 4, 10, 11} {
-		st := faulttree.RestartStats{Count: n}
+		st := alertkind.RestartStats{Count: n}
 		v := restartView(st, "ticket")
-		want := faulttree.RestartNotify(n, 0)
+		want := alertkind.RestartNotify(n, 0)
 		if v.Tier != string(want.Notify) || v.Severity != want.Severity {
 			t.Errorf("%d 次：视图给出 %s/%s，纯函数给出 %s/%s —— 两处不一致说明视图另写了一套阈值",
 				n, v.Tier, v.Severity, want.Notify, want.Severity)

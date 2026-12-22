@@ -7,33 +7,6 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 )
 
-// ---- 类别中文名：唯一来源，未知 id 不许吞掉 ----
-
-func TestFaultClassLabel(t *testing.T) {
-	cases := map[string]string{
-		"node":       "节点",
-		"k8s":        "控制面",
-		"dependency": "依赖",
-		"service":    "服务",
-		"traffic":    "流量与容量",
-		"":           "",
-	}
-	for in, want := range cases {
-		if got := FaultClassLabel(in); got != want {
-			t.Fatalf("FaultClassLabel(%q) = %q，期望 %q", in, got, want)
-		}
-	}
-	// 未知 id 原样返回 —— 显示成空白会让人以为"没类别"，
-	// 实际是"有类别但我们不认识"。这两件事必须区分得出来。
-	if got := FaultClassLabel("mystery"); got != "mystery" {
-		t.Fatalf("未知类别应原样返回，得到 %q", got)
-	}
-	// 带空白的输入应当被修掉，不然列表上会出现 " 节点"
-	if got := FaultClassLabel("  node "); got != "节点" {
-		t.Fatalf("应忽略首尾空白，得到 %q", got)
-	}
-}
-
 // ---- 实例标题：必须永远非空 ----
 
 func TestInstanceTitleNeverEmpty(t *testing.T) {
@@ -43,7 +16,7 @@ func TestInstanceTitleNeverEmpty(t *testing.T) {
 	if got == "" {
 		t.Fatalf("标题不能为空")
 	}
-	if !strings.Contains(got, "未判定类别") {
+	if !strings.Contains(got, "未判定规则") {
 		t.Fatalf("没判定出类别时必须显式说出来，得到 %q", got)
 	}
 }
@@ -51,7 +24,7 @@ func TestInstanceTitleNeverEmpty(t *testing.T) {
 func TestInstanceTitleUsesStrongestDim(t *testing.T) {
 	// cluster 比 namespace 硬（PRD 02 §0 #3），必须优先显示 cluster
 	dims := map[string]string{"cluster": "prod-1", "namespace": "kube-system"}
-	got := InstanceTitle("node", "namespace", dims)
+	got := InstanceTitle("节点", "namespace", dims)
 	if !strings.Contains(got, "prod-1") {
 		t.Fatalf("应先取 cluster（硬边界），得到 %q", got)
 	}
@@ -59,7 +32,7 @@ func TestInstanceTitleUsesStrongestDim(t *testing.T) {
 		t.Fatalf("不该取 namespace，得到 %q", got)
 	}
 	// 只有弱维度时就用弱的，但有字
-	got2 := InstanceTitle("service", "", map[string]string{"namespace": "ns-a"})
+	got2 := InstanceTitle("服务", "", map[string]string{"namespace": "ns-a"})
 	if !strings.Contains(got2, "ns-a") {
 		t.Fatalf("只有 namespace 时应当用它，得到 %q", got2)
 	}
@@ -68,12 +41,12 @@ func TestInstanceTitleUsesStrongestDim(t *testing.T) {
 func TestInstanceTitleSaysWhyNoDim(t *testing.T) {
 	// 有类别但没有任何维度：不能只显示类别就完事 ——
 	// 要说明"为什么它没有位置信息"（锚点是空的），否则看着像丢数据。
-	got := InstanceTitle("k8s", "", nil)
+	got := InstanceTitle("控制面", "", nil)
 	if !strings.Contains(got, "无维度") {
 		t.Fatalf("无维度时必须说出来，得到 %q", got)
 	}
 	// 带锚点层级时把层级也算进去（表达"为什么没维度"）
-	got2 := InstanceTitle("k8s", "namespace", nil)
+	got2 := InstanceTitle("控制面", "namespace", nil)
 	if !strings.Contains(got2, "命名空间") {
 		t.Fatalf("应带出锚点层级名，得到 %q", got2)
 	}
@@ -146,11 +119,11 @@ func TestBadgeLabelUnknownStatusStaysSilent(t *testing.T) {
 	}
 }
 
-func TestBadgeCarriesClassLabel(t *testing.T) {
-	// ClassLabel 也必须下发：前端不再自己维护一张中文名表（PRD 02 §0 #11）
-	b := NewIncidentBadge("i1", "T", "dependency", IncidentOpen, 0, "")
-	if b.ClassLabel != "依赖" {
-		t.Fatalf("应当下发类别中文名，得到 %q", b.ClassLabel)
+func TestBadgeCarriesRuleLabel(t *testing.T) {
+	// RuleLabel 也必须下发：前端不再自己维护规则名映射（ADR 0003）
+	b := NewIncidentBadge("i1", "T", "依赖", IncidentOpen, 0, "")
+	if b.RuleLabel != "依赖" {
+		t.Fatalf("应当下发锚点规则名，得到 %q", b.RuleLabel)
 	}
 }
 
@@ -162,12 +135,12 @@ func TestBadgeFromSiblingCountSubtractsSelf(t *testing.T) {
 	// 不减 1 的话，只有本单一张的实例会显示「另有 1 张单」——
 	// 人会去找那张不存在的单，而且是完全没头绪地找。
 	// 3 张单的实例：本单之外还有 2 张
-	b := badgeFrom("i1", incidentBadgeInfo{Class: "node", Status: IncidentOpen, TicketCount: 3, Severity: "S1"})
+	b := badgeFrom("i1", incidentBadgeInfo{RuleID: "r-node", RuleName: "节点", Status: IncidentOpen, TicketCount: 3, Severity: "S1"})
 	if !strings.Contains(b.Label, "另有 2 张单") {
 		t.Fatalf("3 张单的实例应显示「另有 2 张单」，得到 %q", b.Label)
 	}
 	// 只有本单一张：不许出现"另有 N 张单"
-	one := badgeFrom("i2", incidentBadgeInfo{Class: "node", Status: IncidentOpen, TicketCount: 1, Severity: "S1"})
+	one := badgeFrom("i2", incidentBadgeInfo{RuleID: "r-node", RuleName: "节点", Status: IncidentOpen, TicketCount: 1, Severity: "S1"})
 	if strings.Contains(one.Label, "张单") {
 		t.Fatalf("只有本单时不该提兄弟单，得到 %q", one.Label)
 	}
@@ -177,7 +150,7 @@ func TestBadgeFromClampsNegativeSibling(t *testing.T) {
 	// 异常数据：有单指向该实例，但实例下查不到任何单（TicketCount=0）。
 	// 必须夹到 0，不能显示成「另有 -1 张单」——那看着像系统坏了，
 	// 而它其实只表示"归属数据暂时对不上"。
-	b := badgeFrom("i1", incidentBadgeInfo{Class: "node", Status: IncidentOpen, TicketCount: 0, Severity: "S2"})
+	b := badgeFrom("i1", incidentBadgeInfo{RuleID: "r-node", RuleName: "节点", Status: IncidentOpen, TicketCount: 0, Severity: "S2"})
 	if strings.Contains(b.Label, "-1") {
 		t.Fatalf("兄弟单数不该出现负数，得到 %q", b.Label)
 	}
@@ -192,7 +165,7 @@ func TestBadgeFromClampsNegativeSibling(t *testing.T) {
 func TestBadgeFromBuildsTitleFromDims(t *testing.T) {
 	// 徽标的 title 应当从类别 + 最强维度拼出来（点上去能看到"是哪个集群"）
 	b := badgeFrom("i1", incidentBadgeInfo{
-		Class: "node", AnchorLevel: "cluster",
+		RuleID: "r-node", RuleName: "节点", AnchorLevel: "cluster",
 		Dims:   map[string]string{"cluster": "prod-1"},
 		Status: IncidentOpen, TicketCount: 2, Severity: "S1",
 	})

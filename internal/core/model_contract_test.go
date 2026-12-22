@@ -80,26 +80,20 @@ func TestAcceptActuallyAppliesSuggestion(t *testing.T) {
 // 或有落地分支的类型被 AutoAppliable 判成不可自动。
 func TestApplySuggestionCoversExactlyTheAutoAppliableKinds(t *testing.T) {
 	body := funcBody(t, readCoreFile(t, "model_api.go"), "func (s *Server) applySuggestion(")
-	// 三类配置建议各有一个落地分支。
-	for _, k := range []string{"KindPlaybookDraft", "KindRuleMapping", "KindBranchCondition"} {
-		if !strings.Contains(body, "model."+k+":") {
-			t.Errorf("applySuggestion 缺少 %s 的落地分支 —— "+
-				"AutoAppliable 放行了它、却没有出口，一路点采纳会得到 400", k)
+	if !strings.Contains(body, "model.KindPlaybookDraft:") {
+		t.Error("applySuggestion 缺少 KindPlaybookDraft 的落地分支")
+	}
+	if !strings.Contains(body, "UpsertPlaybookFromSuggestion(") {
+		t.Error("applySuggestion 必须真的写入 playbook")
+	}
+	// ADR 0003：旧类别/分支目标表已删除，模型输出空间改造后置，必须明确拒绝而不是静默成功
+	for _, k := range []string{"KindRuleMapping", "KindBranchCondition"} {
+		if !strings.Contains(body, k) {
+			t.Errorf("applySuggestion 必须显式处理 %s（后置拒绝）", k)
 		}
 	}
-	// 三条落地必须各自碰到目标表/服务的写入方法（不是只 return 一个 ref）。
-	for _, call := range []string{
-		"UpsertPlaybookFromSuggestion(", "s.faultTree.UpsertRule(", "s.faultTree.UpsertBranch(",
-	} {
-		if !strings.Contains(body, call) {
-			t.Errorf("applySuggestion 必须真的调用 %s —— 只返回 applied_ref 而不写目标表，"+
-				"等于采纳了但配置没变", call)
-		}
-	}
-	// 兜底必须是**报错**而不是静默成功。
 	if !strings.Contains(body, "return \"\", errors.New(") {
-		t.Error("applySuggestion 的兜底分支必须返回错误：\n" +
-			"静默成功会让判断口径万一有漏时，用户看到「采纳成功」而什么都没发生")
+		t.Error("applySuggestion 的兜底分支必须返回错误")
 	}
 }
 

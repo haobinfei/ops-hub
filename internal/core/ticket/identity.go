@@ -1,6 +1,6 @@
 package ticket
 
-import "github.com/haobinfei/ops-hub/internal/core/faulttree"
+import "github.com/haobinfei/ops-hub/internal/core/alertkind"
 
 // 告警的分组身份（合并键的原料）。
 //
@@ -26,15 +26,17 @@ type AlertIdentity struct {
 
 // IdentityOf 按建单口径从一条告警算出分组身份。
 //
-// class 由调用方给出：它来自 faulttree.Route 的结论（规则名 → 故障类别），
-// ticket 包不持有故障树数据，只消费结论。
-func IdentityOf(ev AlertEvent, class string) AlertIdentity {
+// ruleID 由调用方给出（告警自带的规则 id）——分组身份以规则 id 为锚点。
+func IdentityOf(ev AlertEvent, ruleID string) AlertIdentity {
+	if ruleID == "" {
+		ruleID = ev.RuleID
+	}
 	return AlertIdentity{
-		Class:     class,
+		Class:     ruleID,
 		Dims:      dimsOf(ev),
 		Scope:     scopeOf(ev),
 		Dep:       depOf(ev),
-		EventRule: faulttree.IsEventRule(ev.RuleName),
+		EventRule: alertkind.IsEventRule(ev.RuleName),
 	}
 }
 
@@ -47,7 +49,7 @@ type KeyedAlert struct {
 	RuleName string
 	Target   string
 	Labels   map[string]string
-	// Class 由调用方给（故障树结论），同 IdentityOf。
+	// Class 是规则 id，同 IdentityOf。
 	Class string
 }
 

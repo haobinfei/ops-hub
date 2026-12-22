@@ -27,7 +27,7 @@ import (
 // URL 必须按引擎解析：切换到 multi_agent 后 HOLMES_URL 可能为空，若这里仍只读
 // HOLMES_URL，cored 会把 RCA 判成「未启用」，前端入口消失、接口返回 503——
 // 而 rcad 那边明明跑得好好的。两边读同一套判据（引擎 → 地址）才不会分叉。
-func rcaConfig() rca.Config {
+func rcaConfig(ruleSrc rca.RuleSource) rca.Config {
 	engine := os.Getenv("RCA_ENGINE")
 	if engine != rca.EngineMultiAgent {
 		engine = rca.EngineHolmes
@@ -54,8 +54,8 @@ func rcaConfig() rca.Config {
 		MinSeverity: envOr("RCA_MIN_SEVERITY", "S2"),
 		MetricsURL:  os.Getenv("VICTORIAMETRICS_URL"),
 		LokiURL:     os.Getenv("LOKI_URL"),
-		RulesDir:    envOr("ALERT_RULES_DIR", "/etc/alerts"),
 		Delay:       durEnv("RCA_DELAY", 90*time.Second),
+		Rules:       ruleSrc,
 	}
 }
 

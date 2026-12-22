@@ -7,7 +7,7 @@ package rca
 // match_pattern / priority 三个维度都没再变过），而"只能写 SQL"让
 // 调整一份手册要走一次数据库、没有 diff、没有权限记录。
 //
-// 与 fault_branches 同样的理由把校验放在写入侧：读路径的容错是**静默**的 ——
+// 校验放在写入侧：读路径的容错是**静默**的 ——
 // matchPlaybooks 遇到非法正则会 logx.Error 后返回 nil，表现是
 // "手册存在、但永远不被加载"，与"这次故障恰好没有匹配的手册"完全同形。
 
@@ -148,7 +148,7 @@ func unsupportedComponents(normalized string) []string {
 //
 // 这是 2026-12-11 生产实测抓到的真实缺陷（/api/v1/config/playbooks 500）：
 // 全仓其它 8 处 string 接时间列都是 to_char，只有这里漏了；
-// 同批上线的 config/branches 没炸，是因为 fault_branches 压根没有时间列 ——
+// 同批上线的配置校验没炸，是因为旧分支表压根没有时间列 ——
 // 抄它的写法不会暴露这个问题，所以别照抄隔壁。
 const playbookCols = `id::text, name, match_pattern, body, priority, enabled,
 	depends_on, updated_by,

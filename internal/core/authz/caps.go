@@ -7,6 +7,8 @@ package authz
 const (
 	AlertRead    = "alert:read"
 	AlertSilence = "alert:silence"
+	// AlertWrite 规则中心写能力：保存草稿/发布/回滚/试跑（ADR 0003 §9）。
+	AlertWrite = "alert:write"
 
 	JobRead    = "job:read"
 	JobExecute = "job:execute"
@@ -49,7 +51,7 @@ const (
 
 // All 是全部能力的白名单，用于校验 roles.yaml 里没有拼错的名字。
 var All = map[string]struct{}{
-	AlertRead: {}, AlertSilence: {},
+	AlertRead: {}, AlertSilence: {}, AlertWrite: {},
 	JobRead: {}, JobExecute: {},
 	ReleaseRead: {}, ReleaseCreate: {},
 	AssetRead: {}, AssetExport: {}, AssetWrite: {},

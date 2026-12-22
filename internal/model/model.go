@@ -115,7 +115,7 @@ const (
 	// ActionChangeNotify 改 notify 方式（ticket/evidence）。
 	//
 	// ⚠️ 只有两个值：`page` 已在迁移 0039 删除（它与 ticket 在建单层行为完全一样，
-	// 代码只读 IsEvidence），fault_rule_map.notify 的 CHECK 也只允许这两个。
+	// 代码只读 IsEvidence），规则映射表.notify 的 CHECK 也只允许这两个。
 	// 这里若还留着 page，模型给的 page 会**过校验入库**、采纳时再被静默回落成
 	// evidence —— 页面上写着"改成 page"，实际得到 evidence，且没有任何报错。
 	ActionChangeNotify Action = "change_notify"
@@ -318,7 +318,7 @@ func ValidatePayload(kind Kind, action Action, p Payload) error {
 
 	case KindBranchCondition:
 		// US-803 的出口是 faulttree.UpsertBranch。
-		return requireFields(kind, p, "fault_class", "conditions")
+		return requireFields(kind, p, "rule_id", "conditions")
 
 	case KindEdgeMining:
 		// US-807 的出口是 faulttree.UpsertEdge(from, to)。
@@ -373,7 +373,7 @@ func Target(kind Kind, p Payload) string {
 	case KindRuleMapping:
 		return str(p, "pattern")
 	case KindBranchCondition:
-		return str(p, "fault_class")
+		return str(p, "rule_id")
 	case KindEdgeMining:
 		return str(p, "from") + ">" + str(p, "to")
 	case KindVerdictAction:

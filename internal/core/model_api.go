@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/model"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
@@ -150,22 +149,10 @@ func (s *Server) applySuggestion(r *http.Request, sg model.Suggestion, adoptedBy
 		}
 		return "rca_playbook:" + p.Name, nil
 
-	case model.KindRuleMapping:
-		pattern, class, notify := payloadStr(sg.Payload, "pattern"), payloadStr(sg.Payload, "class"), payloadStr(sg.Payload, "notify")
-		if err := s.faultTree.UpsertRule(ctx, pattern, class, notifyOf(notify)); err != nil {
-			return "", err
-		}
-		return "fault_rule_map:" + pattern, nil
-
-	case model.KindBranchCondition:
-		b, err := branchFromSuggestion(sg.Payload)
-		if err != nil {
-			return "", err
-		}
-		if err := s.faultTree.UpsertBranch(ctx, b); err != nil {
-			return "", err
-		}
-		return "fault_branches:" + b.ID, nil
+	case model.KindRuleMapping, model.KindBranchCondition:
+		// ADR 0003：模型建议输出空间改造是后置项。旧类别/分支目标表已删除，
+		// 宁可明确报错，也不写一张不存在的表或静默成功。
+		return "", errors.New("模型建议输出空间尚未适配规则中心（ADR 0003 后置项），请人工到规则中心编辑")
 	}
 	// 其余五类按 PRD §六.5 永不自动，走不到这里。
 	// 兜底返回错误而不是静默成功：判断口径万一有漏，**宁可报错**。
@@ -245,73 +232,36 @@ func (s *Server) generate(r *http.Request, kind model.Kind, in genRequestHTTP) (
 
 	switch kind {
 	case model.KindPlaybookDraft:
-		snap, err := s.faultTree.Snapshot(ctx)
+		snap, _, err := s.rules.LoadActive(ctx)
 		if err != nil {
 			return "", err
 		}
-		classes := make([]string, 0, len(snap.Classes))
-		labels := make([]string, 0, len(snap.Classes))
-		var desc string
-		for _, c := range snap.Classes {
-			classes = append(classes, c.ID)
-			labels = append(labels, c.Name)
-			if c.ID == in.ClassID {
-				desc = c.Description
+		var name, desc string
+		names := []string{}
+		for _, r := range snap.Rules {
+			if r.ID == in.ClassID {
+				name, desc = r.Name, r.Runbook
+			}
+			if in.ClassID != "" && r.Team == in.ClassID {
+				names = append(names, r.Name)
 			}
 		}
-		rules := rulesOfClass(snap.Rules, in.ClassID)
+		if name == "" {
+			name = in.ClassID
+		}
+		if desc == "" {
+			desc = in.ClassDesc
+		}
 		return gen.GeneratePlaybook(ctx, model.PlaybookInput{
 			ClassName:     in.ClassID,
-			ClassLabel:    labelOf(classes, labels, in.ClassID),
+			ClassLabel:    name,
 			ClassDesc:     desc,
-			RuleNames:     rules,
+			RuleNames:     names,
 			SupportedDeps: rca.SupportedComponents(),
 		})
 
-	case model.KindRuleMapping:
-		snap, err := s.faultTree.Snapshot(ctx)
-		if err != nil {
-			return "", err
-		}
-		ids := make([]string, 0, len(snap.Classes))
-		lbl := make([]string, 0, len(snap.Classes))
-		for _, c := range snap.Classes {
-			ids = append(ids, c.ID)
-			lbl = append(lbl, c.Name)
-		}
-		existing := make([]string, 0, len(snap.Rules))
-		for _, rm := range snap.Rules {
-			existing = append(existing, rm.Pattern)
-		}
-		return gen.GenerateRuleMapping(ctx, model.RuleMapInput{
-			RuleName:         in.RuleName,
-			RuleExpr:         in.RuleExpr,
-			RuleNote:         in.RuleNote,
-			ClassIDs:         ids,
-			ClassLabels:      lbl,
-			ExistingPatterns: existing,
-		})
-
-	case model.KindBranchCondition:
-		snap, err := s.faultTree.Snapshot(ctx)
-		if err != nil {
-			return "", err
-		}
-		// 已有分支（避免重复建议同一道门）。
-		existingBranches := make([]string, 0, len(snap.Branches))
-		for _, b := range snap.Branches {
-			existingBranches = append(existingBranches, b.ID)
-		}
-		co, err := s.ruleCoOccurrence(ctx, in.ClassID)
-		if err != nil {
-			return "", err
-		}
-		return gen.GenerateBranch(ctx, model.BranchInput{
-			ClassID:          in.ClassID,
-			ClassLabel:       in.ClassID,
-			CoOccur:          co,
-			ExistingBranches: existingBranches,
-		})
+	case model.KindRuleMapping, model.KindBranchCondition:
+		return "", errors.New("模型建议输出空间尚未适配规则中心（ADR 0003 后置项）")
 
 	case model.KindDisambiguation:
 		cands, alerts, err := s.disambiguationInput(ctx, in.TicketID)
@@ -351,25 +301,4 @@ func (s *Server) generate(r *http.Request, kind model.Kind, in genRequestHTTP) (
 		return gen.GenerateCrossMerge(ctx, cm)
 	}
 	return "", errors.New("未知的建议类型")
-}
-
-// rulesOfClass 取某类别下已有的规则模式。
-func rulesOfClass(rules []faulttree.RuleEntry, classID string) []string {
-	out := []string{}
-	for _, r := range rules {
-		if r.Class == classID {
-			out = append(out, r.Pattern)
-		}
-	}
-	return out
-}
-
-// labelOf 在 id 清单里查中文名（查不到返回 id 本身）。
-func labelOf(ids, labels []string, id string) string {
-	for i, v := range ids {
-		if v == id && i < len(labels) {
-			return labels[i]
-		}
-	}
-	return id
 }

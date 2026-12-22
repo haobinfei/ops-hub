@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,7 +27,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/haobinfei/ops-hub/internal/alertengine"
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
@@ -127,6 +125,12 @@ const defaultTimeout = 180 * time.Second
 // 时区配置变化时模型把 22:30 读成 14:30——这类错误在结论里看不出来，危害很大。
 var cst = time.FixedZone("CST", 8*3600)
 
+// RuleSource 是 RCA 对规则中心的只读依赖（避免包间循环）。
+type RuleSource interface {
+	Rules(ctx context.Context) []alertengine.Rule
+	UpstreamRules(ctx context.Context, ruleID string) []string
+}
+
 // Config 模型服务与外部数据源的连接参数。空值一律表示「该能力关闭」，
 // 降级而不是报错：某个数据源没配，调查仍然能跑，只是证据少一块。
 type Config struct {
@@ -156,15 +160,12 @@ type Config struct {
 	MetricsURL string
 	// LokiURL Loki 根地址。空 = 不做熔断日志探测。
 	LokiURL string
-	// RulesDir 告警规则目录（与 alertd/core 挂同一份 ConfigMap）。
-	// 症状反推需要规则的 expr 与 for；空 = 只按触发时间判断，不反推。
-	RulesDir string
+	// Rules 规则中心只读来源（DB 生效版本）。
+	// 症状反推需要规则的 expr 与 for；nil = 只按触发时间判断，不反推。
+	Rules RuleSource
 	// Delay 自动调查的排队延迟：等同一团队的级联告警并进来再跑。
 	// 0 = 立即执行。手动触发永远立即，不受影响。
 	Delay time.Duration
-	// FaultTree 规则树（只读）：用来按因果边反查他队的上游告警。
-	// nil = 不做跨团队上游关联（RCA 仍可用，只是证据少一块）。
-	FaultTree *faulttree.Resolver
 	// RerunDebounce / RerunWindow / RerunMaxPerWindow 是重跑配额（US-405，
 	// 见 rerun.go 的 DefaultBudget）。0 = 用默认值（90s / 30min / 2 次）。
 	// 允许配置是因为合适值取决于告警密度与模型预算，写死会两头不讨好。
@@ -387,12 +388,11 @@ func (f Finding) DurationStr() string {
 
 // Service 根因分析服务。未配置 URL 时 Enabled() 为 false，所有入口都是空操作。
 type Service struct {
-	db        *pgxpool.Pool
-	tickets   *ticket.Store
-	cfg       Config
-	client    *http.Client
-	rules     ruleCache
-	faultTree *faulttree.Resolver
+	db       *pgxpool.Pool
+	tickets  *ticket.Store
+	cfg      Config
+	client   *http.Client
+	rulesSrc RuleSource
 	// preparing 防止症状反推的 goroutine 堆积（一轮没跑完不叠加下一轮）。
 	preparing int32
 }
@@ -408,9 +408,6 @@ func New(db *pgxpool.Pool, ts *ticket.Store, cfg Config) *Service {
 	if cfg.MinSeverity == "" {
 		cfg.MinSeverity = "S2"
 	}
-	if cfg.RulesDir == "" {
-		cfg.RulesDir = "/etc/alerts"
-	}
 	// 引擎默认为 Holmes：老部署没配 RCA_ENGINE 时行为与升级前完全一致。
 	if cfg.Engine != EngineMultiAgent {
 		cfg.Engine = EngineHolmes
@@ -421,11 +418,11 @@ func New(db *pgxpool.Pool, ts *ticket.Store, cfg Config) *Service {
 		cfg.ShadowEngine = ""
 	}
 	return &Service{
-		db:        db,
-		tickets:   ts,
-		cfg:       cfg,
-		client:    &http.Client{Timeout: cfg.Timeout},
-		faultTree: cfg.FaultTree,
+		db:       db,
+		tickets:  ts,
+		cfg:      cfg,
+		client:   &http.Client{Timeout: cfg.Timeout},
+		rulesSrc: cfg.Rules,
 	}
 }
 
@@ -780,7 +777,7 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 	}
 
 	logx.Infof("根因分析执行器已启动：模型 %s，排队延迟 %s，症状反推 %v",
-		s.cfg.Model, s.cfg.Delay, s.cfg.MetricsURL != "" && s.cfg.RulesDir != "")
+		s.cfg.Model, s.cfg.Delay, s.cfg.MetricsURL != "" && s.rulesSrc != nil)
 
 	// 自愈推进另起一个循环，**不**塞进下面这个 tick：它的节奏与失败模式不同。
 	// 那里有一次最长几十秒的验收调用（司命会 sleep 后再查指标），塞进主循环
@@ -926,7 +923,7 @@ func (s *Service) enqueueNew(ctx context.Context) {
 //
 // 每轮最多处理 3 条，避免一批新单同时打爆 VM。
 func (s *Service) preparePending(ctx context.Context) {
-	if s.cfg.MetricsURL == "" || s.cfg.RulesDir == "" {
+	if s.cfg.MetricsURL == "" || s.rulesSrc == nil {
 		return
 	}
 	// 领取与标记一步完成：多副本时两个 rcad 不会同时反推同一张单，
@@ -1229,29 +1226,10 @@ func (s *Service) acceptScoped(ctx context.Context, ticketID, incidentID, findin
 
 // ---------------------------------------------------------------- 规则缓存
 
-// ruleCache 缓存告警规则（症状反推与手册匹配都要用）。
-//
-// 不每次现读：LoadRules 要读目录 + 解析全部 YAML，rcad 每 5 秒一轮，
-// 每轮几十条告警再各读一遍纯属浪费。60 秒足够新规则生效。
-type ruleCache struct {
-	mu    sync.Mutex
-	at    time.Time
-	rules []alertengine.Rule
-	err   error
-}
-
-func (s *Service) loadRules() ([]alertengine.Rule, error) {
-	s.rules.mu.Lock()
-	defer s.rules.mu.Unlock()
-	if s.rules.rules != nil && time.Since(s.rules.at) < 60*time.Second {
-		return s.rules.rules, s.rules.err
+// loadRules 读规则中心生效版本（经 RuleSource 缓存；本服务不再挂目录）。
+func (s *Service) loadRules(ctx context.Context) ([]alertengine.Rule, error) {
+	if s.rulesSrc == nil {
+		return nil, errors.New("未配置规则来源")
 	}
-	rules, err := alertengine.LoadRules(s.cfg.RulesDir)
-	s.rules.at = time.Now()
-	s.rules.err = err
-	// 读失败保留上一份：配置笔误不该让整轮反推集体失效
-	if err == nil || s.rules.rules == nil {
-		s.rules.rules = rules
-	}
-	return s.rules.rules, s.rules.err
+	return s.rulesSrc.Rules(ctx), nil
 }

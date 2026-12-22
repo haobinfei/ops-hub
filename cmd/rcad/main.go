@@ -29,7 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/rules"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
@@ -118,14 +118,13 @@ func main() {
 		// 空 = 关闭对应能力（拓扑/preflight/症状反推各自降级，不报错）
 		MetricsURL: env("VICTORIAMETRICS_URL", ""),
 		LokiURL:    env("LOKI_URL", ""),
-		RulesDir:   env("ALERT_RULES_DIR", "/etc/alerts"),
 		// 影子引擎（空 = 关闭；只落 rca_shadow_finding，不影响正式结论）
 		ShadowEngine: shadowEngine,
 		ShadowURL:    shadowURL,
 		ShadowModel:  shadowModel,
 		ShadowToken:  shadowToken,
 		Delay:        dur("RCA_DELAY", 90*time.Second),
-		FaultTree:    faulttree.NewResolver(pool),
+		Rules:        rules.NewCatalog(rules.NewStore(pool, nil)),
 		// 重跑配额（US-405）。留 0 用默认：去抖 90s、每 30 分钟最多 2 次。
 		RerunDebounce:     dur("RCA_RERUN_DEBOUNCE", 0),
 		RerunWindow:       dur("RCA_RERUN_WINDOW", 0),

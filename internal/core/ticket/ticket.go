@@ -12,8 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 )
 
 type Ticket struct {
@@ -33,9 +31,9 @@ type Ticket struct {
 	AssigneeEmail string `json:"assignee_email"`
 	AssigneeName  string `json:"assignee_name"`
 	RootCause     string `json:"root_cause"`
-	// FaultClass 由规则树按整单求值写入；空 = 未能判定（或还没到求值时间）。
-	FaultClass   string `json:"fault_class"`
-	FaultRunbook string `json:"fault_runbook"`
+	// AnchorRuleID 是所属实例的锚点规则（当前最靠根因的规则 id）；空 = 未归属。
+	AnchorRuleID   string `json:"anchor_rule_id,omitempty"`
+	AnchorRuleName string `json:"anchor_rule_name,omitempty"`
 	// IncidentID 是所属故障实例（方案 B）。空 = 未归属：历史单、
 	// 人工建的单、或合并层失败时按无归属落的单。
 	IncidentID  string     `json:"incident_id,omitempty"`
@@ -61,8 +59,8 @@ var ErrNotFound = errors.New("工单不存在")
 
 type Store struct {
 	pool *pgxpool.Pool
-	// faultTree 分类器（可选）。nil 时不做分类，fault_class/role 留默认。
-	faultTree *faulttree.Resolver
+	// rules 规则中心只读视图（可选）。nil 时按默认建单档处理。
+	rules RuleResolver
 	// silences 静默匹配器（可选）。nil 表示不判断静默。
 	silences *SilenceResolver
 	// crossTeamEvidence 找证据宿主时按 cluster 关联而不是团队。
@@ -93,7 +91,7 @@ type IncidentHook func(ctx context.Context, ev IncidentEvent)
 type IncidentEvent struct {
 	IncidentID string
 	Created    bool // true = 本次新建了实例（只有这时才"叫人"）
-	Class      string
+	RuleID     string
 	Title      string
 	Severity   string
 	// IsResource 表示这个实例是共享资源实例（父子模型里的"父"）。
@@ -110,10 +108,8 @@ type IncidentEvent struct {
 	// 拼"影响了谁"，否则共享资源实例自己没有工单，清单会是空的。
 	ChildIDs []string
 
-	// AnchorUp 表示本次并入把锚点上移了（US-103）；From/To 是升级前后的类别。
-	//
-	// US-304 要"锚点升级时通知新老双方"，通知里必须说清"由 X 升为 Y"。
-	// 类别 id 是英文，翻中文是 core 层的事（FaultClassLabel）。
+	// AnchorUp 表示本次并入把锚点上移了（US-103）；From/To 是升级前后的锚点规则 id。
+	// 通知里必须说清"由 X 升为 Y"（规则中文名由 core 层解析）。
 	AnchorUp   bool
 	AnchorFrom string
 	AnchorTo   string
@@ -156,7 +152,7 @@ type IncidentResolver interface {
 
 // IncidentAlert 是提交给归属判定的告警信息（与 incident 包解耦的基本字段）。
 type IncidentAlert struct {
-	Class  string
+	RuleID string
 	Dims   map[string]string
 	Scope  string
 	Dep    string
@@ -169,8 +165,7 @@ type IncidentAlert struct {
 	// Event 表示这是事件型告警（点事件：重启 / OOM / CrashLoop / 探针失败），
 	// 合并侧据此用更短的时间窗（US-503）。
 	//
-	// 判据由 Ingest 用 faulttree.IsEventRule 算出后填入 —— 引擎不认识规则名，
-	// 只看这个结论；而"哪些规则算事件型"只应该有一处实现。
+	// 判据由 Ingest 按规则的 signal / 名称形态算出后填入 —— 引擎只看结论。
 	Event bool
 }
 
@@ -221,9 +216,9 @@ func (s *Store) WithCrossTeamEvidence(on bool) *Store {
 	return s
 }
 
-// WithFaultTree 注入故障树分类器，让告警建单时自动填 fault_class 和 role。
-func (s *Store) WithFaultTree(r *faulttree.Resolver) *Store {
-	s.faultTree = r
+// WithRules 注入规则中心只读视图，让告警建单时按规则列决定档位与事件型。
+func (s *Store) WithRules(r RuleResolver) *Store {
+	s.rules = r
 	return s
 }
 
@@ -240,10 +235,10 @@ const columnList = `id::text, code, title, description, status, severity, source
               flap_count, flapping,
               created_at, updated_at,
               acknowledged_at, resolved_at, closed_at,
-              fault_class, fault_runbook, COALESCE(incident_id::text, '')`
+              COALESCE(incident_id::text, '')`
 
 // scanArity 是 scan() 扫描的字段个数，供一致性测试比对。
-const scanArity = 31
+const scanArity = 29
 
 func scan(row pgx.Row) (*Ticket, error) {
 	var t Ticket
@@ -253,7 +248,7 @@ func scan(row pgx.Row) (*Ticket, error) {
 		&t.FlapCount, &t.Flapping,
 		&t.CreatedAt, &t.UpdatedAt,
 		&t.AckedAt, &t.ResolvedAt, &t.ClosedAt,
-		&t.FaultClass, &t.FaultRunbook, &t.IncidentID)
+		&t.IncidentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

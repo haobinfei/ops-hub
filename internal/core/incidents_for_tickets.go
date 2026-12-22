@@ -26,7 +26,8 @@ type ticketRow struct {
 
 // incidentBadgeInfo 是查库得到的一行实例信息（还没算徽标）。
 type incidentBadgeInfo struct {
-	Class       string
+	RuleID      string
+	RuleName    string
 	AnchorLevel string
 	Dims        map[string]string
 	Status      string
@@ -46,7 +47,7 @@ func (s *Server) fetchIncidentBadges(ctx context.Context, incIDs []string) (map[
 		return out, nil
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT i.id::text, i.fault_class, i.anchor_level, i.dims, i.status,
+		SELECT i.id::text, i.anchor_rule_id, i.anchor_level, i.dims, i.status,
 		       (SELECT count(*)::int FROM core_tickets t2 WHERE t2.incident_id = i.id),
 		       COALESCE((SELECT MIN(t3.severity) FROM core_tickets t3
 		                 WHERE t3.incident_id = i.id AND t3.status IN ('open','in_progress')), '')
@@ -62,7 +63,7 @@ func (s *Server) fetchIncidentBadges(ctx context.Context, incIDs []string) (map[
 		var id string
 		var dims []byte
 		var it incidentBadgeInfo
-		if err := rows.Scan(&id, &it.Class, &it.AnchorLevel, &dims, &it.Status, &it.TicketCount, &it.Severity); err != nil {
+		if err := rows.Scan(&id, &it.RuleID, &it.AnchorLevel, &dims, &it.Status, &it.TicketCount, &it.Severity); err != nil {
 			// 单行扫失败不整页失败：徽标是**附加信息**，缺了它工单列表照样能用。
 			// 但必须记日志 —— 静默跳过会让人以为"这些单本来就没有实例"。
 			logx.Ctx(ctx).Warn("扫故障实例信息失败，该行徽标将缺失", "err", err, "incident", id)
@@ -73,6 +74,7 @@ func (s *Server) fetchIncidentBadges(ctx context.Context, incIDs []string) (map[
 			// dims 解析失败同样不致命（无维度时 InstanceTitle 会走"无维度"分支）。
 			_ = json.Unmarshal(dims, &it.Dims)
 		}
+		it.RuleName = s.ruleNameOrID(ctx, it.RuleID)
 		info[id] = it
 	}
 	if err := rows.Err(); err != nil {
@@ -104,8 +106,8 @@ func badgeFrom(id string, it incidentBadgeInfo) IncidentBadge {
 		sibling = 0
 	}
 	return NewIncidentBadge(id,
-		InstanceTitle(it.Class, it.AnchorLevel, it.Dims),
-		it.Class, it.Status, sibling, it.Severity)
+		InstanceTitle(it.RuleName, it.AnchorLevel, it.Dims),
+		it.RuleName, it.Status, sibling, it.Severity)
 }
 
 // withIncidentBadges 把徽标挂到列表行上（无徽标的行保持 Incident 为 nil）。

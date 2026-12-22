@@ -76,7 +76,7 @@ const SEVERITY_CLS = { S1: 'bad', S2: 'warn', S3: 'idle', S4: 'idle' };
 // 实例状态 → 胶囊配色。open 用 warn 而不是 bad：实例"开着"本身不是错误，
 // 真正要抢眼的是"还在响"（那个由 label 里的级别 + 告警列表达）。
 const INCIDENT_CLS = { open: 'warn', resolved: 'ok', closed: 'idle' };
-// 故障树的类别中文名不再由前端维护：后端 FaultClassLabel 下发 fault_class_label，
+// ADR 0003：锚点规则名由后端下发 anchor_rule_name，
 // 列表徽标与详情块都直接读它（PRD 02 §0 #11：一份判据只留一处实现）。
 
 const statusOf = (s) => STATUS[s] || { label: s, cls: 'idle' };
@@ -647,7 +647,7 @@ watch(
                 <template v-if="t.incident">
                   <span class="pill" :class="INCIDENT_CLS[t.incident.status] || 'idle'"
                         :title="t.incident.title">
-                    {{ t.incident.class_label || '未判定类别' }}
+                    {{ t.incident.rule_label || '未判定规则' }}
                   </span>
                   <div v-if="t.incident.label" class="cell-sub">{{ t.incident.label }}</div>
                 </template>
@@ -699,7 +699,7 @@ watch(
         <div v-else-if="incErr" class="dnote warn">{{ incErr }}</div>
         <template v-else-if="incident">
           <div class="inline mb-2">
-            <span class="pill idle">{{ incident.fault_class || '未判定类别' }}</span>
+            <span class="pill idle">{{ incident.anchor_rule_name || incident.anchor_rule_id || '未判定规则' }}</span>
             <span v-if="incident.scope" class="pill idle">{{ incident.scope }}</span>
             <span class="pill idle">{{ incident.alert_count }} 条告警</span>
             <span v-if="incident.status !== 'open'" class="pill ok">已恢复</span>
@@ -805,12 +805,6 @@ watch(
         <div v-else-if="detail.flap_count" class="tiny">
           冷却期内已压下 {{ detail.flap_count }} 次（未重开）
         </div>
-      </div>
-
-      <div v-if="detail.fault_class" class="dsec">
-        <h3>故障类别<span class="tiny">规则树按整单求值</span></h3>
-        <div><span class="pill idle">{{ detail.fault_class_label || detail.fault_class || '未判定' }}</span></div>
-        <div v-if="detail.fault_runbook" class="tiny">处置建议：{{ detail.fault_runbook }}</div>
       </div>
 
       <!-- 重启次数与分布（US-204）：与实例页共用同一个组件，
@@ -1120,7 +1114,7 @@ watch(
           <h3>拆出故障实例</h3>
           <div class="mb">
             <p class="tiny">
-              把这张单从「{{ incident?.fault_class || '当前实例' }}」里拆出来。拆完之后：
+              把这张单从「{{ incident?.anchor_rule_name || incident?.anchor_rule_id || '当前实例' }}」里拆出来。拆完之后：
               它不再参与本实例的关联、升级与通知；
               <b>同一告警（指纹）不会再被并回这个实例</b>，所以不会出现"拆完又自己回去"。
             </p>

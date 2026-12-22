@@ -23,11 +23,12 @@ import (
 
 	"github.com/haobinfei/ops-hub/internal/iac/cloudauth"
 
+	"github.com/haobinfei/ops-hub/internal/core/alertkind"
 	"github.com/haobinfei/ops-hub/internal/core/audit"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/incident"
 	"github.com/haobinfei/ops-hub/internal/core/notify"
+	"github.com/haobinfei/ops-hub/internal/core/rules"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/iac"
 	"github.com/haobinfei/ops-hub/internal/iac/artifact"
@@ -84,11 +85,11 @@ type Server struct {
 	effiProject string
 	dCache      deliveryCache
 	aMetrics    alertMetricsCache
-	rCache      rulesCache
 	audit       *audit.Recorder
 	authz       *authz.Engine
 	groups      *authz.Store
-	faultTree   *faulttree.Resolver
+	rules       *rules.Store
+	ruleCatalog *rules.Catalog
 	incidents   *incident.Store
 	notifier    *notify.Dispatcher
 	// 通知接收地址（一线 / 研发两个群），由配置注入，供 dispatchNotify 用。
@@ -117,17 +118,17 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	ft := faulttree.NewResolver(pool)
+	auditRec := audit.New(pool)
+	ruleStore := rules.NewStore(pool, auditRec)
+	ruleCatalog := rules.NewCatalog(ruleStore)
 	// 归属判定（方案 B）：默认开启；INCIDENTS_ENABLED=false 时回到旧的
 	// findHost 路径 —— 灰度期间发现合并有问题，改环境变量重启即可回退。
 	//
-	// 事件窗从 faulttree 注入（US-503）：窗口只能有一处定义，incident 包
-	// 对 faulttree 零依赖（要保持可单测、可回放），所以由这里把常量喂过去。
-	// 漏了这一行的话，事件型告警会退回 DefaultEventWindow 那个回退值 ——
-	// 数值当前恰好相同，但两边改一处就会静默分叉。
-	incStore := incident.NewStore(pool, ft).
-		WithEventWindow(faulttree.EventWindow)
-	tsBuilder := ticket.NewStore(pool).WithFaultTree(ft).WithSilences(ticket.NewSilenceResolver(pool))
+	// 事件窗从 alertkind 注入（US-503）：窗口只能有一处定义，incident 包
+	// 保持可单测、可回放，所以由这里把常量喂过去。
+	incStore := incident.NewStore(pool, ruleCatalog).
+		WithEventWindow(alertkind.EventWindow)
+	tsBuilder := ticket.NewStore(pool).WithRules(ruleCatalog).WithSilences(ticket.NewSilenceResolver(pool))
 	if envOr("INCIDENTS_ENABLED", "true") != "false" {
 		tsBuilder = tsBuilder.WithIncidents(incidentAdapter{incStore})
 	}
@@ -140,12 +141,13 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		vm:          newVMClient(os.Getenv("VICTORIAMETRICS_URL")),
 		gl:          newGitlabClient(os.Getenv("GITLAB_URL"), os.Getenv("GITLAB_TOKEN")),
 		effiProject: envOr("EFFI_PROJECT_ID", "9"),
-		audit:       audit.New(pool),
+		audit:       auditRec,
 		authz:       engine,
 		groups:      as,
-		faultTree:   ft,
+		rules:       ruleStore,
+		ruleCatalog: ruleCatalog,
 		incidents:   incStore,
-		rca:         rca.New(pool, ts, rcaConfig()),
+		rca:         rca.New(pool, ts, rcaConfig(ruleCatalog)),
 		// 模型建议：生成器不可用时（HOLMES_URL 空）传 nil，
 		// Service.CanGenerate() 为 false，页面把生成按钮置灰并说明原因。
 		// **列表与采纳不受影响** —— 已生成的建议还等着人看。
@@ -198,10 +200,9 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 // 保证下游日志能带上 request_id（见 middleware.go）。
 func (s *Server) Handler() http.Handler { return withRequestLog(s.mux) }
 
-// Start 启动后台任务（租约回收、按单求值、过期待办回收）。ctx 取消即停止。
+// Start 启动后台任务（租约回收、过期待办回收）。ctx 取消即停止。
 func (s *Server) Start(ctx context.Context) {
 	s.startReaper(ctx)
-	s.startFaultEval(ctx)
 	s.startIncidentExpire(ctx)
 	s.startFactEndSweep(ctx)
 	s.startScopeUpdateSweep(ctx)
@@ -337,19 +338,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/teams/{id}/members", s.handleAddTeamMember)
 	s.mux.HandleFunc("DELETE /api/v1/teams/{id}/members/{user_id}", s.handleRemoveTeamMember)
 
-	// 故障树（分类 + 因果边）。读要登录，写要 iam:manage。
-	s.mux.HandleFunc("GET /api/v1/fault-tree", s.handleFaultTree)
-	s.mux.HandleFunc("PUT /api/v1/fault-tree/classes/{id}", s.requireIAMManage(s.faultTree.HandleUpsertClass))
-	s.mux.HandleFunc("PUT /api/v1/fault-tree/edges", s.requireIAMManage(s.faultTree.HandleUpsertEdge))
-	s.mux.HandleFunc("DELETE /api/v1/fault-tree/edges/{from}/{to}", s.requireIAMManage(s.faultTree.HandleDeleteEdge))
-	s.mux.HandleFunc("PUT /api/v1/fault-tree/rules", s.requireIAMManage(s.faultTree.HandleUpsertRule))
-	s.mux.HandleFunc("DELETE /api/v1/fault-tree/rules/{pattern}", s.requireIAMManage(s.faultTree.HandleDeleteRule))
+	// 规则中心（ADR 0003）：/api/v1/rules 系列。读要 alert:read，写要 alert:write。
+	s.registerRuleRoutes()
 
-	// 配置管理页（PRD 05 #17 / M6）：分支 / 排查手册 / 维度回退链。
-	// 读只要求登录（页面要渲染），写要求 iam:manage —— 与故障树页同一口径。
-	s.mux.HandleFunc("GET /api/v1/config/branches", s.handleListBranches)
-	s.mux.HandleFunc("PUT /api/v1/config/branches/{id}", s.handleSaveBranch)
-	s.mux.HandleFunc("DELETE /api/v1/config/branches/{id}", s.handleDeleteBranch)
+	// 配置管理页（PRD 05 #17 / M6）：排查手册 / 维度回退链。
+	// 读只要求登录（页面要渲染），写要求 iam:manage —— 与规则中心同档。
 	s.mux.HandleFunc("GET /api/v1/config/playbooks", s.handleListPlaybooks)
 	s.mux.HandleFunc("PUT /api/v1/config/playbooks", s.handleSavePlaybook)
 	s.mux.HandleFunc("DELETE /api/v1/config/playbooks/{name}", s.handleDeletePlaybook)

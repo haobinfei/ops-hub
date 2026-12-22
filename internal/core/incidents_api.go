@@ -22,21 +22,18 @@ import (
 )
 
 type incidentView struct {
-	ID         string `json:"id"`
-	FaultClass string `json:"fault_class"`
-	// FaultClassLabel 是类别中文名，由 FaultClassLabel() 下发。
-	//
-	// 前端此前在 Alert.vue 与 Tickets.vue 各自硬编码了一张表 —— 同一个类别
-	// 两个页面叫法不同，只是时间问题（PRD 02 §0 #11）。
-	FaultClassLabel string            `json:"fault_class_label,omitempty"`
-	AnchorLevel     string            `json:"anchor_level"`
-	Dims            map[string]string `json:"dims"`
-	Scope           string            `json:"scope"`
-	Status          string            `json:"status"`
-	AlertCount      int               `json:"alert_count"`
-	OpenedAt        time.Time         `json:"opened_at"`
-	UpdatedAt       time.Time         `json:"updated_at"`
-	ResolvedAt      *time.Time        `json:"resolved_at,omitempty"`
+	ID string `json:"id"`
+	// AnchorRuleID / AnchorRuleName 是锚点规则 id 与当前显示名。
+	AnchorRuleID   string            `json:"anchor_rule_id"`
+	AnchorRuleName string            `json:"anchor_rule_name,omitempty"`
+	AnchorLevel    string            `json:"anchor_level"`
+	Dims           map[string]string `json:"dims"`
+	Scope          string            `json:"scope"`
+	Status         string            `json:"status"`
+	AlertCount     int               `json:"alert_count"`
+	OpenedAt       time.Time         `json:"opened_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+	ResolvedAt     *time.Time        `json:"resolved_at,omitempty"`
 	// EscalatedAt 非空 = 已升级给研发（只升一次）。
 	EscalatedAt *time.Time `json:"escalated_at,omitempty"`
 	// Escalation 是"这单会不会/已经被升级"的说明，给值班看的。
@@ -115,13 +112,13 @@ type incidentView struct {
 // 状态、告警数。不带 tickets —— 那是详情接口的事，塞进来会让列表接口
 // 为每个父额外查一次工单表。
 type linkedIncident struct {
-	ID              string `json:"id"`
-	FaultClass      string `json:"fault_class"`
-	FaultClassLabel string `json:"fault_class_label,omitempty"`
-	AnchorLevel     string `json:"anchor_level"`
-	AnchorLabel     string `json:"anchor_label,omitempty"`
-	Status          string `json:"status"`
-	AlertCount      int    `json:"alert_count"`
+	ID             string `json:"id"`
+	AnchorRuleID   string `json:"anchor_rule_id"`
+	AnchorRuleName string `json:"anchor_rule_name,omitempty"`
+	AnchorLevel    string `json:"anchor_level"`
+	AnchorLabel    string `json:"anchor_label,omitempty"`
+	Status         string `json:"status"`
+	AlertCount     int    `json:"alert_count"`
 	// TicketCount 让"这个子实例有几张单"一眼可见 —— 父的清单要能看出
 	// 它替谁承担了什么，只有一个名字不够。
 	TicketCount int `json:"ticket_count,omitempty"`
@@ -160,7 +157,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		var ackedAt *time.Time
 		var elapsed int
 		err := s.db.QueryRow(r.Context(), `
-			SELECT i.id::text, i.fault_class, i.anchor_level, i.dims, i.scope, i.status, i.alert_count,
+			SELECT i.id::text, i.anchor_rule_id, i.anchor_level, i.dims, i.scope, i.status, i.alert_count,
 			       i.opened_at, i.updated_at, i.resolved_at, i.merge_decision, i.escalated_at,
 			       i.recur_count, i.round, i.merge_back_count,
 			       COALESCE((SELECT MIN(t.severity) FROM core_tickets t
@@ -170,7 +167,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 			       GREATEST(0, EXTRACT(EPOCH FROM (now() - i.opened_at))::int),
 			       i.merge_key
 			FROM core_incidents i WHERE i.id = $1`, incID).
-			Scan(&v.ID, &v.FaultClass, &v.AnchorLevel, &dims, &v.Scope, &v.Status,
+			Scan(&v.ID, &v.AnchorRuleID, &v.AnchorLevel, &dims, &v.Scope, &v.Status,
 				&v.AlertCount, &v.OpenedAt, &v.UpdatedAt, &v.ResolvedAt, &decision,
 				&v.EscalatedAt, &v.RecurCount, &v.Round, &v.MergeBackCount,
 				&severity, &ackedAt, &elapsed, &mergeKey)
@@ -184,7 +181,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 		// 锚点标签也要下发：详情页与列表页对"同一个锚点层级"的说法必须一致，
 		// 否则同一张实例在两个页面上一个标"弱兜底"一个不标。
 		v.AnchorLabel, v.AnchorWeak = AnchorLabel(v.AnchorLevel)
-		v.FaultClassLabel = FaultClassLabel(v.FaultClass)
+		v.AnchorRuleName = s.ruleNameOrID(r.Context(), v.AnchorRuleID)
 		v.IsResource = incident.IsResourceKey(mergeKey, v.Scope)
 		s.fillIncidentLinks(r.Context(), &v)
 		// 重启汇总（US-204）：从**该实例下所有单**的事件去重统计。
@@ -229,7 +226,7 @@ func (s *Server) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fillIncidentLinks(ctx context.Context, v *incidentView) {
 	// 子 → 父：我是谁的症状。
 	if rows, err := s.db.Query(ctx, `
-		SELECT p.id::text, p.fault_class, p.anchor_level, p.status, p.alert_count,
+		SELECT p.id::text, p.anchor_rule_id, p.anchor_level, p.status, p.alert_count,
 		       COALESCE(tt.ticket_count, 0)
 		FROM core_incident_links l
 		JOIN core_incidents p ON p.id = l.parent_id
@@ -241,12 +238,12 @@ func (s *Server) fillIncidentLinks(ctx context.Context, v *incidentView) {
 		ORDER BY p.opened_at`, v.ID); err != nil {
 		logx.Ctx(ctx).Warn("读取父实例失败，页面将不显示共同根因", "err", err, "incident", v.ID)
 	} else {
-		v.Parents = scanLinked(rows)
+		v.Parents = s.scanLinked(ctx, rows)
 	}
 
 	// 父 → 子：我影响了谁。这是"10 个症状 = 1 个根因"的那一半。
 	if rows, err := s.db.Query(ctx, `
-		SELECT c.id::text, c.fault_class, c.anchor_level, c.status, c.alert_count,
+		SELECT c.id::text, c.anchor_rule_id, c.anchor_level, c.status, c.alert_count,
 		       COALESCE(tt.ticket_count, 0)
 		FROM core_incident_links l
 		JOIN core_incidents c ON c.id = l.child_id
@@ -258,7 +255,7 @@ func (s *Server) fillIncidentLinks(ctx context.Context, v *incidentView) {
 		ORDER BY c.opened_at`, v.ID); err != nil {
 		logx.Ctx(ctx).Warn("读取子实例失败，页面将不显示受影响实例", "err", err, "incident", v.ID)
 	} else {
-		v.Children = scanLinked(rows)
+		v.Children = s.scanLinked(ctx, rows)
 	}
 
 	// 影响面只对父有意义：父自己常没有工单，直接数自己的会把"影响 10 个应用"
@@ -275,16 +272,16 @@ func (s *Server) fillIncidentLinks(ctx context.Context, v *incidentView) {
 
 // scanLinked 把关联查询结果扫成摘要列表。查询失败/扫描中断时返回已读到的部分
 // （而不是 nil）：列表上少几行比整块消失好定位。
-func scanLinked(rows pgx.Rows) []linkedIncident {
+func (s *Server) scanLinked(ctx context.Context, rows pgx.Rows) []linkedIncident {
 	defer rows.Close()
 	out := make([]linkedIncident, 0, 4)
 	for rows.Next() {
 		var l linkedIncident
-		if err := rows.Scan(&l.ID, &l.FaultClass, &l.AnchorLevel, &l.Status,
+		if err := rows.Scan(&l.ID, &l.AnchorRuleID, &l.AnchorLevel, &l.Status,
 			&l.AlertCount, &l.TicketCount); err != nil {
 			return out
 		}
-		l.FaultClassLabel = FaultClassLabel(l.FaultClass)
+		l.AnchorRuleName = s.ruleNameOrID(ctx, l.AnchorRuleID)
 		l.AnchorLabel, _ = AnchorLabel(l.AnchorLevel)
 		out = append(out, l)
 	}
@@ -335,7 +332,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 		// 权限矩阵里没有"按团队管故障实例"这一层（告警层已去团队，见 PRD 02 §0 #9），
 		// 所以这里不做团队过滤 —— 但**必须记下这件事**，别让后来人以为漏了。
 		rows, err := s.db.Query(r.Context(), `
-			SELECT i.id::text, i.fault_class, i.anchor_level, i.dims, i.scope, i.status,
+			SELECT i.id::text, i.anchor_rule_id, i.anchor_level, i.dims, i.scope, i.status,
 			       i.alert_count, i.opened_at, i.updated_at, i.resolved_at, i.merge_decision,
 			       i.escalated_at, i.split_count, i.anchor_up_count,
 			       i.recur_count, i.round, i.merge_back_count,
@@ -375,7 +372,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 			var acked bool
 			var elapsed int
 			var mergeKey string
-			if err := rows.Scan(&v.ID, &v.FaultClass, &v.AnchorLevel, &dims, &v.Scope,
+			if err := rows.Scan(&v.ID, &v.AnchorRuleID, &v.AnchorLevel, &dims, &v.Scope,
 				&v.Status, &v.AlertCount, &v.OpenedAt, &v.UpdatedAt, &v.ResolvedAt, &decision,
 				&v.EscalatedAt, &v.SplitCount, &v.AnchorUpCount,
 				&v.RecurCount, &v.Round, &v.MergeBackCount,
@@ -399,7 +396,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 			// 把判急的**结论**下发，而不是让前端照着 escalation 再推一遍。
 			v.Urgent = row.Urgent()
 			v.AnchorLabel, v.AnchorWeak = AnchorLabel(v.AnchorLevel)
-			v.FaultClassLabel = FaultClassLabel(v.FaultClass)
+			v.AnchorRuleName = s.ruleNameOrID(r.Context(), v.AnchorRuleID)
 			// 列表上也要能看出"这行是共同根因"。判据与通知层同一个函数 ——
 			// 前端按 anchor_level=='dep' 自己推的话，与引擎的
 			// scope=global 那一支就漂了。

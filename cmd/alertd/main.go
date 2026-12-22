@@ -12,8 +12,8 @@
 //	VICTORIAMETRICS_URL   含 /select/N/prometheus 前缀
 //	LOKI_URL              可选，没有 loki 规则时不必给
 //	REDIS_ADDR            默认 redis-master.redis.svc:6379
-//	ALERT_RULES_DIR       默认 /etc/alerts
 //	ALERT_INTERVAL        默认 30s
+//	ALERT_RELOAD_INTERVAL 轮询规则 active_version 的周期，默认 30s
 //	SHARD_TOTAL           副本数，默认 1（不分片）
 //	DRY_RUN=1             只打日志不建单
 package main
@@ -32,7 +32,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/haobinfei/ops-hub/internal/alertengine"
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/rules"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/db"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
@@ -47,7 +47,6 @@ func main() {
 	if dsn == "" {
 		logx.Fatal("DATABASE_URL 未设置")
 	}
-	rulesDir := env("ALERT_RULES_DIR", "/etc/alerts")
 	vmURL := os.Getenv("VICTORIAMETRICS_URL")
 	if vmURL == "" {
 		logx.Fatal("VICTORIAMETRICS_URL 未设置")
@@ -68,13 +67,37 @@ func main() {
 		logx.Fatalf("迁移失败: %v", err)
 	}
 
-	rules, err := alertengine.LoadRules(rulesDir)
-	if err != nil {
-		logx.Fatalf("加载规则失败（%s）: %v", rulesDir, err)
+	ruleStore := rules.NewStore(pool, nil)
+	ruleCatalog := rules.NewCatalog(ruleStore)
+	// 读取库里的生效版本（DB 是唯一真相源；不再挂载规则目录）。
+	loadActive := func() (int, []alertengine.Rule, error) {
+		v, err := ruleStore.ActiveVersion(ctx)
+		if err != nil {
+			return 0, nil, err
+		}
+		if v == 0 {
+			return 0, nil, nil
+		}
+		snap, err := ruleStore.LoadRelease(ctx, v)
+		if err != nil {
+			return v, nil, err
+		}
+		rr, ee := snap.EngineRules()
+		if err := alertengine.ValidateRules(rr, ee); err != nil {
+			return v, nil, err
+		}
+		return v, rr, nil
 	}
-	logx.Info("规则已加载", "count", len(rules))
+	activeVersion, ruleList, err := loadActive()
+	if err != nil {
+		logx.Fatalf("加载生效规则失败: %v", err)
+	}
+	if activeVersion == 0 {
+		logx.Warn("尚无生效规则版本（active_version=0），等待规则发布")
+	}
+	logx.Info("规则已加载", "count", len(ruleList), "version", activeVersion)
 	// 指纹不稳定的规则每次重建都会新建工单，必须在启动时就拦住
-	for _, w := range alertengine.CheckFingerprintStability(rules) {
+	for _, w := range alertengine.CheckFingerprintStability(ruleList) {
 		logx.Warn("规则配置警告", "detail", w)
 	}
 
@@ -94,7 +117,7 @@ func main() {
 		logx.Warn("DRY_RUN 模式：只打日志，不建单")
 	} else {
 		cs := alertengine.NewCoreSink(ticket.NewStore(pool).
-			WithFaultTree(faulttree.NewResolver(pool)).
+			WithRules(ruleCatalog).
 			// 默认关闭：跨团队找证据宿主会把业务告警并进 infra 单。
 			WithCrossTeamEvidence(os.Getenv("EVIDENCE_CROSS_TEAM") == "true").
 			WithSilences(ticket.NewSilenceResolver(pool)))
@@ -109,6 +132,7 @@ func main() {
 	}
 
 	mc := alertengine.NewMetrics()
+	mc.SetActiveVersion(activeVersion)
 	eng := &alertengine.Engine{
 		VM:       alertengine.NewVMClient(vmURL),
 		Loki:     lokiCli,
@@ -118,7 +142,7 @@ func main() {
 		Interval: interval,
 		Metrics:  mc,
 	}
-	eng.Reload(rules)
+	eng.Reload(ruleList)
 	logx.Info("开始评估", "shard", eng.Shard.Index, "shards", total, "interval", interval)
 
 	// 启动对账：先让页面和状态对齐，再开始产生新状态。
@@ -161,22 +185,43 @@ func main() {
 		}
 	}()
 
-	// 规则热加载：ConfigMap 更新后 kubelet 同步挂载点约 60 秒，
-	// 这里每 60 秒重读一次目录，改规则不需要重启 Pod。
+	// 生效传播：每 30 秒查一次 active_version，变了才拉快照校验后重载；
+	// 校验/读取失败保留上一份有效规则并打点，绝不半加载。
 	go func() {
-		t := time.NewTicker(60 * time.Second)
+		reloadEvery := envDur("ALERT_RELOAD_INTERVAL", 30*time.Second)
+		if reloadEvery <= 0 {
+			reloadEvery = 30 * time.Second
+		}
+		t := time.NewTicker(reloadEvery)
 		defer t.Stop()
+		cur := activeVersion
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				rules, err := alertengine.LoadRules(rulesDir)
+				v, err := ruleStore.ActiveVersion(ctx)
 				if err != nil {
-					logx.Error("规则重载失败，保留上一份有效配置", "err", err)
+					logx.Error("检查规则生效版本失败，保留上一份有效配置", "err", err)
 					continue
 				}
-				eng.Reload(rules)
+				if v == cur {
+					continue
+				}
+				snap, err := ruleStore.LoadRelease(ctx, v)
+				if err != nil {
+					logx.Error("规则重载失败，保留上一份有效配置", "version", v, "err", err)
+					continue
+				}
+				rr, ee := snap.EngineRules()
+				if err := alertengine.ValidateRules(rr, ee); err != nil {
+					logx.Error("规则重载校验失败，保留上一份有效配置", "version", v, "err", err)
+					continue
+				}
+				eng.Reload(rr)
+				mc.SetActiveVersion(v)
+				cur = v
+				logx.Info("规则已重载", "version", v, "count", len(rr))
 			}
 		}
 	}()

@@ -17,7 +17,7 @@ func (r repelStub) Repelled(_ context.Context, fingerprint, incidentID string) b
 func baseIncident() Incident {
 	return Incident{
 		ID:          "inc-1",
-		Class:       "db_conn",
+		RuleID:      "db_conn",
 		AnchorLevel: "cluster",
 		Dims:        map[string]string{"cluster": "c1"},
 		MergeKey:    "cluster:c1|db_conn",
@@ -30,7 +30,7 @@ func baseIncident() Incident {
 
 func firingAlert() Alert {
 	return Alert{
-		Class:       "timeout",
+		RuleID:      "timeout",
 		Dims:        map[string]string{"cluster": "c1"},
 		Scope:       "cluster:c1",
 		At:          time.Now(),

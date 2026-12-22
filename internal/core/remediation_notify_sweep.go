@@ -198,14 +198,14 @@ func (s *Server) remediationRootName(ctx context.Context, n rca.RemediationNotic
 		var class, anchor string
 		var dimsRaw []byte
 		if err := s.db.QueryRow(ctx, `
-			SELECT COALESCE(fault_class, ''), COALESCE(anchor_level, ''), dims
+			SELECT COALESCE(anchor_rule_id, ''), COALESCE(anchor_level, ''), dims
 			FROM core_incidents WHERE id = $1::uuid`, n.IncidentID).
 			Scan(&class, &anchor, &dimsRaw); err != nil {
 			logx.Ctx(ctx).Warn("读故障实例标题失败，通知改用通用标题",
 				"err", err, "incident", n.IncidentID, "finding", n.FindingID)
 			return "一次故障实例自愈"
 		}
-		if title := InstanceTitle(class, anchor, decodeDims(dimsRaw)); title != "" {
+		if title := s.instanceTitle(ctx, class, anchor, decodeDims(dimsRaw)); title != "" {
 			return title
 		}
 		return "一次故障实例自愈"

@@ -53,7 +53,7 @@ func (s *Server) startEscalationSweep(ctx context.Context) {
 // escalationCandidate 是一个待判定的实例。
 type escalationCandidate struct {
 	ID          string
-	Class       string
+	RuleID      string
 	Title       string
 	OpenedAt    time.Time
 	Severity    string
@@ -106,11 +106,11 @@ func (s *Server) escalate(ctx context.Context, c escalationCandidate) {
 	}
 	// 标题用 InstanceTitle，与 firing / 恢复 / 收口同源；c.Title 仅作缺维度时的兜底
 	// （历史实例可能还没落 dims，InstanceTitle 仍能给出「类别（锚点无维度）」）。
-	title := InstanceTitle(c.Class, c.AnchorLevel, c.Dims)
-	if strings.TrimSpace(title) == "" || c.Class == "" {
+	title := s.instanceTitle(ctx, c.RuleID, c.AnchorLevel, c.Dims)
+	if strings.TrimSpace(title) == "" || c.RuleID == "" {
 		title = c.Title
 	}
-	s.notifyEscalated(ctx, c.ID, title, c.Class, apps)
+	s.notifyEscalated(ctx, c.ID, title, c.RuleID, apps)
 
 	if err := s.markEscalated(ctx, c.ID); err != nil {
 		logx.Ctx(ctx).Error("标记升级失败（下轮会重复发，去重会兜住）", "err", err, "incident", c.ID)
@@ -138,7 +138,7 @@ func (s *Server) escalate(ctx context.Context, c escalationCandidate) {
 // 还开着的症状实例会永远不升级，那是静默失效。
 func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidate, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT i.id::text, i.fault_class, i.anchor_level, i.dims, i.opened_at,
+		SELECT i.id::text, i.anchor_rule_id, i.anchor_level, i.dims, i.opened_at,
 		       COALESCE(
 		           (SELECT MIN(t.severity) FROM core_tickets t
 		            WHERE t.incident_id = i.id AND t.status IN ('open','in_progress')),
@@ -149,7 +149,7 @@ func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidat
 		       COALESCE(
 		           (SELECT t.title FROM core_tickets t
 		            WHERE t.incident_id = i.id ORDER BY t.created_at LIMIT 1),
-		           i.fault_class) AS title
+		           i.anchor_rule_id) AS title
 		FROM core_incidents i
 		WHERE i.status = 'open'
 		  AND i.escalated_at IS NULL
@@ -167,7 +167,7 @@ func (s *Server) escalationCandidates(ctx context.Context) ([]escalationCandidat
 	for rows.Next() {
 		var c escalationCandidate
 		var dims []byte
-		if err := rows.Scan(&c.ID, &c.Class, &c.AnchorLevel, &dims, &c.OpenedAt, &c.Severity,
+		if err := rows.Scan(&c.ID, &c.RuleID, &c.AnchorLevel, &dims, &c.OpenedAt, &c.Severity,
 			&c.AckedAt, &c.EscalatedAt, &c.Title); err != nil {
 			return nil, err
 		}

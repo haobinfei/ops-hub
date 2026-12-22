@@ -26,7 +26,6 @@ type TicketAlert struct {
 	Status      string    `json:"status"`
 	Value       float64   `json:"value"`
 	Role        string    `json:"role"`
-	FaultClass  string    `json:"fault_class"`
 	FirstSeen   time.Time `json:"first_seen"`
 	LastSeen    time.Time `json:"last_seen"`
 
@@ -48,7 +47,7 @@ type TicketAlert struct {
 
 // alertCols 是 TicketAlert 的列清单。工单级与实例级共用，避免两套 scan 漂移。
 const alertCols = `fingerprint, rule_id, rule_name, app_id, app_service, status, value,
-		       role, fault_class, first_seen, last_seen,
+		       role, first_seen, last_seen,
 		       severity, target, labels, fired_at, recovered_at,
 		       rule_for_seconds, rule_note, symptom_started_at, symptom_source`
 
@@ -60,7 +59,7 @@ func scanAlerts(rows pgx.Rows) ([]TicketAlert, error) {
 		var a TicketAlert
 		var labels []byte
 		if err := rows.Scan(&a.Fingerprint, &a.RuleID, &a.RuleName, &a.AppID, &a.AppService,
-			&a.Status, &a.Value, &a.Role, &a.FaultClass, &a.FirstSeen, &a.LastSeen,
+			&a.Status, &a.Value, &a.Role, &a.FirstSeen, &a.LastSeen,
 			&a.Severity, &a.Target, &labels, &a.FiredAt, &a.RecoveredAt,
 			&a.RuleForSeconds, &a.RuleNote, &a.SymptomStartedAt, &a.SymptomSource); err != nil {
 			return nil, err

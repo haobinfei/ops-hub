@@ -252,7 +252,7 @@ func TestTargetIsDerivedFromPayload(t *testing.T) {
 	}{
 		{KindPlaybookDraft, Payload{"name": "PG 慢"}, "PG 慢"},
 		{KindRuleMapping, Payload{"pattern": "serving*"}, "serving*"},
-		{KindBranchCondition, Payload{"fault_class": "node"}, "node"},
+		{KindBranchCondition, Payload{"rule_id": "node"}, "node"},
 		{KindEdgeMining, Payload{"from": "node", "to": "service"}, "node>service"},
 		{KindVerdictAction, Payload{"ticket_id": "t1", "action": "tune_threshold"}, "t1:tune_threshold"},
 		{KindFalsePositive, Payload{"rule_name": "r1"}, "r1"},

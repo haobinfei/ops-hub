@@ -486,14 +486,14 @@ func (s *Server) splitTicket(ctx context.Context, t *ticket.Ticket, note, by, by
 	//    也算"这件事结束了"，与关单是同一个终点的两条路。captured 用来
 	//    在事务外拼实例名 —— 只查了 status='open' 的才真发生状态转换
 	//    （已 resolved 的空实例被拆空同样是收口，下面一并接住）。
-	var closedClass, closedAnchor string
+	var closedRule, closedAnchor string
 	var closedDims []byte
 	closedNow := false
 	if plan.CloseIncident {
 		err := tx.QueryRow(ctx, `
 			UPDATE core_incidents SET status='closed', closed_at=now(), updated_at=now()
 			WHERE id = $1::uuid AND status IN ('open','resolved')
-			RETURNING fault_class, anchor_level, dims`, incID).Scan(&closedClass, &closedAnchor, &closedDims)
+			RETURNING anchor_rule_id, anchor_level, dims`, incID).Scan(&closedRule, &closedAnchor, &closedDims)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			// 已经是 closed（并发拆/关）→ 不重复发
@@ -522,7 +522,7 @@ func (s *Server) splitTicket(ctx context.Context, t *ticket.Ticket, note, by, by
 	}
 	if closedNow {
 		// 事务已提交才发通知：通知失败不能把已拆出的单打回去。
-		s.notifyClosed(ctx, incID, InstanceTitle(closedClass, closedAnchor, decodeDims(closedDims)), closedClass)
+		s.notifyClosed(ctx, incID, s.instanceTitle(ctx, closedRule, closedAnchor, decodeDims(closedDims)), closedRule)
 	}
 	return &splitResult{
 		TicketID: t.ID, IncidentID: incID, Fingerprints: fps,
@@ -723,7 +723,7 @@ func (s *Server) canWriteIncident(r *http.Request, id *Identity, incidentID stri
 // 由调用方按 MergeBackRefuseNoTicketKey 拒绝 —— 不能"算不出来就放行"。
 func (s *Server) ticketMergeKeyTx(ctx context.Context, tx pgx.Tx, ticketID string) (string, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT rule_name, COALESCE(target, ''), COALESCE(labels::text, '{}'), COALESCE(fault_class, '')
+		SELECT rule_name, COALESCE(target, ''), COALESCE(labels::text, '{}'), COALESCE(rule_id, '')
 		FROM core_ticket_alerts
 		WHERE ticket_id = $1::uuid
 		ORDER BY (role = 'root') DESC, first_seen ASC`, ticketID)
@@ -732,24 +732,19 @@ func (s *Server) ticketMergeKeyTx(ctx context.Context, tx pgx.Tx, ticketID strin
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var ruleName, target, labelsJSON, class string
-		if err := rows.Scan(&ruleName, &target, &labelsJSON, &class); err != nil {
+		var ruleName, target, labelsJSON, ruleID string
+		if err := rows.Scan(&ruleName, &target, &labelsJSON, &ruleID); err != nil {
 			return "", err
 		}
 		labels := map[string]string{}
 		if err := json.Unmarshal([]byte(labelsJSON), &labels); err != nil {
 			labels = map[string]string{}
 		}
-		// fault_class 落库时是 faulttree.Route 的结论；存量数据可能为空
-		// （当时没配故障树），此时补查一次 Route，不要拿空 class 去算键。
-		if strings.TrimSpace(class) == "" && s.faultTree != nil {
-			class = s.faultTree.Classify(ctx, ruleName)
-		}
 		ident := ticket.IdentityOfRow(ticket.KeyedAlert{
-			RuleName: ruleName, Target: target, Labels: labels, Class: class,
+			RuleName: ruleName, Target: target, Labels: labels, Class: ruleID,
 		})
 		if key := incident.MergeKeyOf(incident.Alert{
-			Class: ident.Class, Dims: ident.Dims, Scope: ident.Scope, Dep: ident.Dep,
+			RuleID: ident.Class, Dims: ident.Dims, Scope: ident.Scope, Dep: ident.Dep,
 		}); key != "" {
 			return key, nil
 		}

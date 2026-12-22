@@ -302,9 +302,9 @@ func TestBuildSubscriptionRow(t *testing.T) {
 	opened := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	now := opened.Add(90 * time.Minute)
 	my := []AffectedItem{{Kind: "namespace", Value: "my-ns"}}
-	r := BuildSubscriptionRow("i1", "dependency", IncidentOpen, "S1", opened, nil, now, my, "t1", "T-001", true)
-	if r.ClassLabel != "依赖" {
-		t.Fatalf("应下发类别中文名，得到 %q", r.ClassLabel)
+	r := BuildSubscriptionRow("i1", "dependency", "PG 连接数打满", IncidentOpen, "S1", opened, nil, now, my, "t1", "T-001", true)
+	if r.AnchorRuleName != "PG 连接数打满" {
+		t.Fatalf("应下发锚点规则名，得到 %q", r.AnchorRuleName)
 	}
 	if r.StatusLabel != "还在受影响" {
 		t.Fatalf("应下发状态说法，得到 %q", r.StatusLabel)
@@ -323,9 +323,9 @@ func TestBuildSubscriptionRow(t *testing.T) {
 	if r.ActionsNote != "" {
 		t.Fatalf("能操作时不该给解释文案，得到 %q", r.ActionsNote)
 	}
-	// FaultClass 原始 id 也要留着：前端按类别取图标时用它
-	if r.FaultClass != "dependency" {
-		t.Fatalf("应保留原始类别 id，得到 %q", r.FaultClass)
+	// AnchorRuleID 原始 id 也要留着
+	if r.AnchorRuleID != "dependency" {
+		t.Fatalf("应保留锚点规则 id，得到 %q", r.AnchorRuleID)
 	}
 	// 落点要下发：US-301 的时间线与 US-302 的申请接手都靠它
 	if r.TicketID != "t1" || r.TicketCode != "T-001" {
@@ -337,7 +337,7 @@ func TestBuildSubscriptionRow(t *testing.T) {
 // 反过来（行没了）会让研发以为"我的 app 没受影响"。
 func TestBuildSubscriptionRowWithoutTicketKeepsRow(t *testing.T) {
 	opened := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	r := BuildSubscriptionRow("i1", "dependency", IncidentOpen, "S1",
+	r := BuildSubscriptionRow("i1", "dependency", "PG 连接数打满", IncidentOpen, "S1",
 		opened, nil, opened.Add(time.Minute), nil, "", "", true)
 	if r.IncidentID != "i1" {
 		t.Fatal("没有落点单时行仍要保留")
@@ -356,7 +356,7 @@ func TestBuildSubscriptionRowWithoutTicketKeepsRow(t *testing.T) {
 // 若不看这一维就会拿到一个点了 403 的按钮。
 func TestBuildSubscriptionRowWithoutWritePermission(t *testing.T) {
 	opened := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	r := BuildSubscriptionRow("i1", "dependency", IncidentOpen, "S1",
+	r := BuildSubscriptionRow("i1", "dependency", "PG 连接数打满", IncidentOpen, "S1",
 		opened, nil, opened.Add(time.Minute), nil, "t1", "T-001", false)
 	if r.TicketID == "" {
 		t.Fatal("行仍要保留落点（看时间线不需要写权限）")

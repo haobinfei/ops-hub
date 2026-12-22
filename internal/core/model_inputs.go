@@ -21,14 +21,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/alertkind"
 	"github.com/haobinfei/ops-hub/internal/core/incident"
 	"github.com/haobinfei/ops-hub/internal/model"
 )
 
-// ruleCoOccurrence 统计与某类别**同时出现**的规则名（US-803 的输入）。
+// ruleCoOccurrence 统计与某条规则**同时出现**的规则名（US-803 的输入）。
 //
-// 口径：同一张工单里，既有关联到该类别（通过告警的 fault_class）的告警，
+// 口径：同一张工单里，既有关联到该规则（通过告警的 rule_id）的告警，
 // 又有别的规则 —— 那些规则就是"同时出现"的候选。
 //
 // 为什么不按时间窗跨单统计：跨单的共现会把"上午的磁盘满"与"下午的发布"
@@ -38,15 +38,15 @@ func (s *Server) ruleCoOccurrence(ctx context.Context, classID string) ([]model.
 		return nil, errors.New("缺少 class_id")
 	}
 	rows, err := s.db.Query(ctx, `
-		WITH tickets_of_class AS (
+		WITH tickets_of_rule AS (
 			SELECT DISTINCT a.ticket_id
 			FROM core_ticket_alerts a
-			WHERE a.fault_class = $1
+			WHERE a.rule_id = $1
 		)
 		SELECT a.rule_name, count(*) AS n
 		FROM core_ticket_alerts a
-		JOIN tickets_of_class t ON t.ticket_id = a.ticket_id
-		WHERE a.rule_name <> '' AND a.fault_class <> $1
+		JOIN tickets_of_rule t ON t.ticket_id = a.ticket_id
+		WHERE a.rule_name <> '' AND a.rule_id <> $1
 		GROUP BY a.rule_name
 		ORDER BY n DESC, a.rule_name
 		LIMIT 50`, classID)
@@ -130,7 +130,7 @@ func (s *Server) disambiguationInput(ctx context.Context, ticketID string) ([]mo
 
 // disambiguationWindowFor 按这张单涉及的规则名选候选时间窗，口径与引擎
 // linkable 对齐（incident.Engine.windowFor）：只要有事件型规则
-// （faulttree.IsEventRule）就按事件窗（20m），否则按状态窗（2h）。
+// （alertkind.IsEventRule）就按事件窗（20m），否则按状态窗（2h）。
 //
 // 判据取「任一条是事件型 → 短窗」是保守侧：事件告警本身是瞬时的，
 // 拿 2 小时去捞同键实例会把不相干的多次事件凑成候选，模型挑错的代价更直接。
@@ -139,7 +139,7 @@ func (s *Server) disambiguationInput(ctx context.Context, ticketID string) ([]mo
 // rule_name 非空 过滤，不另写一份 SQL —— 两份口径迟早会漂）。
 func disambiguationWindowFor(ruleNames []string) time.Duration {
 	for _, n := range ruleNames {
-		if faulttree.IsEventRule(n) {
+		if alertkind.IsEventRule(n) {
 			return incident.DefaultEventWindow
 		}
 	}
@@ -235,16 +235,16 @@ func (s *Server) falsePositiveInput(ctx context.Context, ruleName string) (model
 	return in, nil
 }
 
-// edgeInput 取 US-807 的输入：类别共现 + 已采纳根因 + 已有边。
+// edgeInput 取 US-807 的输入：规则共现 + 已采纳根因 + 已有规则级边。
 func (s *Server) edgeInput(ctx context.Context) (model.EdgeInput, error) {
-	snap, err := s.faultTree.Snapshot(ctx)
+	snap, _, err := s.rules.LoadActive(ctx)
 	if err != nil {
 		return model.EdgeInput{}, err
 	}
 	in := model.EdgeInput{}
-	for _, c := range snap.Classes {
-		in.ClassIDs = append(in.ClassIDs, c.ID)
-		in.ClassLabels = append(in.ClassLabels, c.Name)
+	for _, r := range snap.Rules {
+		in.ClassIDs = append(in.ClassIDs, r.ID)
+		in.ClassLabels = append(in.ClassLabels, r.Name)
 	}
 	for _, e := range snap.Edges {
 		in.Existing = append(in.Existing, e.From+">"+e.To)
@@ -269,14 +269,14 @@ func (s *Server) edgeInput(ctx context.Context) (model.EdgeInput, error) {
 // 已经是"同一次故障"的界定）。
 func (s *Server) classCoOccurrence(ctx context.Context) ([]model.ClassPair, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT a.fault_class AS fc, b.fault_class AS gc,
+		SELECT a.rule_id AS fc, b.rule_id AS gc,
 		       count(DISTINCT a.ticket_id) AS n,
 		       count(DISTINCT a.ticket_id) FILTER (WHERE a.first_seen < b.first_seen) AS a_first
 		FROM core_ticket_alerts a
 		JOIN core_ticket_alerts b
-		  ON a.ticket_id = b.ticket_id AND a.fault_class < b.fault_class
-		WHERE a.fault_class <> '' AND b.fault_class <> ''
-		GROUP BY a.fault_class, b.fault_class
+		  ON a.ticket_id = b.ticket_id AND a.rule_id < b.rule_id
+		WHERE a.rule_id <> '' AND b.rule_id <> ''
+		GROUP BY a.rule_id, b.rule_id
 		HAVING count(DISTINCT a.ticket_id) >= 3
 		ORDER BY n DESC
 		LIMIT 50`)
@@ -313,11 +313,11 @@ func (s *Server) classCoOccurrence(ctx context.Context) ([]model.ClassPair, erro
 func (s *Server) acceptedRoots(ctx context.Context) ([]model.AcceptedRoot, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT t.id::text, coalesce(t.root_cause,''),
-		       coalesce((SELECT a.fault_class FROM core_ticket_alerts a
-		                 WHERE a.ticket_id = t.id AND a.role = 'root' AND a.fault_class <> ''
+		       coalesce((SELECT a.rule_id FROM core_ticket_alerts a
+		                 WHERE a.ticket_id = t.id AND a.role = 'root' AND a.rule_id <> ''
 		                 ORDER BY a.first_seen LIMIT 1), ''),
-		       coalesce((SELECT a.fault_class FROM core_ticket_alerts a
-		                 WHERE a.ticket_id = t.id AND a.role <> 'root' AND a.fault_class <> ''
+		       coalesce((SELECT a.rule_id FROM core_ticket_alerts a
+		                 WHERE a.ticket_id = t.id AND a.role <> 'root' AND a.rule_id <> ''
 		                 ORDER BY a.first_seen LIMIT 1), '')
 		FROM core_tickets t
 		WHERE coalesce(t.root_cause,'') <> ''
@@ -383,7 +383,7 @@ func (s *Server) crossMergeInput(ctx context.Context, a, b string) (model.CrossM
 //
 // 优先用**所属实例的维度**（那是引擎判过"同一次故障"的口径：cluster/node/
 // service/namespace 四键）；历史单没有 incident_id 时退回告警上的
-// fault_class + app_service —— 能力弱一档，但**不能说成没有维度**：
+// rule_id + app_service —— 能力弱一档，但**不能说成没有维度**：
 // 前者是"真的没有"，后者是"取不到更强的那份"，混在一起模型会误判。
 // 两条路径都拼成人话，且明确标出来源。
 func (s *Server) ticketDims(ctx context.Context, ticketID string) (string, string, error) {
@@ -409,20 +409,20 @@ func (s *Server) ticketDims(ctx context.Context, ticketID string) (string, strin
 	}
 	// 没有实例：用告警上的类别与服务名兜底，并**注明来源**，
 	// 免得模型把它当成与实例维度等价的东西。
-	var class, svc string
+	var ruleID, svc string
 	if err := s.db.QueryRow(ctx, `
-		SELECT coalesce(fault_class,''), coalesce(app_service,'')
+		SELECT coalesce(rule_id,''), coalesce(app_service,'')
 		FROM core_ticket_alerts
 		WHERE ticket_id = $1
-		ORDER BY (role = 'root') DESC, first_seen LIMIT 1`, ticketID).Scan(&class, &svc); err != nil {
+		ORDER BY (role = 'root') DESC, first_seen LIMIT 1`, ticketID).Scan(&ruleID, &svc); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "（无维度信息：单无实例、也无关联告警）", at, nil
 		}
 		return "", "", err
 	}
 	parts := []string{}
-	if class != "" {
-		parts = append(parts, "fault_class="+class)
+	if ruleID != "" {
+		parts = append(parts, "rule_id="+ruleID)
 	}
 	if svc != "" {
 		parts = append(parts, "service="+svc)

@@ -17,7 +17,7 @@ const props = defineProps({
 
 const r = computed(() => props.restart);
 
-// 分档的中文说法。tier 由 faulttree.Notify 下发（ticket|evidence），
+// 分档的中文说法。tier 由 alertkind.Notify 下发（ticket|evidence），
 // 这里只做翻译 —— 不在前端重新判断"多少次算严重"（那是第二套阈值）。
 const tierText = computed(() => {
   if (!r.value) return '';

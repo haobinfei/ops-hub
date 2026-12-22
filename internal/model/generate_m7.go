@@ -137,7 +137,7 @@ func RuleMapAsk(in RuleMapInput) string {
 		b.WriteString("规则说明：（没有）\n")
 	}
 	// 类别清单必须带 id，且强调"不能自创" —— 自创的 id 会写进
-	// fault_rule_map 的外键，采纳时报错；而报错发生在"点采纳"那一刻。
+	// 规则映射表 的外键，采纳时报错；而报错发生在"点采纳"那一刻。
 	if len(in.ClassIDs) > 0 {
 		b.WriteString("\n可选类别（只能选这些 id）：\n")
 		for i, id := range in.ClassIDs {
@@ -170,7 +170,7 @@ func (s *Service) GenerateRuleMapping(ctx context.Context, in RuleMapInput) (str
 	}
 	// 类别合法性只能在这里再拦一次：prompt 里写了"不能自创"，
 	// 但模型照样可能给一个不存在的 id。不拦的话它会写进
-	// fault_rule_map 的外键，**采纳时报错** —— 而用户已经点了按钮。
+	// 规则映射表 的外键，**采纳时报错** —— 而用户已经点了按钮。
 	if ids := strSet(in.ClassIDs); len(ids) > 0 {
 		if c := str(gen.Payload, "class"); c != "" {
 			if _, ok := ids[c]; !ok {
@@ -186,7 +186,7 @@ func (s *Service) GenerateRuleMapping(ctx context.Context, in RuleMapInput) (str
 const branchSystem = `你在运维平台里为「故障类别分支」写条件建议。分支是给某个故障类别加一道「与门」：只有同时满足条件时，这条告警才归到这个类别。
 
 只输出一个 JSON 对象，不要 markdown 代码块，不要 JSON 以外的任何文字：
-{"payload": {"fault_class": "类别 id",
+{"payload": {"rule_id": "类别 id",
              "conditions": {"all": [ {"rule": "glob 模式"} 或 {"metric": "指标名", "gt": 0.9} 或 {"patterns": ["a","b"]} ], "unless": []},
              "runbook": "命中后建议做什么，≤200 字"},
  "rationale": "为什么加这道门、基于哪些历史共现，≤120 字",
@@ -265,7 +265,7 @@ func (s *Service) GenerateBranch(ctx context.Context, in BranchInput) (string, e
 
 // requireNonEmptyAll 检查 conditions.all 非空。
 //
-// 这是 US-803 唯一会静默失效的地方：空的 all 存进 fault_branches 后，
+// 这是 US-803 唯一会静默失效的地方：空的 all 存进 分支表 后，
 // Evaluate 解析失败 → continue → 该分支永不命中。页面上它显示为一条
 // 正常的分支（有 id、有类别、有 runbook），而它一次都不会生效。
 func requireNonEmptyAll(p Payload) error {

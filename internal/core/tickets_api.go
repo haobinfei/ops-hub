@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/haobinfei/ops-hub/internal/core/alertkind"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
@@ -182,10 +182,10 @@ func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 // 指纹也必须用**命中那条告警**的：事件统计是按 fingerprint 数的，
 // 拿别的告警的指纹去数，数出来的是另一条告警的重启次数。
 //
-// 判据来自 faulttree.IsRestartRule（单一实现），这里只负责"在已有数据里找一条"。
+// 判据来自 alertkind.IsRestartRule（单一实现），这里只负责"在已有数据里找一条"。
 func restartAlertOf(alerts []ticket.TicketAlert) (fingerprint, ruleName string) {
 	for _, a := range alerts {
-		if faulttree.IsRestartRule(a.RuleName) {
+		if alertkind.IsRestartRule(a.RuleName) {
 			return a.Fingerprint, a.RuleName
 		}
 	}

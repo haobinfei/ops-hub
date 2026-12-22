@@ -7,12 +7,9 @@ package core
 // 而它的失效形态是"采纳成功、配置没变"。
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/model"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
@@ -39,46 +36,6 @@ func playbookFromSuggestion(p model.Payload) (rca.PlaybookRow, error) {
 	// （那会造出"已采纳但没生效"的状态，与"采纳成功配置没变"完全同形）。
 	row.Enabled = true
 	return row, nil
-}
-
-// branchFromSuggestion 把分支建议转成 faulttree.Branch。
-//
-// Branch.ID 必须派生出来（分支表的主键）。用 fault_class + 一个稳定后缀：
-// 不稳定的 id 会让每次采纳都新建一条分支，而"同一个类别下堆了 5 条
-// 几乎一样的分支"在页面上看起来像 5 个不同的门。
-func branchFromSuggestion(p model.Payload) (faulttree.Branch, error) {
-	class := payloadStr(p, "fault_class")
-	if class == "" {
-		return faulttree.Branch{}, errors.New("分支建议缺 fault_class")
-	}
-	cond, ok := p["conditions"]
-	if !ok {
-		return faulttree.Branch{}, errors.New("分支建议缺 conditions")
-	}
-	raw, err := json.Marshal(cond)
-	if err != nil {
-		return faulttree.Branch{}, fmt.Errorf("分支条件序列化失败: %w", err)
-	}
-	return faulttree.Branch{
-		ID:         class + "-suggested",
-		FaultClass: class,
-		Conditions: raw,
-		Runbook:    payloadStr(p, "runbook"),
-		Enabled:    true,
-	}, nil
-}
-
-// notifyOf 把建议里的字符串转成 faulttree.Notify。
-//
-// 非法值回落到 evidence 而不是 ticket：回落方向要向"不叫人"走 ——
-// ticket 会立刻建单叫人，把一条写错 notify 的建议变成半夜的误报。
-// 而 evidence 只是少叫人，代价小得多（且页面上的映射规则本身能被改回来）。
-func notifyOf(s string) faulttree.Notify {
-	n := faulttree.Notify(strings.TrimSpace(s))
-	if !n.Valid() {
-		return faulttree.NotifyEvidence
-	}
-	return n
 }
 
 // payloadStr 取建议 payload 里的字符串字段（非字符串返回空串）。

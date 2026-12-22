@@ -190,88 +190,6 @@ const since = (s) => {
 const sevOf = (x) => String(x.labels?.severity || '').toUpperCase();
 const sevCls = (s) => (s === 'S1' || s === 'P1' ? 'p1' : s === 'S2' || s === 'P2' ? 'p2' : 'p3');
 
-// ---------- 规则 ----------
-const rules = ref([]);
-const notifyFilter = ref('');   // page | ticket | evidence，空 = 全部
-const openExpr = ref('');
-const rulesLoading = ref(true);
-const rulesErr = ref('');
-
-async function loadRules() {
-  rulesLoading.value = true;
-  rulesErr.value = '';
-  try {
-    const d = await api.alertRules();
-    rules.value = d.rules || [];
-  } catch (e) {
-    rulesErr.value = e.message || '加载规则失败';
-  } finally {
-    rulesLoading.value = false;
-  }
-}
-
-// 规则分组：一律按**类别**（#13）。
-//
-// 团队不再是路由单位（PRD 02 §0 #9），按它分组只会让人困惑 ——
-// 「这条规则归 platform 组」既不代表谁处置，也不代表告警进哪个值班面。
-// 类别才是"这条规则算哪类故障"，与合并口径一致。
-const ruleGroups = computed(() => {
-  const m = {};
-  for (const r of rules.value) {
-    if (notifyFilter.value && ruleMapOf(r).notify !== notifyFilter.value) continue;
-    const key = classNameOf(ruleMapOf(r).class) || ruleMapOf(r).class || '未分类';
-    (m[key] = m[key] || []).push(r);
-  }
-  return m;
-});
-const ruleGroupNames = computed(() => Object.keys(ruleGroups.value).sort());
-
-// ---------- 规则 → 类别 / 响应级别（来自故障树的 fault_rule_map）----------
-// 规则页不再只列 expr：一条规则「算哪类故障、响了叫不叫人」才是值班时要看的。
-// 口径与后端 faulttree.Route 一致：glob 匹配、**长模式优先**。
-const ftRules = ref([]);
-const ftClasses = ref([]);
-const ftMapErr = ref('');
-async function loadFaultMap() {
-  ftMapErr.value = '';
-  try {
-    const d = await api.faultTree();
-    ftRules.value = d.rules || [];
-    ftClasses.value = d.classes || [];
-  } catch (e) {
-    // 映射读不到不影响规则本身展示，只在表头下面提示一句
-    ftMapErr.value = e.message || '类别映射读取失败';
-  }
-}
-
-const classNameOf = (id) => ftClasses.value.find((c) => c.id === id)?.name || '';
-function ruleMapOf(r) {
-  const name = r.name || r.id;
-  let best = null;
-  for (const m of ftRules.value) {
-    if (!m.pattern) continue;
-    if (!globMatch(m.pattern, name)) continue;
-    if (!best || m.pattern.length > best.pattern.length) best = m; // 长模式优先
-  }
-  return best || { class: '', notify: '' };
-}
-// 只有两档了：建单 / 做证据。"叫不叫人"由实例严重度 + 升级策略决定，
-// 不再是一条规则的属性（见 FaultTree.vue 的说明与迁移 0039）。
-const NOTIFY_META = {
-  ticket: { cls: 'warn', label: 'ticket', tip: '建单；叫不叫人由严重度 + 升级策略决定' },
-  evidence: { cls: 'idle', label: 'evidence', tip: '不建单，只做证据' },
-};
-// 某条规则现在有几条在响（按 rule_id / rule_name 对齐 active 告警）
-function firingOf(r) {
-  return active.value.filter((x) => x.rule_id === r.id || x.rule_name === (r.name || r.id)).length;
-}
-// 其中被静默吞掉几条 —— 与「被抑制」同口径
-function silencedOf(r) {
-  return active.value.filter(
-    (x) => (x.rule_id === r.id || x.rule_name === (r.name || r.id)) && isSilenced(x),
-  ).length;
-}
-
 // ---------- 通知模板预览 ----------
 // 模板错了只有真出事时才发现，而那时在救火没空看排版。
 // 这里把服务端渲染的结果直接摆出来：飞书卡片可看 JSON，邮件可看渲染效果。
@@ -313,7 +231,7 @@ function copyCard() {
 
 // ---------- 分诊与升级策略（页面可配）----------
 // 只有「升级时长 / 渠道」可写；重启分档与抖动冷却期是只读口径，
-// 它们写死在 faulttree.RestartNotify 与 ticket.FlapCooldown 里，运行期改不安全。
+// 它们写死在 alertkind.RestartNotify 与 ticket.FlapCooldown 里，运行期改不安全。
 const policies = ref([]);
 const pLoading = ref(true);
 const pErr = ref('');
@@ -321,7 +239,7 @@ const pSaving = ref(false);
 const restartTiers = ref([]);
 const flapSec = ref(900);
 // restartWinText 是后端给的中文说法（"20 分钟"），渲染只用它。**不给兜底数字**：
-// 后端是唯一知道真实窗口的地方（faulttree.EventWindow），前端写一个 300 会在
+// 后端是唯一知道真实窗口的地方（alertkind.EventWindow），前端写一个 300 会在
 // 加载失败时显示"5 分钟"而实际按 20 分钟判 —— 那正是本项目最忌的"文案静默撒谎"。
 // 也不自己拿秒数除 60：除第二次就是同一个窗口的第二处换算，窗口不是整分钟时
 // 两边还会说法不一（后端"90 秒"、前端"1.5 分钟"）。空串表示还没拿到。
@@ -1067,8 +985,7 @@ const ANCHOR_LABEL = {
 };
 const ANCHOR_WEAK = new Set(['namespace', '']);
 
-// FAULT_CLASS 已删除：类别中文名由后端 incident_badge.go / FaultClassLabel 下发
-// （fault_class_label 字段），前端不再维护第二份表 —— PRD 02 §0 #11。
+// ADR 0003：锚点规则名由后端下发 anchor_rule_name，前端不再维护类别表。
 
 // fmtRemaining 把升级倒计时说成人话（与工单详情同口径）
 function fmtRemaining(sec) {
@@ -1202,7 +1119,7 @@ onMounted(() => {
   // 活跃告警页的「维度健康度」要读 metrics.quality 才能决定标不标红，
   // 而那个字段随度量接口一起回来 —— 所以 qPolicies 的加载是给配置卡片用的，
   // 不是给健康度行用的（健康度行读的是 metrics.quality，不读 qPolicies）。
-  load(); loadRules(); loadSilences(); loadFaultMap(); loadMetrics(); loadPolicies();
+  load(); loadSilences(); loadMetrics(); loadPolicies();
   loadTemplate(); loadShifts(); loadRosters(); loadQuality();
 });
 // 切事件/严重度立刻重取，不用手动刷新
@@ -1548,7 +1465,7 @@ watch([tplKind, tplSeverity], loadTemplate);
                 </div>
               </td>
               <td>
-                <span class="cell-main">{{ inc.fault_class_label || inc.fault_class || '未判定' }}</span>
+                <span class="cell-main">{{ inc.anchor_rule_name || inc.anchor_rule_id || '未判定' }}</span>
                 <div v-if="inc.scope" class="tiny">{{ inc.scope }}</div>
               </td>
               <td>
@@ -1597,101 +1514,6 @@ watch([tplKind, tplSeverity], loadTemplate);
           「弱兜底」= 靠命名空间或没拿到维度合并的，最容易误并（US-703 的低置信）。
         </p>
       </div>
-    </template>
-
-    <!-- ============ 规则 ============ -->
-    <template v-else-if="tab === 'rules'">
-      <PageHead title="告警规则" sub="来自 gitops 的 alertd-rules ConfigMap；改规则走 PR，alertd 60 秒内热加载" />
-
-      <div class="filterbar">
-        <span class="lbl">响应级别</span>
-        <select v-model="notifyFilter" aria-label="按响应级别过滤规则">
-          <option value="">全部</option>
-          <option value="ticket">ticket（建单）</option>
-          <option value="evidence">evidence（只做证据）</option>
-        </select>
-        <span class="cnt">共 {{ rules.length }} 条</span>
-      </div>
-
-      <p v-if="ftMapErr" class="tiny mapwarn">
-        类别与响应级别读不到（{{ ftMapErr }}），下面的「类别 / 通知」列会显示 —。
-        <button class="btn ghost sm" @click="loadFaultMap">重试</button>
-      </p>
-      <p v-else class="tiny maphint">
-        类别与响应级别来自故障树的「规则 → 类别映射」（glob 匹配、长模式优先）。
-        一条规则最近 7 天的触发次数与误报标记需要 alertd 的历史统计接口，暂缺。
-      </p>
-
-      <div v-if="rulesErr" class="card">
-        <StateBlock kind="error" title="规则加载失败" :desc="rulesErr">
-          <button class="btn ghost sm" @click="loadRules">重试</button>
-        </StateBlock>
-      </div>
-      <div v-else-if="rulesLoading" class="card"><StateBlock kind="loading" :rows="4" /></div>
-      <div v-else-if="!rules.length" class="card">
-        <StateBlock
-          kind="empty"
-          title="没有读到规则"
-          desc="core 需要挂载 alertd-rules ConfigMap 到 /etc/alerts。如果 ConfigMap 不存在，这里会是空的。"
-        />
-      </div>
-      <div v-else-if="!ruleGroupNames.length" class="card">
-        <StateBlock kind="empty" title="没有符合筛选的规则" desc="换个团队或把响应级别改回「全部」。" />
-      </div>
-      <template v-else>
-        <div v-for="g in ruleGroupNames" :key="g" class="card mb-3">
-          <div class="sec">
-            <h2>{{ g }}</h2>
-            <span class="tiny">{{ ruleGroups[g].length }} 条 · 按类别分组</span>
-          </div>
-          <div class="tablewrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>规则</th><th style="width:110px">类别</th><th style="width:96px">通知</th>
-                  <th style="width:70px">级别</th><th style="width:70px" class="num">for</th>
-                  <th style="width:116px" class="num">当前在响</th><th style="width:70px">状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                <template v-for="r in ruleGroups[g]" :key="r.id">
-                  <tr class="clickable" @click="openExpr = openExpr === r.id ? '' : r.id">
-                    <td>
-                      <div class="cell-main">{{ r.name || r.id }}</div>
-                      <div v-if="r.summary" class="cell-sub">{{ r.summary }}</div>
-                    </td>
-                    <td>
-                      <span v-if="ruleMapOf(r).class" class="capchip">{{ classNameOf(ruleMapOf(r).class) || ruleMapOf(r).class }}</span>
-                      <span v-else class="tiny">—</span>
-                    </td>
-                    <td>
-                      <span v-if="NOTIFY_META[ruleMapOf(r).notify]" class="pill"
-                            :class="NOTIFY_META[ruleMapOf(r).notify].cls"
-                            :title="NOTIFY_META[ruleMapOf(r).notify].tip">
-                        {{ NOTIFY_META[ruleMapOf(r).notify].label }}
-                      </span>
-                      <span v-else class="tiny">—</span>
-                    </td>
-                    <td><span class="pill" :class="r.severity === 'S1' ? 'bad' : r.severity === 'S2' ? 'warn' : 'idle'">{{ r.severity }}</span></td>
-                    <td class="mono dim num">{{ r.for_sec ? r.for_sec + 's' : '—' }}</td>
-                    <td class="num">
-                      <span class="mono">{{ firingOf(r) }}</span>
-                      <div v-if="silencedOf(r)" class="tiny">静默 {{ silencedOf(r) }}</div>
-                    </td>
-                    <td><span class="pill" :class="r.enabled ? 'ok' : 'idle'">{{ r.enabled ? '启用' : '停用' }}</span></td>
-                  </tr>
-                  <tr v-if="openExpr === r.id">
-                    <td colspan="7" class="expr">
-                      <pre class="mono">{{ r.expr }}</pre>
-                      <div class="tiny">id={{ r.id }} · 数据源 {{ r.datasource || 'vm' }} · 团队 {{ r.team_name || '—' }}</div>
-                    </td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </template>
     </template>
 
     <!-- ============ 通知模板 ============ -->
@@ -2318,7 +2140,7 @@ watch([tplKind, tplSeverity], loadTemplate);
         <div class="inline mb-2">
           <span class="pill" :class="incOpen.status === 'open' ? 'run' : 'idle'">{{ incStatusLabel(incOpen.status) }}</span>
           <span class="pill" :class="anchorWeak(incOpen) ? 'warn' : 'idle'">{{ anchorName(incOpen) }}</span>
-          <span class="pill idle">{{ incOpen.fault_class_label || incOpen.fault_class || '未判定' }}</span>
+          <span class="pill idle">{{ incOpen.anchor_rule_name || incOpen.anchor_rule_id || '未判定' }}</span>
           <span class="pill idle">{{ incOpen.alert_count }} 条告警</span>
           <span v-if="incOpen.split_count" class="pill warn">被拆走过 {{ incOpen.split_count }} 张</span>
           <span v-if="incOpen.anchor_up_count" class="pill idle">锚点升过 {{ incOpen.anchor_up_count }} 次</span>
@@ -2361,7 +2183,7 @@ watch([tplKind, tplSeverity], loadTemplate);
           <template v-if="(incOpen.parents || []).length">
             <div class="linkrow" v-for="p in incOpen.parents" :key="p.id" @click="openIncident(p.id)">
               <span class="pill" :class="p.status === 'open' ? 'run' : 'idle'">共同根因</span>
-              <span class="linkrow-title">{{ p.fault_class_label || p.fault_class || '未判定' }}</span>
+              <span class="linkrow-title">{{ p.anchor_rule_name || p.anchor_rule_id || '未判定' }}</span>
               <span class="pill idle">{{ p.anchor_label || p.anchor_level || '无锚点' }}</span>
               <span class="tiny dim">{{ p.alert_count }} 条告警</span>
               <span class="tiny dim">{{ p.status === 'open' ? '仍在进行' : '已恢复' }}</span>
@@ -2390,7 +2212,7 @@ watch([tplKind, tplSeverity], loadTemplate);
           <template v-if="(incOpen.children || []).length">
             <div class="linkrow" v-for="c in incOpen.children" :key="c.id" @click="openIncident(c.id)">
               <span class="pill idle">症状</span>
-              <span class="linkrow-title">{{ c.fault_class_label || c.fault_class || '未判定' }}</span>
+              <span class="linkrow-title">{{ c.anchor_rule_name || c.anchor_rule_id || '未判定' }}</span>
               <span class="pill" :class="anchorWeak(c) ? 'warn' : 'idle'">{{ c.anchor_label || c.anchor_level || '无锚点' }}</span>
               <span class="tiny dim">{{ c.alert_count }} 条告警 · {{ c.ticket_count || 0 }} 张单</span>
               <span class="tiny" :class="c.status === 'open' ? 'c-warn' : 'dim'">

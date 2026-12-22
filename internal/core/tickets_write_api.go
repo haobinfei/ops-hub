@@ -195,16 +195,16 @@ func (s *Server) maybeNotifyClosed(ctx context.Context, incidentID string) {
 	if remaining > 0 {
 		return
 	}
-	var class, anchor string
+	var ruleID, anchor string
 	var dimsRaw []byte
 	err := s.db.QueryRow(ctx, `
 		UPDATE core_incidents SET status = 'closed', closed_at = now(), updated_at = now()
 		WHERE id = $1::uuid AND status IN ('open','resolved')
-		RETURNING fault_class, anchor_level, dims`, incidentID).Scan(&class, &anchor, &dimsRaw)
+		RETURNING anchor_rule_id, anchor_level, dims`, incidentID).Scan(&ruleID, &anchor, &dimsRaw)
 	if err != nil {
 		return // 已经被收口过，不再发
 	}
-	s.notifyClosed(ctx, incidentID, InstanceTitle(class, anchor, decodeDims(dimsRaw)), class)
+	s.notifyClosed(ctx, incidentID, s.instanceTitle(ctx, ruleID, anchor, decodeDims(dimsRaw)), ruleID)
 }
 
 type assignReq struct {

@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/haobinfei/ops-hub/internal/core/alertkind"
 	"github.com/haobinfei/ops-hub/internal/core/authz"
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
@@ -29,10 +29,10 @@ import (
 // 判定按 20 分钟 —— 这类"数字对不上"在本项目属于最优先要避免的缺陷。
 // 由后端给出与判定同源的说法，前端只负责渲染。
 func windowText() string {
-	if faulttree.EventWindow%time.Minute == 0 {
-		return strconv.Itoa(int(faulttree.EventWindow.Minutes())) + " 分钟"
+	if alertkind.EventWindow%time.Minute == 0 {
+		return strconv.Itoa(int(alertkind.EventWindow.Minutes())) + " 分钟"
 	}
-	return strconv.Itoa(int(faulttree.EventWindow.Seconds())) + " 秒"
+	return strconv.Itoa(int(alertkind.EventWindow.Seconds())) + " 秒"
 }
 
 // EscalationPolicyRow 是 core_escalation_policy 的一行。
@@ -45,7 +45,7 @@ type EscalationPolicyRow struct {
 	UpdatedBy    string   `json:"updated_by,omitempty"`
 }
 
-// RestartTier 是重启分档的只读说明（阈值写死在 faulttree.RestartNotify）。
+// RestartTier 是重启分档的只读说明（阈值写死在 alertkind.RestartNotify）。
 //
 // Severity 非空表示平台建议覆盖规则的严重度 —— 这是"立刻叫人"的表达方式，
 // 因为 page 已从字典里删掉（叫人由升级策略决定）。
@@ -83,7 +83,7 @@ func (s *Server) handleGetAlertPolicies(w http.ResponseWriter, r *http.Request) 
 					Why: "建 S1 单：升级时长 5 分钟，等价于立刻叫人"},
 			},
 			"flap_cooldown_seconds":  int(ticket.FlapCooldown.Seconds()),
-			"restart_window_seconds": int(faulttree.EventWindow.Seconds()),
+			"restart_window_seconds": int(alertkind.EventWindow.Seconds()),
 			// restart_window_text 是同一件事的**中文说法**，一并下发。
 			//
 			// 只给秒数会让前端自己除 60（页面那一行原先就是 `restartWinSec / 60`），
@@ -206,6 +206,6 @@ func severitiesOf(ps []EscalationPolicyRow) string {
 	return strings.Join(parts, ",")
 }
 
-// compile-time 断言：分档值必须来自 faulttree 的枚举，避免与引擎口径漂移。
-var _ = faulttree.NotifyTicket
-var _ = faulttree.NotifyEvidence
+// compile-time 断言：分档值必须来自 alertkind 的枚举，避免与引擎口径漂移。
+var _ = alertkind.NotifyTicket
+var _ = alertkind.NotifyEvidence

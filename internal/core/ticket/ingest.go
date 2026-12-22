@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
+	"github.com/haobinfei/ops-hub/internal/core/alertkind"
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
@@ -32,14 +32,6 @@ type AlertEvent struct {
 	// 模型判断「是不是误报」要看规则原文说明。
 	RuleFor  time.Duration
 	RuleNote string
-}
-
-// classify 用故障树给规则名分类。没有注入分类器时返回空串。
-func (s *Store) classify(ctx context.Context, ruleName string) string {
-	if s.faultTree == nil {
-		return ""
-	}
-	return s.faultTree.Classify(ctx, ruleName)
 }
 
 // appOf 从样本标签里取 catalog 身份。
@@ -121,7 +113,7 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		// 方案 B：先定"属于哪次故障"，再建单 —— 顺序反过来的话，
 		// 建单已提交、归属失败，就会留下没有 incident 的单。
 		res, err := s.incidents.Resolve(ctx, IncidentAlert{
-			Class:       dec.class,
+			RuleID:      dec.ruleID,
 			Dims:        dimsOf(ev),
 			Scope:       scopeOf(ev),
 			Dep:         depOf(ev),
@@ -130,9 +122,9 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 			Team:        ev.TeamName,
 			Labels:      ev.Labels,
 			Fingerprint: ev.Fingerprint,
-			// US-503：事件型告警在合并侧用更短的时间窗。判据在 faulttree
+			// US-503：事件型告警在合并侧用更短的时间窗。判据由规则列/规则名
 			// 一处实现（与分档同源），这里只把结论传下去。
-			Event: faulttree.IsEventRule(ev.RuleName),
+			Event: dec.event,
 		})
 		if err != nil {
 			// 归属失败不能阻断建单：宁可这张单暂时没 incident，
@@ -148,7 +140,7 @@ func (s *Store) Ingest(ctx context.Context, ev AlertEvent) (string, bool, error)
 		// 回调里的错误不影响建单（钩子自己负责记录）——顺序放在建单之前：
 		// 通知说的是"这个实例开张了"，而不是"这张单建好了"。
 		s.incidentHook(ctx, IncidentEvent{
-			IncidentID: incID, Created: incCreated, Class: dec.class,
+			IncidentID: incID, Created: incCreated, RuleID: dec.ruleID,
 			Title: ev.Title, Severity: ev.Severity,
 			IsResource: incResolved.IsResource,
 			ParentIDs:  incResolved.ParentIDs,
@@ -239,9 +231,9 @@ func scopeOf(ev AlertEvent) string {
 
 // routeDecision 建单前对这条规则的分诊结论。
 type routeDecision struct {
-	class    string
-	notify   faulttree.Notify
-	declared bool // 规则是否在 fault_rule_map 里显式配过
+	ruleID   string
+	notify   alertkind.Notify
+	declared bool // 是否命中规则中心里的一条规则
 	// severity 是**平台建议覆盖**的严重度（US-501 重启分档）。
 	// 空 = 用告警自己的严重度。有值时必须覆盖到建单/通知/关联告警三处，
 	// 否则会出现"单子是 S2、通知说 S1"这种自相矛盾。
@@ -249,6 +241,8 @@ type routeDecision struct {
 	// tierWhy 是分档理由，写进时间线：值班在页面上要能看到
 	// "为什么这次是 evidence、为什么这次直接 S1"，而不是只能猜。
 	tierWhy string
+	// event 是事件型判据（点事件用短事件窗聚合）。
+	event bool
 }
 
 // route 查规则的分诊级别。未配过的规则按 ticket 处理——行为与改造前一致，
@@ -260,27 +254,38 @@ type routeDecision struct {
 //	其余            → 平台按「同一实例窗口内的重启次数」分档
 //
 // 为什么这样切：PRD 拍板的是"平台分档为主、规则 notify 作为显式覆盖"。
-// 但 `fault_rule_map.notify` 是 NOT NULL DEFAULT 'ticket'，**没法区分**
+// 但 `alert_rules.notify` 有默认值，**没法区分**
 // "作者显式填了 ticket"和"作者没填、取默认" —— 拿 `declared` 判会变成
 // "所有已配规则都不分档"，分档等于没接线。所以只在 evidence 这一个方向上
 // 让规则覆盖（那是有确切语义的、且作者一定有意的），ticket 默认交给平台。
 func (s *Store) route(ctx context.Context, ev AlertEvent) routeDecision {
-	if s.faultTree == nil {
-		return routeDecision{notify: faulttree.NotifyTicket}
+	ruleID := strings.TrimSpace(ev.RuleID)
+	if ruleID == "" {
+		ruleID = ev.RuleName
 	}
-	class, notify, declared := s.faultTree.Route(ctx, ev.RuleName)
-	if !notify.Valid() {
-		notify = faulttree.NotifyTicket
+	dec := routeDecision{ruleID: ruleID, notify: alertkind.NotifyTicket}
+	if s.rules != nil {
+		if meta, ok := s.ruleMetaOf(ctx, ev.RuleID, ev.RuleName); ok {
+			dec.ruleID = meta.ID
+			dec.notify = meta.NotifyValue()
+			dec.declared = true
+			dec.event = meta.IsEvent()
+		}
 	}
-	dec := routeDecision{class: class, notify: notify, declared: declared}
-	if notify.IsEvidence() {
-		// 规则显式判为证据：这就是作者的意图，不做平台分档
+	if dec.notify.IsEvidence() {
+		// 规则显式判为线索/证据档：这就是作者的意图，不做平台分档
 		return dec
 	}
-	if !faulttree.IsRestartRule(ev.RuleName) {
+	if s.rules == nil {
+		dec.event = alertkind.IsEventRule(ev.RuleName)
+	}
+	if !alertkind.IsRestartRule(ev.RuleName) {
 		return dec
 	}
-	return s.applyRestartTier(ctx, ev, dec)
+	out := s.applyRestartTier(ctx, ev, dec)
+	out.ruleID = dec.ruleID
+	out.event = dec.event
+	return out
 }
 
 // applyRestartTier 按窗口内的重启次数给重启类告警分档（US-204 / US-501）。
@@ -299,13 +304,13 @@ func (s *Store) applyRestartTier(ctx context.Context, ev AlertEvent, dec routeDe
 			"rule", ev.RuleName, "fingerprint", ev.Fingerprint)
 		return dec
 	}
-	d := faulttree.RestartNotify(st.Count, st.OOMStreak())
+	d := alertkind.RestartNotify(st.Count, st.OOMStreak())
 	dec.notify = d.Notify
 	dec.severity = d.Severity
 	// 理由带上实际数出来的次数：只写"反复重启"等于没给依据，
 	// 值班看到 evidence 会以为是漏配。
 	dec.tierWhy = fmt.Sprintf("%s（%d 分钟内 %d 次触发）",
-		d.Reason, int(faulttree.EventWindow.Minutes()), st.Count)
+		d.Reason, int(alertkind.EventWindow.Minutes()), st.Count)
 	return dec
 }
 
@@ -354,15 +359,15 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 	//    丢了就永远看不到。
 	if dec.notify.IsEvidence() {
 		causes := []string{}
-		if s.faultTree != nil {
-			causes = s.faultTree.CauseOf(ctx, dec.class)
+		if s.rules != nil {
+			causes = s.rules.UpstreamRules(ctx, dec.ruleID)
 		}
 		host, err := s.findHost(ctx, tx, ev, causes, "")
 		if err != nil {
 			return "", false, err
 		}
 		if host != "" {
-			if err := s.attachEvidence(ctx, tx, host, ev, dec.class, appID, appService, labels,
+			if err := s.attachEvidence(ctx, tx, host, ev, appID, appService, labels,
 				evidenceWhy(dec, "证据告警并入（分诊为 evidence）")); err != nil {
 				return "", false, err
 			}
@@ -377,8 +382,8 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 	// ② 抑制检查：上游顶事件已经成立时，下游降级为证据，不建新单。
 	//    必须在普通建单之前——把一条本该被吸收的告警建成新单，会让值班人
 	//    以为又多了一个独立故障。
-	if s.faultTree != nil {
-		for _, e := range s.faultTree.Suppressors(ctx, dec.class) {
+	if s.rules != nil {
+		for _, e := range s.rules.SuppressEdges(ctx, dec.ruleID) {
 			// 空 equal 不参与抑制（失败即不抑制）。portal 的教训：没有维度
 			// 约束时，一台机器挂掉会把全站的下游告警全部抑制掉。
 			if strings.TrimSpace(e.Equal) == "" {
@@ -391,8 +396,8 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 			if host == "" {
 				continue
 			}
-			if err := s.attachEvidence(ctx, tx, host, ev, dec.class, appID, appService, labels,
-				"被上游抑制（"+e.From+" → "+e.To+"）"); err != nil {
+			if err := s.attachEvidence(ctx, tx, host, ev, appID, appService, labels,
+				"被上游抑制（"+e.From+" → "+dec.ruleID+"）"); err != nil {
 				return "", false, err
 			}
 			if err := tx.Commit(ctx); err != nil {
@@ -412,21 +417,21 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 		err = tx.QueryRow(ctx, `
 			INSERT INTO core_tickets (id, code, title, description, status, severity, source,
 				team_name, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
-				app_id, app_service, app_owner, app_tier, fault_class, needs_eval, needs_eval_at, incident_id)
+				app_id, app_service, app_owner, app_tier, incident_id)
 			VALUES (gen_random_uuid(),
 			        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, now(), $16)
+			        $1, $2, 'open', $3, 'alert', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			RETURNING id::text`,
 			ev.Title, ev.Description, ev.Severity, ev.TeamName, "告警系统",
 			ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appOwner, appTier,
-			dec.class, nullableUUID(incidentID)).Scan(&newID)
+			nullableUUID(incidentID)).Scan(&newID)
 		if err != nil {
 			return "", false, fmt.Errorf("建单失败: %w", err)
 		}
 		if err := addEvent(ctx, tx, newID, "create", "", "告警系统", "", "", "open"); err != nil {
 			return "", false, err
 		}
-		if _, err := s.linkAlert(ctx, tx, newID, ev, appID, appService, s.classify(ctx, ev.RuleName), ""); err != nil {
+		if _, err := s.linkAlert(ctx, tx, newID, ev, appID, appService, ""); err != nil {
 			return "", false, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -512,19 +517,11 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 			return "", false, err
 		}
 	}
-	inserted, err := s.linkAlert(ctx, tx, id, ev, appID, appService, s.classify(ctx, ev.RuleName), "")
+	inserted, err := s.linkAlert(ctx, tx, id, ev, appID, appService, "")
 	if err != nil {
 		return "", false, err
 	}
-	// 新规则进单才重算类别：同类续报每次都重算会让类别来回漂，
-	// 值班人会以为故障性质变了。
-	if inserted {
-		if _, err := tx.Exec(ctx, `
-			UPDATE core_tickets SET fault_class = '', needs_eval = true, needs_eval_at = now()
-			WHERE id = $1`, id); err != nil {
-			return "", false, err
-		}
-	}
+	_ = inserted
 
 	if err := tx.Commit(ctx); err != nil {
 		return "", false, err
@@ -534,7 +531,7 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 
 // findHost 找「这条证据该挂到哪张单」。
 //
-// fromClasses 是上游根因类别；equal 是抑制边的维度约束（逗号分隔）。
+// fromRules 是上游根因规则 id；equal 是抑制边的维度约束（逗号分隔）。
 // 未关闭、上游告警还在响、30 分钟内有活动才算宿主。
 //
 // 作用域按三档退化，越往下越宽、也越容易误并：
@@ -544,11 +541,11 @@ func (s *Store) onFiring(ctx context.Context, ev AlertEvent, labels []byte,
 //  3. 默认：同团队（team 是天然的业务隔离，最保守）
 //
 // 第 1 档只在 ALERTD_TEAMLESS=true 时用，且必须与依赖证据门同时开启。
-func (s *Store) findHost(ctx context.Context, tx pgx.Tx, ev AlertEvent, fromClasses []string, equal string) (string, error) {
-	if len(fromClasses) == 0 {
+func (s *Store) findHost(ctx context.Context, tx pgx.Tx, ev AlertEvent, fromRules []string, equal string) (string, error) {
+	if len(fromRules) == 0 {
 		return "", nil
 	}
-	args := []any{ev.TeamName, fromClasses}
+	args := []any{ev.TeamName, fromRules}
 	scope := "t.team_name = $1"
 	switch {
 	case s.teamless:
@@ -575,7 +572,7 @@ func (s *Store) findHost(ctx context.Context, tx pgx.Tx, ev AlertEvent, fromClas
 		WHERE %s
 		  AND t.status IN ('open', 'in_progress')
 		  AND a.status = 'firing'
-		  AND a.fault_class = ANY($2::text[])
+		  AND a.rule_id = ANY($2::text[])
 		  AND a.last_seen > now() - interval '30 minutes'`, scope)
 	if strings.TrimSpace(equal) != "" {
 		dims := map[string]string{}
@@ -607,20 +604,14 @@ func (s *Store) findHost(ctx context.Context, tx pgx.Tx, ev AlertEvent, fromClas
 // attachEvidence 把一条证据告警挂到宿主单上。
 //
 // 不走 create/reopen：宿主单的状态、处理人都不该因为一条证据改变。
-// 挂上之后必须重算类别（证据集合变了），所以清空 fault_class 并打 needs_eval。
 func (s *Store) attachEvidence(ctx context.Context, tx pgx.Tx, host string, ev AlertEvent,
-	class, appID, appService string, labels []byte, why string) error {
-	inserted, err := s.linkAlert(ctx, tx, host, ev, appID, appService, class, "evidence")
+	appID, appService string, labels []byte, why string) error {
+	inserted, err := s.linkAlert(ctx, tx, host, ev, appID, appService, "evidence")
 	if err != nil {
 		return err
 	}
 	if inserted {
-		// 只有出现新规则才清类别并重算；同类续报每次都清会让类别来回漂。
-		if _, err := tx.Exec(ctx, `
-			UPDATE core_tickets
-			SET updated_at = now(), fault_class = '',
-			    needs_eval = true, needs_eval_at = now()
-			WHERE id = $1`, host); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE core_tickets SET updated_at = now() WHERE id = $1`, host); err != nil {
 			return err
 		}
 		body := fmt.Sprintf("%s：规则 %s，对象 %s。已并为本单证据，不单独建单。",
@@ -643,7 +634,7 @@ func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEve
 	if id, _, _, err := openTicketOf(ctx, tx, ev.Fingerprint); err != nil {
 		return "", false, err
 	} else if id != "" {
-		if _, err := s.linkAlert(ctx, tx, id, ev, appID, appService, dec.class, "evidence"); err != nil {
+		if _, err := s.linkAlert(ctx, tx, id, ev, appID, appService, "evidence"); err != nil {
 			return "", false, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -655,21 +646,20 @@ func (s *Store) createEvidenceOrphan(ctx context.Context, tx pgx.Tx, ev AlertEve
 	err := tx.QueryRow(ctx, `
 		INSERT INTO core_tickets (id, code, title, description, status, severity, source,
 			team_name, creator_name, alert_fingerprint, alert_labels, alert_value, rule_name, rule_id,
-			app_id, app_service, app_owner, app_tier, fault_class, needs_eval, needs_eval_at)
+			app_id, app_service, app_owner, app_tier)
 		VALUES (gen_random_uuid(),
 		        'INC-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(nextval('core_ticket_code_seq')::text, 3, '0'),
-		        $1, $2, 'open', $3, 'alert_evidence', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, now())
+		        $1, $2, 'open', $3, 'alert_evidence', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING id::text`,
 		ev.Title, evidenceWhy(dec, "证据暂存：未找到宿主工单，等宿主出现后并入"), ev.Severity, ev.TeamName, "告警系统",
-		ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appOwner, appTier,
-		dec.class).Scan(&id)
+		ev.Fingerprint, labels, ev.Value, ev.RuleName, ev.RuleID, appID, appService, appOwner, appTier).Scan(&id)
 	if err != nil {
 		return "", false, fmt.Errorf("建证据单失败: %w", err)
 	}
 	if err := addEvent(ctx, tx, id, "create", "", "告警系统", "", "", "open"); err != nil {
 		return "", false, err
 	}
-	if _, err := s.linkAlert(ctx, tx, id, ev, appID, appService, dec.class, "evidence"); err != nil {
+	if _, err := s.linkAlert(ctx, tx, id, ev, appID, appService, "evidence"); err != nil {
 		return "", false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -744,14 +734,14 @@ func firstNonEmpty(vals ...string) string {
 // 同一张单、同一条告警重复触发只更新状态和触发值 —— 这张表是「当前这单
 // 牵扯到哪些告警」的快照，不是事件流水（流水在 core_alert_events）。
 func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev AlertEvent,
-	appID, appService, faultClass, roleOverride string) (bool, error) {
+	appID, appService, roleOverride string) (bool, error) {
 	// 角色只由调用方传入的档位决定（规则档位 notify='evidence'、共享依赖归属、
 	// 抑制挂靠），**不再**看「上游此刻是否在响」。
 	//
 	// 2026-12-19 删除（ADR 0002 Q7）：原来这里会调 roleFor(isRoot, bidirectional,
 	// upstreamFiring) 把告警动态降成 evidence。它让同一条告警的 role 随时间漂移
 	// （上游响→症状，上游静→根因），而 role 一旦写进 core_ticket_alerts 就不再
-	// 回头改；并且 fault_rule_map.notify='evidence'（规则级静态档位）与
+	// 回头改；并且规则档位 notify='evidence'（规则级静态档位）与
 	// core_ticket_alerts.role='evidence'（运行时动态角色）一词两义。
 	// 上游在响的事实由故障树/实例层表达（展示与树形排序仍用 upstreamFiring），
 	// 不再改写单上这条告警的角色。
@@ -773,17 +763,17 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO core_ticket_alerts (ticket_id, fingerprint, rule_id, rule_name, app_id, app_service,
-			status, value, fault_class, role,
+			status, value, role,
 			severity, target, labels, fired_at, rule_for_seconds, rule_note)
-		VALUES ($1,$2,$3,$4,$5,$6,'firing',$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		VALUES ($1,$2,$3,$4,$5,$6,'firing',$7,$8,$9,$10,$11,$12,$13,$14)
 		ON CONFLICT (ticket_id, fingerprint) DO UPDATE
 		SET status = 'firing', value = EXCLUDED.value, last_seen = now(), recovered_at = NULL,
-		    rule_name = EXCLUDED.rule_name, fault_class = EXCLUDED.fault_class, role = EXCLUDED.role,
+		    rule_name = EXCLUDED.rule_name, role = EXCLUDED.role,
 		    severity = EXCLUDED.severity, target = EXCLUDED.target, labels = EXCLUDED.labels,
 		    fired_at = COALESCE(core_ticket_alerts.fired_at, EXCLUDED.fired_at),
 		    rule_for_seconds = EXCLUDED.rule_for_seconds,
 		    rule_note = EXCLUDED.rule_note`,
-		ticketID, ev.Fingerprint, ev.RuleID, ev.RuleName, appID, appService, ev.Value, faultClass, role,
+		ticketID, ev.Fingerprint, ev.RuleID, ev.RuleName, appID, appService, ev.Value, role,
 		ev.Severity, ev.Target, labels, ev.At, int(ev.RuleFor.Seconds()), ev.RuleNote)
 	if err != nil {
 		return false, err
@@ -797,7 +787,7 @@ func (s *Store) linkAlert(ctx context.Context, tx pgx.Tx, ticketID string, ev Al
 // 当成把一条告警降成 evidence 的依据，linkAlert 每次挂告警时重算。
 // 删除理由：
 //   ① role 随上游时序漂移，而它写进 core_ticket_alerts 后不再回头改；
-//   ② fault_rule_map.notify='evidence'（规则级静态档位）与
+//   ② 规则档位 notify='evidence'（规则级静态档位）与
 //      core_ticket_alerts.role='evidence'（运行时动态角色）一词两义；
 //   ③ 「上游在响」的事实现在由故障树（展示）与实例层（分组）表达，
 //      不再改写单上这条告警的角色。

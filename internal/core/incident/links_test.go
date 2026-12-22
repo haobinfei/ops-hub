@@ -30,12 +30,12 @@ func TestTenAppsOneDBMakesParentAndChildren(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		open = append(open, Incident{
 			ID:     "app-" + itoa(i),
-			Class:  "gateway",
+			RuleID: "gateway",
 			Dims:   map[string]string{"cluster": "c1", "service": "svc-" + itoa(i)},
 			Status: "open", OpenedAt: t0, UpdatedAt: t0,
 		})
 	}
-	db := Alert{Class: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(time.Minute)}
+	db := Alert{RuleID: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(time.Minute)}
 
 	d := NewEngine(newTree()).Decide(context.Background(), db, open)
 	if d.Action != ActionCreate {
@@ -55,10 +55,10 @@ func TestTenAppsOneDBMakesParentAndChildren(t *testing.T) {
 func TestBusinessInstanceLinksToExistingResourceIncident(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{{
-		ID: "db-inc", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
+		ID: "db-inc", RuleID: "db_conn", Dims: map[string]string{}, Scope: "global",
 		MergeKey: "dep:rds:pg-prod-01", Status: "open", OpenedAt: t0, UpdatedAt: t0,
 	}}
-	in := Alert{Class: "timeout", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
+	in := Alert{RuleID: "timeout", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), in, open)
 
 	if d.Action != ActionCreate {
@@ -81,10 +81,10 @@ func TestBusinessInstanceLinksToExistingResourceIncident(t *testing.T) {
 func TestResourceIncidentsDoNotLinkToEachOther(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{{
-		ID: "pg", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
+		ID: "pg", RuleID: "db_conn", Dims: map[string]string{}, Scope: "global",
 		MergeKey: "dep:rds:pg-prod-01", Status: "open", OpenedAt: t0, UpdatedAt: t0,
 	}}
-	redis := Alert{Class: "db_conn", Scope: "global", Dep: "redis:cache-01", At: t0.Add(time.Minute)}
+	redis := Alert{RuleID: "db_conn", Scope: "global", Dep: "redis:cache-01", At: t0.Add(time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), redis, open)
 
 	if d.Action != ActionCreate {
@@ -103,10 +103,10 @@ func TestResourceIncidentsDoNotLinkToEachOther(t *testing.T) {
 func TestSameResourceContinuesIntoSameParent(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{{
-		ID: "pg", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
+		ID: "pg", RuleID: "db_conn", Dims: map[string]string{}, Scope: "global",
 		MergeKey: "dep:rds:pg-prod-01", Status: "open", OpenedAt: t0, UpdatedAt: t0,
 	}}
-	db := Alert{Class: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(time.Minute)}
+	db := Alert{RuleID: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), db, open)
 
 	if d.Action != ActionMerge || d.IncidentID != "pg" {
@@ -124,11 +124,11 @@ func TestSameResourceContinuesIntoSameParent(t *testing.T) {
 func TestResolvedParentDoesNotAbsorb(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{{
-		ID: "old", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
+		ID: "old", RuleID: "db_conn", Dims: map[string]string{}, Scope: "global",
 		MergeKey: "dep:rds:pg-prod-01", Status: "resolved", OpenedAt: t0, UpdatedAt: t0,
 	}}
 	// 时间上也在窗口外
-	biz := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
+	biz := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
 		At: t0.Add(3 * time.Hour)}
 	d := NewEngine(newTree()).Decide(context.Background(), biz, open)
 
@@ -144,11 +144,11 @@ func TestResolvedParentDoesNotAbsorb(t *testing.T) {
 func TestStaleParentIsOutOfWindow(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{{
-		ID: "stale", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
+		ID: "stale", RuleID: "db_conn", Dims: map[string]string{}, Scope: "global",
 		MergeKey: "dep:rds:pg-prod-01", Status: "open",
 		OpenedAt: t0.Add(-48 * time.Hour), UpdatedAt: t0.Add(-48 * time.Hour),
 	}}
-	in := Alert{Class: "timeout", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
+	in := Alert{RuleID: "timeout", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0}
 	d := NewEngine(newTree()).Decide(context.Background(), in, open)
 
 	if len(d.LinkParents) != 0 {
@@ -167,16 +167,16 @@ func TestBothDirectionsAgree(t *testing.T) {
 	tree := newTree()
 	e := NewEngine(tree)
 	biz := Incident{
-		ID: "biz", Class: "gateway",
+		ID: "biz", RuleID: "gateway",
 		Dims:   map[string]string{"cluster": "c1", "service": "api"},
 		Status: "open", OpenedAt: t0, UpdatedAt: t0,
 	}
 	res := Incident{
-		ID: "res", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
+		ID: "res", RuleID: "db_conn", Dims: map[string]string{}, Scope: "global",
 		MergeKey: "dep:rds:pg-prod-01", Status: "open", OpenedAt: t0, UpdatedAt: t0,
 	}
-	dbAlert := Alert{Class: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(time.Minute)}
-	bizAlert := Alert{Class: "timeout", Dims: biz.Dims, At: t0.Add(time.Minute)}
+	dbAlert := Alert{RuleID: "db_conn", Scope: "global", Dep: "rds:pg-prod-01", At: t0.Add(time.Minute)}
+	bizAlert := Alert{RuleID: "timeout", Dims: biz.Dims, At: t0.Add(time.Minute)}
 
 	// 父方向：DB 告警认领业务实例为子
 	parentView := e.decideSharedDep(context.Background(), dbAlert, []Incident{biz})
@@ -206,15 +206,15 @@ func TestTieCreatesGroupAndKeepsParents(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	open := []Incident{
 		// 两个平局的业务实例（同维度、同类别、同开头时间）
-		{ID: "a", Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
+		{ID: "a", RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
 			Status: "open", OpenedAt: t0, UpdatedAt: t0},
-		{ID: "b", Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
+		{ID: "b", RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"},
 			Status: "open", OpenedAt: t0, UpdatedAt: t0},
 		// 一个资源实例（会命中 parents）
-		{ID: "res", Class: "db_conn", Dims: map[string]string{}, Scope: "global",
+		{ID: "res", RuleID: "db_conn", Dims: map[string]string{}, Scope: "global",
 			MergeKey: "dep:rds:pg-prod-01", Status: "open", OpenedAt: t0, UpdatedAt: t0},
 	}
-	in := Alert{Class: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
+	in := Alert{RuleID: "gateway", Dims: map[string]string{"cluster": "c1", "service": "api"}, At: t0.Add(time.Minute)}
 	d := NewEngine(newTree()).Decide(context.Background(), in, open)
 
 	if d.Action != ActionCreate {
@@ -235,12 +235,12 @@ func TestIsResourceIncidentIgnoresClass(t *testing.T) {
 		inc  Incident
 		want bool
 	}{
-		{"global scope", Incident{Scope: "global", Class: "gateway"}, true},
-		{"dep merge key", Incident{MergeKey: "dep:rds:pg-prod-01", Class: "gateway"}, true},
+		{"global scope", Incident{Scope: "global", RuleID: "gateway"}, true},
+		{"dep merge key", Incident{MergeKey: "dep:rds:pg-prod-01", RuleID: "gateway"}, true},
 		{"cluster scope", Incident{Scope: "cluster:c1", MergeKey: "cluster:c1|gateway"}, false},
 		// 关键：类别叫 dependency 但键与 scope 都是集群内的 —— 不是资源实例。
 		// 用类别判会在这里判错（集群内的 dependency 类告警照旧走普通合并）。
-		{"class looks like dep but isn't", Incident{Class: "dependency", MergeKey: "cluster:c1|dependency"}, false},
+		{"class looks like dep but isn't", Incident{RuleID: "dependency", MergeKey: "cluster:c1|dependency"}, false},
 	}
 	for _, c := range cases {
 		if got := isResourceIncident(c.inc); got != c.want {

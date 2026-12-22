@@ -59,9 +59,9 @@ func (s *Server) onIncidentEvent(ctx context.Context, e ticket.IncidentEvent) {
 	if !e.IsResource && len(e.ParentIDs) > 0 {
 		// 留痕：它现在由自己通知，不再依赖父的聚合通知。
 		logx.Ctx(ctx).Info("症状实例按 ADR 0002 Q3 单独通知（父子不再互相抑制）",
-			"incident", e.IncidentID, "parents", len(e.ParentIDs), "class", e.Class)
+			"incident", e.IncidentID, "parents", len(e.ParentIDs), "rule_id", e.RuleID)
 	}
-	s.notifyFiringR(ctx, e.IncidentID, e.Title, e.Class, e.Severity, e.ChildIDs, round, e.Recur)
+	s.notifyFiringR(ctx, e.IncidentID, e.Title, e.RuleID, e.Severity, e.ChildIDs, round, e.Recur)
 }
 
 // noteAnchorUp 处理锚点升级：时间线留痕 + 通知当前值班面（US-103 / US-304）。
@@ -77,8 +77,8 @@ func (s *Server) onIncidentEvent(ctx context.Context, e ticket.IncidentEvent) {
 // 路由判据，而两套判据一定漂移 —— 然后"为什么研发群和运维群收到的
 // 负责人不一样"就成了没人能回答的问题。
 func (s *Server) noteAnchorUp(ctx context.Context, e ticket.IncidentEvent) {
-	from := FaultClassLabel(e.AnchorFrom)
-	to := FaultClassLabel(e.AnchorTo)
+	from := s.ruleNameOrID(ctx, e.AnchorFrom)
+	to := s.ruleNameOrID(ctx, e.AnchorTo)
 	if from == "" {
 		from = e.AnchorFrom
 	}
@@ -89,7 +89,7 @@ func (s *Server) noteAnchorUp(ctx context.Context, e ticket.IncidentEvent) {
 	// ① 时间线留痕。**先留痕再通知**：通知可能因为渠道没配而静默不发，
 	// 而"锚点什么时候因为什么升的"是事后复盘的唯一依据（US-103 明确要求）。
 	// 顺序反过来的话，没配渠道的环境里这条信息就永远不存在了。
-	body := fmt.Sprintf("锚点由「%s」升级为「%s」。依据：该类别在故障树上位于原锚点的上游，"+
+	body := fmt.Sprintf("锚点由「%s」升级为「%s」。依据：该规则在规则级因果图上位于原锚点的上游，"+
 		"且有同维度的下游症状在响（US-103）。锚点只上移不回落。", from, to)
 	if err := s.tickets.IncidentSystemEvent(ctx, e.IncidentID, "comment", body); err != nil {
 		logx.Ctx(ctx).Warn("锚点升级留痕失败", "err", err, "incident", e.IncidentID)
@@ -98,7 +98,7 @@ func (s *Server) noteAnchorUp(ctx context.Context, e ticket.IncidentEvent) {
 	// ② 通知当前值班面。
 	s.dispatchNotify(ctx, notify.Event{
 		RootID: e.IncidentID, RootName: e.Title, Kind: notify.KindAnchorUp,
-		Severity: e.Severity, Category: e.Class, At: time.Now(),
+		Severity: e.Severity, Category: s.ruleNameOrID(ctx, e.RuleID), At: time.Now(),
 		URL:  s.incidentURL(e.IncidentID),
 		Note: "由「" + from + "」升级为「" + to + "」",
 	})
@@ -112,7 +112,7 @@ func (s *Server) noteAnchorUp(ctx context.Context, e ticket.IncidentEvent) {
 //
 // Round 进通知去重键（ADR 0001 障碍 1）：同一轮重试幂等、跨轮必发。
 // Recur 决定文案：复发必须说「复发」，否则人以为是另一起新事故（ADR 0001 §2）。
-func (s *Server) notifyFiringR(ctx context.Context, rootID, rootName, class, severity string,
+func (s *Server) notifyFiringR(ctx context.Context, rootID, rootName, ruleID, severity string,
 	childIDs []string, round int, recur bool) {
 	if round <= 0 {
 		round = 1
@@ -122,7 +122,7 @@ func (s *Server) notifyFiringR(ctx context.Context, rootID, rootName, class, sev
 	}
 	ev := notify.Event{
 		RootID: rootID, RootName: rootName, Kind: notify.KindFiring,
-		Severity: severity, Category: class, At: time.Now(),
+		Severity: severity, Category: s.ruleNameOrID(ctx, ruleID), At: time.Now(),
 		URL: s.incidentURL(rootID), Round: round,
 	}
 	if recur {
@@ -170,10 +170,10 @@ func (s *Server) affectedAppsOf(ctx context.Context, incidentIDs []string) []not
 }
 
 // notifyEscalated 在运维超时未确认时发升级（研发介入）。
-func (s *Server) notifyEscalated(ctx context.Context, rootID, rootName, class string, affected []notify.Affected) {
+func (s *Server) notifyEscalated(ctx context.Context, rootID, rootName, ruleID string, affected []notify.Affected) {
 	ev := notify.Event{
 		RootID: rootID, RootName: rootName, Kind: notify.KindEscalated,
-		Severity: s.severityOfGroup(ctx, ""), Category: class, At: time.Now(),
+		Severity: s.severityOfGroup(ctx, ""), Category: s.ruleNameOrID(ctx, ruleID), At: time.Now(),
 		URL: s.incidentURL(rootID), Affected: affected,
 	}
 	s.dispatchNotify(ctx, ev)
@@ -185,7 +185,7 @@ func (s *Server) notifyEscalated(ctx context.Context, rootID, rootName, class st
 // 人收工 closed 是两个时刻，ADR 0001 全篇就是这个前提）。
 // 父恢复而子仍在响（ADR 0001 §1.2）：Affected = 已随之恢复的、NewAffected =
 // 仍在告警的 —— 让正文能分两批说清（dispatcher 的 KindResolved 分支读 NewAffected）。
-func (s *Server) notifyResolvedR(ctx context.Context, rootID, rootName, class string,
+func (s *Server) notifyResolvedR(ctx context.Context, rootID, rootName, ruleID string,
 	round int, stillFiring []notify.Affected) {
 	if round <= 0 {
 		round = 1
@@ -206,7 +206,7 @@ func (s *Server) notifyResolvedR(ctx context.Context, rootID, rootName, class st
 	}
 	ev := notify.Event{
 		RootID: rootID, RootName: rootName, Kind: notify.KindResolved,
-		Severity: s.severityOfGroup(ctx, rootID), Category: class, At: time.Now(),
+		Severity: s.severityOfGroup(ctx, rootID), Category: s.ruleNameOrID(ctx, ruleID), At: time.Now(),
 		URL: s.incidentURL(rootID), Round: round,
 		Affected: recovered, NewAffected: stillFiring,
 	}

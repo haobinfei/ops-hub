@@ -45,6 +45,13 @@ type Rule struct {
 	Labels      map[string]string
 	Annotations map[string]string
 	Enabled     bool
+
+	// 收敛语义（ADR 0003 §2）。notify 必填；scope/signal 为空表示未声明，
+	// 进覆盖缺口看板，发布不拦。runbook 取代旧 branches.
+	Notify  string
+	Scope   string
+	Signal  string
+	Runbook string
 }
 
 type ruleFile struct {
@@ -62,6 +69,10 @@ type ruleFile struct {
 		Annotations map[string]string `yaml:"annotations"`
 		Enabled     *bool             `yaml:"enabled"`
 		Datasource  string            `yaml:"datasource"`
+		Notify      string            `yaml:"notify"`
+		Scope       string            `yaml:"scope"`
+		Signal      string            `yaml:"signal"`
+		Runbook     string            `yaml:"runbook"`
 	} `yaml:"rules"`
 }
 
@@ -168,11 +179,18 @@ func LoadRules(dir string) ([]Rule, error) {
 			if group == "" {
 				return nil, fmt.Errorf("%s：缺 team（告警要归到哪个团队建单）", name)
 			}
+			notify := strings.TrimSpace(r.Notify)
+			if notify == "" {
+				// 旧 YAML 没有收敛语义列：导入时默认建单档，不静默丢告警。
+				notify = "ticket"
+			}
 			out = append(out, Rule{
 				ID: id, Name: r.Name, Expr: r.Expr, For: forDur, Recover: recoverDur,
 				Severity: sev, TeamName: group, Cluster: strings.TrimSpace(f.Cluster),
 				Datasource: ds,
 				Labels:     r.Labels, Annotations: r.Annotations, Enabled: enabled,
+				Notify: notify, Scope: strings.TrimSpace(r.Scope),
+				Signal: strings.TrimSpace(r.Signal), Runbook: r.Runbook,
 			})
 		}
 	}

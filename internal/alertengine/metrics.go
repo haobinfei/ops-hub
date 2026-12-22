@@ -31,6 +31,7 @@ type Metrics struct {
 	deliverFailFiring   atomic.Int64
 	deliverFailResolved atomic.Int64
 	firingSeries        atomic.Int64 // 当前处于 firing 的 series 数（每轮覆盖）
+	activeVersion       atomic.Int64 // 当前生效规则版本号（可从副本间比对落后）
 
 	mu         sync.RWMutex
 	ruleDur    map[string]float64 // ruleID → 最近一次耗时（秒）
@@ -98,6 +99,14 @@ func (m *Metrics) SetFiringSeries(n int64) {
 	m.firingSeries.Store(n)
 }
 
+// SetActiveVersion 记录当前加载的规则生效版本号。
+func (m *Metrics) SetActiveVersion(v int) {
+	if m == nil {
+		return
+	}
+	m.activeVersion.Store(int64(v))
+}
+
 // MarkTick 记录一轮评估完成（供 healthz 判断假死）。
 func (m *Metrics) MarkTick() {
 	if m == nil {
@@ -136,6 +145,8 @@ func (m *Metrics) Handler() http.Handler {
 		writeMetric(&b, "alertengine_firing_series", "gauge", "当前 firing 的 series 数", m.firingSeries.Load())
 		writeMetric(&b, "alertengine_last_eval_timestamp", "gauge", "最后一次评估的 unix 时间戳",
 			m.lastEvalUnix.Load())
+		writeMetric(&b, "alert_rules_active_version", "gauge", "当前生效的规则版本号（副本落后可见）",
+			m.activeVersion.Load())
 
 		m.mu.RLock()
 		ids := make([]string, 0, len(m.ruleDur))

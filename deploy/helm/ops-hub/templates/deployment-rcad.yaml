@@ -3,7 +3,7 @@
 # 它不对外提供 HTTP，只做三件事：自动入队、反推症状起点、调 Holmes 写结果。
 # 因此没有 Service、没有探针——挂了 K8s 会重启，堆积的 pending 在下一轮被领取。
 #
-# 与 cored 共用数据库和告警规则 ConfigMap，但不共享进程：
+# 与 cored 共用数据库（规则也读同一数据库生效版本），但不共享进程：
 # RCA 是长任务，不能因为一次模型调用慢就把工单接口拖住。
 apiVersion: apps/v1
 kind: Deployment
@@ -68,10 +68,6 @@ spec:
               value: {{ .Values.opsHub.rcad.delay | default "90s" | quote }}
             - name: RCA_TIMEOUT
               value: {{ .Values.opsHub.rcad.timeout | default "180s" | quote }}
-            # 与 alertd / core 共用同一份规则 ConfigMap：症状反推要读规则的
-            # expr 与 for，读的是配置即代码的那一份，不是数据库。
-            - name: ALERT_RULES_DIR
-              value: /etc/alerts
             - name: VICTORIAMETRICS_URL
               value: {{ .Values.opsHub.alertd.vmURL | quote }}
             - name: LOKI_URL
@@ -81,10 +77,3 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
-          volumeMounts:
-            - { name: alert-rules, mountPath: /etc/alerts, readOnly: true }
-      volumes:
-        - name: alert-rules
-          configMap:
-            name: {{ .Values.opsHub.alertd.rulesConfigMap }}
-            optional: true

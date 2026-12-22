@@ -1,10 +1,9 @@
 package core
 
-// 配置管理页的 HTTP 接口（PRD 05 #17 / M6）—— 把「只能写 SQL」的三块配置搬上页面。
+// 配置管理页的 HTTP 接口 —— 排查手册与合并维度。
 //
-// 三块配置各有归属，读写落在各自的包：
+// 两块配置各有归属：
 //
-//	fault_branches  → faulttree.Resolver（条件判据 ParseBranch 在那边）
 //	rca_playbook    → rca.Service（消费方，componentKeywords 在那边）
 //	维度回退链      → incident 包的只读常量（是合并算法的一部分，不做可配）
 //
@@ -14,82 +13,30 @@ package core
 import (
 	"net/http"
 
-	"github.com/haobinfei/ops-hub/internal/core/faulttree"
 	"github.com/haobinfei/ops-hub/internal/core/incident"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
 
-// 配置页使用与故障树页**同一个**能力（requireManage，见 faulttree_routes.go）。
+// 配置页写接口使用 requireManage（iam:manage）。
 // ⚠️ 不能另起一个 requireConfigManage：两套判权会在某天一边放行一边拒绝，
 // 表现为"同一页有的按钮能用、有的 403"，而两个函数单看都对。
 
-// ---------- 分支（US-601） ----------
-
-// handleListBranches GET /api/v1/config/branches
-func (s *Server) handleListBranches(w http.ResponseWriter, r *http.Request) {
-	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		branches, err := s.faultTree.ListBranches(r.Context())
-		if err != nil {
-			writeErrCtx(r.Context(), w, http.StatusInternalServerError, "查询失败")
+// requireManage 包一层：未登录 401，无 iam:manage 403，并把身份交给回调。
+func (s *Server) requireManage(next func(http.ResponseWriter, *http.Request, *Identity)) http.HandlerFunc {
+	return s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can("iam:manage") {
+			writeErr(w, http.StatusForbidden, "缺少能力 iam:manage")
 			return
 		}
-		// classes 一并下发：分支页要用它填「所属类别」下拉，也让页面能显示中文名。
-		// 单独再请求一次 /fault-tree 也行，但那样两次请求之间配置可能已经变了，
-		// 页面上会出现"下拉里有这个类别、分支列里却没有"。
-		writeJSON(w, http.StatusOK, map[string]any{
-			"branches": branches,
-			"classes":  s.configClasses(r),
-		})
-	})(w, r)
+		next(w, r, id)
+	})
 }
 
-// configClasses 取类别清单（id + 中文名 + 层），给配置页的下拉用。
-func (s *Server) configClasses(r *http.Request) []map[string]any {
-	snap, err := s.faultTree.Snapshot(r.Context())
-	if err != nil {
-		return []map[string]any{}
-	}
-	out := make([]map[string]any, 0, len(snap.Classes))
-	for _, c := range snap.Classes {
-		out = append(out, map[string]any{"id": c.ID, "name": c.Name, "layer": c.Layer})
-	}
-	return out
-}
-
-// handleSaveBranch PUT /api/v1/config/branches/{id}
-func (s *Server) handleSaveBranch(w http.ResponseWriter, r *http.Request) {
-	s.requireManage(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		var b faulttree.Branch
-		if err := readJSON(r, &b); err != nil {
-			writeErr(w, http.StatusBadRequest, "请求格式错误")
-			return
-		}
-		b.ID = r.PathValue("id")
-		if err := s.faultTree.UpsertBranch(r.Context(), b); err != nil {
-			// 校验失败是**用户输入问题**（400），不是服务端错误。
-			// 报 500 会让人去翻日志，而原因就写在 err 里。
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})(w, r)
-}
-
-// handleDeleteBranch DELETE /api/v1/config/branches/{id}
-func (s *Server) handleDeleteBranch(w http.ResponseWriter, r *http.Request) {
-	s.requireManage(func(w http.ResponseWriter, r *http.Request, id *Identity) {
-		n, err := s.faultTree.DeleteBranch(r.Context(), r.PathValue("id"))
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if n == 0 {
-			// 与手册删除一致：没删到东西必须说清楚，不能回 ok:true。
-			writeErr(w, http.StatusNotFound, "没有这个 id 的分支")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})(w, r)
+// requireIAMManage 是 requireManage 的无身份版本（既有调用点用不到身份）。
+func (s *Server) requireIAMManage(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireManage(func(w http.ResponseWriter, r *http.Request, _ *Identity) {
+		next(w, r)
+	})
 }
 
 // ---------- 排查手册（US-602） ----------

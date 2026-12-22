@@ -31,9 +31,6 @@ func (s *Server) startOrphanAbsorb(ctx context.Context) {
 }
 
 func (s *Server) absorbOrphans(ctx context.Context) {
-	if s.faultTree == nil {
-		return
-	}
 	rows, err := s.db.Query(ctx, `
 		SELECT id::text FROM core_tickets
 		WHERE source = 'alert_evidence'

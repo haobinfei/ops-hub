@@ -156,10 +156,10 @@ func TestCheckEdgeRejectsSelfLoopAndDup(t *testing.T) {
 		t.Error("重复边必须被拒：采纳时会撞唯一约束，报错在用户点按钮之后")
 	}
 	if err := checkEdge(Payload{"from": "node", "to": "k8s", "kind": "causes"}, in); err == nil {
-		t.Error("自创类别必须被拒：会撞 fault_edges 外键")
+		t.Error("自创类别必须被拒：会撞 规则级边表 外键")
 	}
 	if err := checkEdge(Payload{"from": "node", "to": "service", "kind": "whatever"}, in); err == nil {
-		t.Error("kind 越界必须被拒（fault_edges 的 CHECK 只允许 causes/suppresses）")
+		t.Error("kind 越界必须被拒（规则级边表 的 CHECK 只允许 causes/suppresses）")
 	}
 	// 合法的新边要放行。
 	if err := checkEdge(Payload{"from": "service", "to": "node", "kind": "causes"}, in); err != nil {
@@ -254,7 +254,7 @@ func TestComputeEdgeConfidenceLowScoreIsSuspicious(t *testing.T) {
 	}
 }
 
-// TestEdgeConfidenceIsDerivedNotStored 断言**没有** fault_edges.confidence 列。
+// TestEdgeConfidenceIsDerivedNotStored 断言**没有** 规则级边表.confidence 列。
 //
 // 置信度是派生值（PRD 原文："由采纳/驳回与 verdict 统计得出"）。
 // 落一列就是同一件事存两份，必然漂移 —— 表现是"页面显示的置信度

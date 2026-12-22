@@ -212,11 +212,11 @@ func MyAffected(nsTeam map[string]string, myTeams []string, namespaces, appIDs [
 
 // SubscriptionRow 是订阅视图的一行（US-301 的字段）。
 type SubscriptionRow struct {
-	IncidentID  string `json:"incident_id"`
-	FaultClass  string `json:"fault_class"`
-	ClassLabel  string `json:"class_label"`
-	Status      string `json:"status"`
-	StatusLabel string `json:"status_label"`
+	IncidentID     string `json:"incident_id"`
+	AnchorRuleID   string `json:"anchor_rule_id"`
+	AnchorRuleName string `json:"anchor_rule_name"`
+	Status         string `json:"status"`
+	StatusLabel    string `json:"status_label"`
 	// DurationSecs 是故障已持续的秒数（已恢复的实例算到 resolved 时刻为止）。
 	DurationSecs int    `json:"duration_secs"`
 	DurationText string `json:"duration_text"`
@@ -304,7 +304,7 @@ func SubscriptionStatusLabel(status string) string {
 // canWrite 是**调用者本人**在这个团队上有没有评论/申请权（ticket:write 或
 // ticket:comment）。它不能由 isMine 推出来：isMine 说的是"这行关他的事"，
 // 而"他有没有权限动手"是另一维（只读角色两者都为真时仍然不能动手）。
-func BuildSubscriptionRow(incID, class, status, severity string,
+func BuildSubscriptionRow(incID, ruleID, ruleName, status, severity string,
 	openedAt time.Time, resolvedAt *time.Time, now time.Time,
 	myAffected []AffectedItem, ticketID, ticketCode string, canWrite bool) SubscriptionRow {
 	dur := durationSecs(openedAt, resolvedAt, now)
@@ -312,23 +312,21 @@ func BuildSubscriptionRow(incID, class, status, severity string,
 	// canWrite 决定他本人有没有这个权限（三者缺一都不给按钮）。
 	hasTicket := ticketID != ""
 	return SubscriptionRow{
-		IncidentID: incID,
-		// FaultClass 保留原始 id，ClassLabel 给中文名 —— 前端两个都可能要用
-		// （例如按类别做图标时用 id，展示时用 label）。
-		FaultClass:   class,
-		ClassLabel:   FaultClassLabel(class),
-		Status:       status,
-		StatusLabel:  SubscriptionStatusLabel(status),
-		DurationSecs: dur,
-		DurationText: DurationText(dur),
-		MyAffected:   myAffected,
-		Severity:     severity,
-		OpenedAt:     openedAt,
-		ResolvedAt:   resolvedAt,
-		TicketID:     ticketID,
-		TicketCode:   ticketCode,
-		Actions:      ActionsForSubscriber(true, hasTicket, canWrite),
-		ActionsNote:  ActionsNote(true, hasTicket, canWrite),
+		IncidentID:     incID,
+		AnchorRuleID:   ruleID,
+		AnchorRuleName: ruleName,
+		Status:         status,
+		StatusLabel:    SubscriptionStatusLabel(status),
+		DurationSecs:   dur,
+		DurationText:   DurationText(dur),
+		MyAffected:     myAffected,
+		Severity:       severity,
+		OpenedAt:       openedAt,
+		ResolvedAt:     resolvedAt,
+		TicketID:       ticketID,
+		TicketCode:     ticketCode,
+		Actions:        ActionsForSubscriber(true, hasTicket, canWrite),
+		ActionsNote:    ActionsNote(true, hasTicket, canWrite),
 	}
 }
 

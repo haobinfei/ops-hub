@@ -120,7 +120,7 @@ func (s *Service) GenerateEdgeMining(ctx context.Context, in EdgeInput) (string,
 		return "", err
 	}
 	// 类别与边方向的校验。三种都要拦：
-	//   ① 自创类别 → 撞 fault_edges 外键，采纳时才报错
+	//   ① 自创类别 → 撞 规则级边表 外键，采纳时才报错
 	//   ② 自环（from == to）→ 树上一条自己指向自己的边，Depth 递归会死循环
 	//   ③ 重复已有边 → 采纳时报唯一约束冲突
 	if err := checkEdge(gen.Payload, in); err != nil {
@@ -153,7 +153,7 @@ func checkEdge(p Payload, in EdgeInput) error {
 			return fmt.Errorf("这条边 %s 已经存在（重复建议会在采纳时撞唯一约束）", key)
 		}
 	}
-	// kind 值域：fault_edges 的 CHECK 只允许 causes / suppresses。
+	// kind 值域：规则级边表 的 CHECK 只允许 causes / suppresses。
 	if k := str(p, "kind"); k != "" && k != "causes" && k != "suppresses" {
 		return fmt.Errorf("边的 kind 只能是 causes / suppresses，实际 %q", k)
 	}
@@ -189,7 +189,7 @@ func SortClassPairs(in []ClassPair) []ClassPair {
 
 // EdgeConfidence 一条边的置信度。
 //
-// ⚠️ 本项**刻意不加 fault_edges.confidence 列**（与 US-603 维度集只读同一口径）。
+// ⚠️ 本项**刻意不加 规则级边表.confidence 列**（与 US-603 维度集只读同一口径）。
 // 理由：置信度的定义是"由采纳/驳回与 verdict 统计得出"（PRD 原文），
 // 也就是说它是**派生值**。落一列就是同一件事存两份，必然漂移 ——
 // 而漂移的表现是"页面显示的置信度与它据以计算的统计对不上"，

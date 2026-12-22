@@ -20,13 +20,13 @@ import (
 
 // TestRouteActuallyTiersRestartRules 断言 route 真的调用了平台分档。
 //
-// 没有这条：faulttree.RestartNotify 写了、测试钉得很牢、页面上还显示着
+// 没有这条：alertkind.RestartNotify 写了、测试钉得很牢、页面上还显示着
 // 「1~3 次 evidence / >10 次 S1」这张只读表 —— 而分诊路径从来不调用它。
 // 于是"每个 Pod 重启都建单"这条投诉一点没变，且没有任何报错。
 func TestRouteActuallyTiersRestartRules(t *testing.T) {
 	body := funcBody(t, readCoreFile(t, "ticket/ingest.go"), "func (s *Store) route(")
-	if !strings.Contains(body, "faulttree.IsRestartRule(") {
-		t.Error("route 里必须先用 faulttree.IsRestartRule 判断是不是重启类：\n" +
+	if !strings.Contains(body, "alertkind.IsRestartRule(") {
+		t.Error("route 里必须先用 alertkind.IsRestartRule 判断是不是重启类：\n" +
 			"少了它，所有规则都会走分档，非重启类告警会被按\"窗口内触发次数\"误降为证据")
 	}
 	if !strings.Contains(body, "s.applyRestartTier(") {
@@ -36,19 +36,19 @@ func TestRouteActuallyTiersRestartRules(t *testing.T) {
 	}
 }
 
-// TestRestartTierUsesThePureFunction 断言分档走的是 faulttree.RestartNotify，
+// TestRestartTierUsesThePureFunction 断言分档走的是 alertkind.RestartNotify，
 // 而不是在 ticket 包里重写一套次数阈值。
 //
 // 一份判据两处实现是本项目明令禁止的：页面显示的阈值来自 faulttree，
 // 若这里再写一遍 `count > 10`，两处迟早漂移成"说明说 >10、实际按 >5 判"。
 func TestRestartTierUsesThePureFunction(t *testing.T) {
 	body := funcBody(t, readCoreFile(t, "ticket/ingest.go"), "func (s *Store) applyRestartTier(")
-	if !strings.Contains(body, "faulttree.RestartNotify(") {
-		t.Error("applyRestartTier 必须调用 faulttree.RestartNotify —— " +
+	if !strings.Contains(body, "alertkind.RestartNotify(") {
+		t.Error("applyRestartTier 必须调用 alertkind.RestartNotify —— " +
 			"分档阈值只能有一处实现（PRD 05 §六.3 的落点就是它）")
 	}
-	if !strings.Contains(body, "faulttree.EventWindow") {
-		t.Error("分档理由里必须带上 faulttree.EventWindow 的窗口：" +
+	if !strings.Contains(body, "alertkind.EventWindow") {
+		t.Error("分档理由里必须带上 alertkind.EventWindow 的窗口：" +
 			"页面要写\"近 N 分钟\"，两处各写一个窗口迟早分叉")
 	}
 }
@@ -111,8 +111,8 @@ func TestRestartSummaryComesFromEventStream(t *testing.T) {
 		t.Error("Count 必须用 count(*) 独立查：明细有 LIMIT，" +
 			"拿明细长度当次数会把\"已截断\"静默变成\"只有这么多次\" —— 而次数决定分档")
 	}
-	if !strings.Contains(src, "faulttree.EventWindow") {
-		t.Error("窗口必须用 faulttree.EventWindow：与分档同一个常量，" +
+	if !strings.Contains(src, "alertkind.EventWindow") {
+		t.Error("窗口必须用 alertkind.EventWindow：与分档同一个常量，" +
 			"两处各写一个窗口会出现\"页面 7 次、却按 10 次判了 S1\"")
 	}
 }
@@ -127,8 +127,8 @@ func TestIncidentRestartSummaryDedupes(t *testing.T) {
 		t.Error("实例级重启汇总必须 SELECT DISTINCT：\n" +
 			"同一 fingerprint 挂在多张单上时，同一次重启会被数成多次，次数翻倍而无人察觉")
 	}
-	if !strings.Contains(body, "faulttree.IsRestartRule(") {
-		t.Error("实例级汇总必须在 Go 里用 faulttree.IsRestartRule 过滤规则名：" +
+	if !strings.Contains(body, "alertkind.IsRestartRule(") {
+		t.Error("实例级汇总必须在 Go 里用 alertkind.IsRestartRule 过滤规则名：" +
 			"写进 SQL 就会与 faulttree 那份判据漂移（分档认、页面不认）")
 	}
 }
@@ -178,7 +178,7 @@ func TestRestartBlockDoesNotJudge(t *testing.T) {
 	for _, bad := range []string{"> 10", ">= 10", "> 3", ">= 4"} {
 		if strings.Contains(src, bad) {
 			t.Errorf("RestartBlock.vue 里出现了阈值比较 %q：\n"+
-				"分档阈值只能有一处实现（faulttree.RestartNotify），"+
+				"分档阈值只能有一处实现（alertkind.RestartNotify），"+
 				"前端重推一遍必然与后端漂移。应该直接用后端下发的 tier/severity。", bad)
 		}
 	}

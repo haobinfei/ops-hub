@@ -36,26 +36,29 @@ export const api = {
 
   listUsers: () => request('/api/v1/users'),
   listTeams: () => request('/api/v1/teams'),
-  faultTree: () => request('/api/v1/fault-tree'),
-  upsertFaultClass: (id, payload) =>
-    request(`/api/v1/fault-tree/classes/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
-  upsertFaultEdge: (payload) =>
-    request('/api/v1/fault-tree/edges', { method: 'PUT', body: JSON.stringify(payload) }),
-  deleteFaultEdge: (from, to) =>
-    request(`/api/v1/fault-tree/edges/${from}/${to}`, { method: 'DELETE' }),
-  upsertFaultRule: (payload) =>
-    request('/api/v1/fault-tree/rules', { method: 'PUT', body: JSON.stringify(payload) }),
-  deleteFaultRule: (pattern) =>
-    request(`/api/v1/fault-tree/rules/${encodeURIComponent(pattern)}`, { method: 'DELETE' }),
+  // 规则中心（ADR 0003）：DB 为唯一真相源，web 直写。
+  rules: () => request('/api/v1/rules'),
+  ruleDetail: (id) => request(`/api/v1/rules/${encodeURIComponent(id)}`),
+  ruleCheckout: (id) => request(`/api/v1/rules/${encodeURIComponent(id)}/checkout`, { method: 'POST', body: '{}' }),
+  ruleRelease: (id) => request(`/api/v1/rules/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
+  saveRuleDraft: (id, payload) =>
+    request(`/api/v1/rules/${encodeURIComponent(id)}/draft`, { method: 'POST', body: JSON.stringify(payload) }),
+  discardRuleDraft: (id) =>
+    request(`/api/v1/rules/${encodeURIComponent(id)}/draft`, { method: 'DELETE' }),
+  publishRules: (note = '') =>
+    request('/api/v1/rules/publish', { method: 'POST', body: JSON.stringify({ note }) }),
+  rollbackRules: (version, note = '') =>
+    request('/api/v1/rules/rollback', { method: 'POST', body: JSON.stringify({ version, note }) }),
+  ruleGraph: () => request('/api/v1/rules/graph'),
+  ruleGaps: () => request('/api/v1/rules/gaps'),
+  ruleVersions: () => request('/api/v1/rules/versions'),
+  ruleVersion: (version) => request(`/api/v1/rules/versions/${version}`),
+  tryRule: (payload) =>
+    request('/api/v1/rules/try', { method: 'POST', body: JSON.stringify(payload) }),
 
   // 配置管理页（PRD 05 #17 / M6）：三块原本"只能写 SQL"的配置。
   // 分支与手册的写失败一律是 400 + 原因（后端校验），页面直接把 error 显示出来 ——
   // 文案就是"哪个条件不合法"，比"保存失败"有用得多。
-  configBranches: () => request('/api/v1/config/branches'),
-  saveConfigBranch: (id, payload) =>
-    request(`/api/v1/config/branches/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
-  deleteConfigBranch: (id) =>
-    request(`/api/v1/config/branches/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   configPlaybooks: () => request('/api/v1/config/playbooks'),
   saveConfigPlaybook: (payload) =>
     request('/api/v1/config/playbooks', { method: 'PUT', body: JSON.stringify(payload) }),

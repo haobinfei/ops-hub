@@ -21,7 +21,7 @@ func TestOnIncidentEventOnlyOnCreate(t *testing.T) {
 
 	// 新建 → 发
 	s.onIncidentEvent(context.Background(), ticket.IncidentEvent{
-		IncidentID: "i-1", Created: true, Class: "dependency", Title: "pg 打满", Severity: "S1",
+		IncidentID: "i-1", Created: true, RuleID: "r-dependency", Title: "pg 打满", Severity: "S1",
 	})
 	if firing == 0 {
 		t.Fatal("新建实例应发通知")
@@ -30,7 +30,7 @@ func TestOnIncidentEventOnlyOnCreate(t *testing.T) {
 	// 并入（Created=false）→ 不发
 	before := firing
 	s.onIncidentEvent(context.Background(), ticket.IncidentEvent{
-		IncidentID: "i-1", Created: false, Class: "dependency", Title: "pg 打满",
+		IncidentID: "i-1", Created: false, RuleID: "r-dependency", Title: "pg 打满",
 	})
 	if firing != before {
 		t.Errorf("并入现有实例不该重复叫人，多发了 %d 次", firing-before)

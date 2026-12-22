@@ -65,7 +65,7 @@ func (s *Server) startScopeUpdateSweep(ctx context.Context) {
 // factEndCandidate 是一个「一条告警都不在响了」的实例。
 type factEndCandidate struct {
 	ID          string
-	Class       string
+	RuleID      string
 	AnchorLevel string
 	Round       int
 	Dims        map[string]string
@@ -80,7 +80,7 @@ type factEndCandidate struct {
 //	② 当前 firing 数 = 0 —— 只要还有一条在响就不是结束。
 func (s *Server) sweepFactEnd(ctx context.Context) {
 	rows, err := s.db.Query(ctx, `
-		SELECT i.id::text, i.fault_class, i.anchor_level, i.round, i.dims,
+		SELECT i.id::text, i.anchor_rule_id, i.anchor_level, i.round, i.dims,
 		       (SELECT count(*) FROM core_ticket_alerts a
 		          JOIN core_tickets t ON t.id = a.ticket_id
 		         WHERE t.incident_id = i.id AND a.status = 'firing') AS firing
@@ -98,7 +98,7 @@ func (s *Server) sweepFactEnd(ctx context.Context) {
 		var c factEndCandidate
 		var dims []byte
 		var firing int
-		if err := rows.Scan(&c.ID, &c.Class, &c.AnchorLevel, &c.Round, &dims, &firing); err != nil {
+		if err := rows.Scan(&c.ID, &c.RuleID, &c.AnchorLevel, &c.Round, &dims, &firing); err != nil {
 			continue
 		}
 		if firing > 0 {
@@ -119,9 +119,9 @@ func (s *Server) sweepFactEnd(ctx context.Context) {
 			logx.Ctx(ctx).Error("标记实例已恢复失败", "err", err, "incident", c.ID)
 			continue
 		}
-		s.notifyResolvedR(ctx, c.ID, InstanceTitle(c.Class, c.AnchorLevel, c.Dims),
-			c.Class, c.Round, s.stillFiringApps(ctx, c.ID))
-		logx.Ctx(ctx).Info("事实结束，已发恢复通知", "incident", c.ID, "class", c.Class, "round", c.Round)
+		s.notifyResolvedR(ctx, c.ID, s.instanceTitle(ctx, c.RuleID, c.AnchorLevel, c.Dims),
+			c.RuleID, c.Round, s.stillFiringApps(ctx, c.ID))
+		logx.Ctx(ctx).Info("事实结束，已发恢复通知", "incident", c.ID, "rule_id", c.RuleID, "round", c.Round)
 	}
 }
 
@@ -173,7 +173,7 @@ func (s *Server) sweepScopeUpdates(ctx context.Context) {
 		return
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT i.id::text, i.fault_class, i.anchor_level, i.round, i.dims,
+		SELECT i.id::text, i.anchor_rule_id, i.anchor_level, i.round, i.dims,
 		       COALESCE((SELECT MIN(t.severity) FROM core_tickets t
 		                 WHERE t.incident_id = i.id AND t.status IN ('open','in_progress')), ''),
 		       i.last_notified_apps
@@ -184,16 +184,16 @@ func (s *Server) sweepScopeUpdates(ctx context.Context) {
 		return
 	}
 	type cand struct {
-		id, class, anchor, sev string
-		round                  int
-		dims                   map[string]string
-		prev                   []byte
+		id, ruleID, anchor, sev string
+		round                   int
+		dims                    map[string]string
+		prev                    []byte
 	}
 	var cands []cand
 	for rows.Next() {
 		var c cand
 		var dims, prev []byte
-		if err := rows.Scan(&c.id, &c.class, &c.anchor, &c.round, &dims, &c.sev, &prev); err != nil {
+		if err := rows.Scan(&c.id, &c.ruleID, &c.anchor, &c.round, &dims, &c.sev, &prev); err != nil {
 			continue
 		}
 		c.dims = decodeDims(dims)
@@ -239,8 +239,8 @@ func (s *Server) sweepScopeUpdates(ctx context.Context) {
 			round = 1
 		}
 		ev := notify.Event{
-			RootID: c.id, RootName: InstanceTitle(c.class, c.anchor, c.dims),
-			Kind: notify.KindUpdate, Severity: c.sev, Category: c.class, At: time.Now(),
+			RootID: c.id, RootName: s.instanceTitle(ctx, c.ruleID, c.anchor, c.dims),
+			Kind: notify.KindUpdate, Severity: c.sev, Category: s.ruleNameOrID(ctx, c.ruleID), At: time.Now(),
 			URL: s.incidentURL(c.id), Round: round,
 			Affected: cur, NewAffected: fresh,
 		}
@@ -295,13 +295,13 @@ func (s *Server) saveNotifiedApps(ctx context.Context, incidentID string, names 
 //
 // 与 KindResolved 分开（ADR 0001 §4）：resolved 是「现象消失」，closed 是
 // 「这件事结束了、可复盘」。发研发（RoleDev），不给电话。
-func (s *Server) notifyClosed(ctx context.Context, incidentID, rootName, class string) {
+func (s *Server) notifyClosed(ctx context.Context, incidentID, rootName, ruleID string) {
 	if incidentID == "" {
 		return
 	}
 	ev := notify.Event{
 		RootID: incidentID, RootName: rootName, Kind: notify.KindClosed,
-		Severity: s.severityOfGroup(ctx, incidentID), Category: class, At: time.Now(),
+		Severity: s.severityOfGroup(ctx, incidentID), Category: s.ruleNameOrID(ctx, ruleID), At: time.Now(),
 		URL: s.incidentURL(incidentID),
 	}
 	s.dispatchNotify(ctx, ev)

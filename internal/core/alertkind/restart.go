@@ -1,4 +1,4 @@
-package faulttree
+package alertkind
 
 // 重启类告警的分档（PRD 02 · E5 / US-501），以及事件型告警的规则判据（US-503）。
 //

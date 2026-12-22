@@ -10,15 +10,8 @@ import { toast } from '../lib/store';
 import { byKey, pageOf } from '../domains';
 import { PAGES } from '../data/mock';
 
-// 配置管理页（PRD 05 #17 / M6）—— 三个子页：
-//
-//	branches   判定分支（US-601）   可读可写
-//	playbooks  排查手册（US-602）   可读可写
-//	dimensions 合并维度（US-603）   **只读**
-//
-// 与故障树页的分工：那边管"有哪些类别、它们怎么连"，这里管"每类怎么判定、
-// RCA 该看哪些手册、按什么维度合并"。分开放是因为三块配置的修改频率、
-// 影响面、权限都不同，混在一个画布页里会让人以为它们是一件事。
+// 配置管理页：排查手册（可读写）与合并维度回退链（只读）。
+// 判定分支与类别映射已随 ADR 0003 删除；规则语义在「规则与收敛配置」页维护。
 
 const route = useRoute();
 const domain = byKey('config');
@@ -27,135 +20,13 @@ const tab = computed(() => page.value.k);
 
 const loading = ref(false);
 const err = ref('');
-
-// ---------- 判定分支（US-601） ----------
-const branches = ref([]);
-const classes = ref([]);
 const busy = ref(false);
-
-// 条件编辑器：分片成"结构化行"而不是让用户直接写 JSON。
-//
-// 为什么不直接给个 JSON 文本框：条件里有四种形态（rule / any / patterns /
-// metric+阈值），填错一个字段名的表现是"保存成功、分支永远不命中"。
-// 结构化输入让类型错误变成不可能（下拉里没有的选项填不进去），
-// 而真正的语义错误（比如 metric 没填阈值）后端会拒掉并说明原因。
-const condKind = ['rule', 'any', 'patterns', 'metric'];
-const judgeOps = [
-  { v: 'lt', n: '小于（<）' },
-  { v: 'gt', n: '大于（>）' },
-];
-
-const editing = ref(null); // 正在编辑的分支（null = 未开弹窗）
-
-function blankBranch() {
-  return {
-    id: '',
-    fault_class: '',
-    position: 0,
-    enabled: true,
-    runbook: '',
-    // UI 态的字段（提交前组成 conditions JSON）
-    kind: 'patterns',
-    rulesText: '',      // rule: 单个规则名；any: 逗号分隔；patterns: 逗号分隔 glob
-    metric: '',
-    op: 'lt',
-    threshold: 0,
-    unlessText: '',
-    isNew: true,
-  };
-}
-
-// toUI 把库里的分支条件摊平成编辑态。
-//
-// 只支持**单条件**分支的往返（all 里恰好一个条件）：多条件分支（all 里两个以上）
-// 打开编辑时会被标成"复杂条件、请用 SQL"，而不是硬摊平 —— 摊平会丢条件，
-// 而丢了条件的"保存"会把一条正确配置改坏，这比不让编辑严重得多。
-function toUI(b) {
-  const ui = {
-    id: b.id,
-    fault_class: b.fault_class,
-    position: b.position,
-    enabled: b.enabled,
-    runbook: b.runbook,
-    unlessText: '',
-    kind: 'patterns',
-    rulesText: '',
-    metric: '',
-    op: 'lt',
-    threshold: 0,
-    isNew: false,
-    complex: false,
-  };
-  let cond = null;
-  try {
-    cond = JSON.parse(b.conditions || '{}');
-  } catch {
-    ui.complex = true;
-    return ui;
-  }
-  const all = cond.all || [];
-  if (all.length !== 1) {
-    ui.complex = true;
-    return ui;
-  }
-  const c = all[0];
-  if (c.rule) {
-    ui.kind = 'rule';
-    ui.rulesText = c.rule;
-  } else if (c.any) {
-    ui.kind = 'any';
-    ui.rulesText = (c.any || []).join(', ');
-  } else if (c.patterns) {
-    ui.kind = 'patterns';
-    ui.rulesText = (c.patterns || []).join(', ');
-  } else if (c.metric) {
-    ui.kind = 'metric';
-    ui.metric = c.metric;
-    ui.op = c.lt != null ? 'lt' : 'gt';
-    ui.threshold = c.lt != null ? c.lt : c.gt;
-  }
-  ui.unlessText = (cond.unless || []).join(', ');
-  return ui;
-}
-
-// fromUI 把编辑态组装成 conditions JSON（后端仍会复校一遍）。
-function fromUI(ui) {
-  const split = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
-  let cond;
-  if (ui.kind === 'rule') {
-    cond = { rule: String(ui.rulesText || '').trim() };
-  } else if (ui.kind === 'any') {
-    cond = { any: split(ui.rulesText) };
-  } else if (ui.kind === 'metric') {
-    const expr = String(ui.metric || '').trim();
-    if (!expr) return { error: '指标表达式必填，例如 pg_up' };
-    // 阈值用 Number 而不是 parseInt：0.5 这类阈值 parseInt 会变成 0，
-    // 而 0 是个"恒成立"的阈值 —— 静默失效的经典形态。
-    const v = Number(ui.threshold);
-    if (!Number.isFinite(v)) return { error: '阈值必须是数字' };
-    cond = { metric: expr };
-    cond[ui.op] = v;
-  } else {
-    cond = { patterns: split(ui.rulesText) };
-  }
-  if (!cond.rule && !cond.any && !cond.patterns && !cond.metric) {
-    return { error: '至少填一个条件' };
-  }
-  const out = { all: [cond] };
-  const unless = split(ui.unlessText);
-  if (unless.length) out.unless = unless;
-  return { conditions: out };
-}
 
 async function load() {
   loading.value = true;
   err.value = '';
   try {
-    if (tab.value === 'branches') {
-      const d = await api.configBranches();
-      branches.value = d.branches || [];
-      classes.value = d.classes || [];
-    } else if (tab.value === 'playbooks') {
+    if (tab.value === 'playbooks') {
       const d = await api.configPlaybooks();
       playbooks.value = d.playbooks || [];
       components.value = d.components || [];
@@ -167,75 +38,6 @@ async function load() {
   } finally {
     loading.value = false;
   }
-}
-
-function openBranch(b) {
-  editing.value = b ? toUI(b) : blankBranch();
-}
-
-async function saveBranch() {
-  const ui = editing.value;
-  if (!ui) return;
-  const id = String(ui.id || '').trim();
-  if (!id) return toast('分支 id 必填', 'bad');
-  if (!ui.fault_class) return toast('必须选择所属类别', 'bad');
-  const built = fromUI(ui);
-  if (built.error) return toast(built.error, 'bad');
-  busy.value = true;
-  try {
-    await api.saveConfigBranch(id, {
-      id,
-      fault_class: ui.fault_class,
-      conditions: built.conditions,
-      runbook: ui.runbook || '',
-      position: Number(ui.position) || 0,
-      enabled: ui.enabled !== false,
-    });
-    toast('已保存');
-    editing.value = null;
-    await load();
-  } catch (e) {
-    toast(e.message || '保存失败', 'bad');
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function delBranch(b) {
-  if (!confirm(`删除分支「${b.id}」？这一类的判定会少一条依据。`)) return;
-  try {
-    await api.deleteConfigBranch(b.id);
-    toast('已删除');
-    await load();
-  } catch (e) {
-    toast(e.message || '删除失败', 'bad');
-  }
-}
-
-// 条件的人话描述（列表里显示，避免为了看懂一条分支还要打开弹窗）。
-function condText(b) {
-  let cond;
-  try {
-    cond = JSON.parse(b.conditions || '{}');
-  } catch {
-    return '（条件解析失败）';
-  }
-  const parts = (cond.all || []).map((c) => {
-    if (c.rule) return `规则 = ${c.rule}`;
-    if (c.any) return `命中任一：${(c.any || []).join(' / ')}`;
-    if (c.patterns) return `匹配：${(c.patterns || []).join(' / ')}`;
-    if (c.metric) {
-      const op = c.lt != null ? `< ${c.lt}` : `> ${c.gt}`;
-      return `${c.metric} ${op}`;
-    }
-    return '（空条件）';
-  });
-  const un = (cond.unless || []).length ? `，除非命中 ${cond.unless.join(' / ')}` : '';
-  return (parts.join(' 且 ') || '（无条件）') + un;
-}
-
-function className(id) {
-  return classes.value.find((c) => c.id === id)?.name || id;
 }
 
 // ---------- 排查手册（US-602） ----------
@@ -297,15 +99,12 @@ const dims = ref(null);
 watch(tab, load);
 onMounted(load);
 
-useEsc(
-  () => !!editing.value || !!pbEdit.value,
-  () => { editing.value = null; pbEdit.value = null; },
-);
+useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
 </script>
 
 <template>
   <div class="page">
-    <PageHead title="配置管理" sub="判定分支 / 排查手册 / 合并维度 —— 原本只能写 SQL 的三块配置" />
+    <PageHead title="配置管理" sub="排查手册 / 合并维度" />
 
     <SubNav site="config" :pages="PAGES.config" :current="tab" />
 
@@ -315,60 +114,8 @@ useEsc(
       </StateBlock>
     </div>
 
-    <!-- ============ 判定分支（US-601） ============ -->
-    <template v-if="tab === 'branches'">
-      <div class="card">
-        <div class="sec">
-          <h2>判定分支</h2>
-          <span class="tiny">
-            一个类别可有多条分支，按优先级（position 小的在前）依次试；
-            <b>第一个命中且指标校验通过</b>的决定这一单属于哪一类。
-          </span>
-        </div>
-        <p class="tiny hint">
-          分支存的是「与门」条件：<code>all</code> 里的条件要全部成立，<code>unless</code> 命中即排除该分支。
-          指标条件查不到时<b>不算条件不满足</b>（记「未校验」并跳过这条分支，而不是落选）——
-          这是有意的：查不到指标时把类别判成别的，比不判更糟。
-        </p>
-        <StateBlock v-if="loading" kind="loading" variant="card" :rows="3" />
-        <table v-else>
-          <thead>
-            <tr>
-              <th style="width:120px">分支 id</th>
-              <th style="width:120px">类别</th>
-              <th>条件</th>
-              <th style="width:70px">优先级</th>
-              <th style="width:80px">启用</th>
-              <th style="width:130px"></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="b in branches" :key="b.id">
-              <td class="mono">{{ b.id }}</td>
-              <td>{{ className(b.fault_class) }}</td>
-              <td class="tiny">{{ condText(b) }}</td>
-              <td>{{ b.position }}</td>
-              <td>
-                <span :class="['pill', b.enabled ? 'ok' : 'off']">{{ b.enabled ? '启用' : '停用' }}</span>
-              </td>
-              <td class="ta-r">
-                <button class="btn ghost sm" @click="openBranch(b)">编辑</button>
-                <button class="btn ghost sm" @click="delBranch(b)">删除</button>
-              </td>
-            </tr>
-            <tr v-if="!branches.length">
-              <td colspan="6" class="tiny">还没有分支配置。没有分支时按规则映射分诊，不会错判 —— 只是类别不会随证据细化。</td>
-            </tr>
-          </tbody>
-        </table>
-        <div class="row-end">
-          <button class="btn sm" @click="openBranch(null)">＋ 新建分支</button>
-        </div>
-      </div>
-    </template>
-
     <!-- ============ 排查手册（US-602） ============ -->
-    <template v-else-if="tab === 'playbooks'">
+    <template v-if="tab === 'playbooks'">
       <div class="card">
         <div class="sec">
           <h2>排查手册</h2>
@@ -452,95 +199,6 @@ useEsc(
         </template>
       </div>
     </template>
-
-    <!-- ============ 分支编辑弹窗 ============ -->
-    <div v-if="editing" class="modal-bg" @click.self="editing = null">
-      <div class="modal wide">
-        <h3>{{ editing.isNew ? '新建判定分支' : '编辑判定分支' }}</h3>
-
-        <div v-if="editing.complex" class="warn">
-          这条分支的条件是<b>多条与门</b>（all 里不止一个条件），这里不提供图形编辑 ——
-          摊平会丢条件，而"保存"会把一条正确配置改坏。请用 SQL 维护它。
-        </div>
-
-        <template v-else>
-          <div class="grid2">
-            <div class="fld">
-              <label>分支 id</label>
-              <input v-model="editing.id" class="mono" :disabled="!editing.isNew" placeholder="pg-slow" />
-              <span class="tiny">唯一标识，建成后不可改（改 id 等于删旧建新）</span>
-            </div>
-            <div class="fld">
-              <label>所属类别</label>
-              <select v-model="editing.fault_class" class="sel">
-                <option value="" disabled>选择类别</option>
-                <option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}（{{ c.id }}）</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="grid2">
-            <div class="fld">
-              <label>条件类型</label>
-              <select v-model="editing.kind" class="sel">
-                <option value="patterns">glob 模式（推荐，可写 Redis*）</option>
-                <option value="rule">精确规则名</option>
-                <option value="any">命中任一规则</option>
-                <option value="metric">指标阈值</option>
-              </select>
-            </div>
-            <div class="fld">
-              <label>优先级 position</label>
-              <input v-model.number="editing.position" type="number" />
-              <span class="tiny">小的先试</span>
-            </div>
-          </div>
-
-          <div v-if="editing.kind !== 'metric'" class="fld">
-            <label>{{ editing.kind === 'rule' ? '规则名' : '规则名 / 模式（逗号分隔）' }}</label>
-            <input v-model="editing.rulesText" class="mono"
-                   :placeholder="editing.kind === 'rule' ? 'PG 连接数超阈值' : 'Redis*, PG*'" />
-          </div>
-          <div v-else class="grid3">
-            <div class="fld">
-              <label>指标表达式</label>
-              <input v-model="editing.metric" class="mono" placeholder="pg_up" />
-            </div>
-            <div class="fld">
-              <label>判定</label>
-              <select v-model="editing.op" class="sel">
-                <option v-for="o in judgeOps" :key="o.v" :value="o.v">{{ o.n }}</option>
-              </select>
-            </div>
-            <div class="fld">
-              <label>阈值</label>
-              <input v-model.number="editing.threshold" type="number" step="any" />
-            </div>
-          </div>
-
-          <div class="fld">
-            <label>禁止门 unless（逗号分隔，命中即排除本分支）</label>
-            <input v-model="editing.unlessText" class="mono" placeholder="计划内变更*" />
-            <span class="tiny">支持 glob。留空 = 不禁任何规则</span>
-          </div>
-
-          <div class="fld">
-            <label>runbook（命中这条分支时给的值班提示）</label>
-            <textarea v-model="editing.runbook" rows="2" placeholder="先看连接数，再看慢查询" />
-          </div>
-
-          <label class="chk">
-            <input type="checkbox" v-model="editing.enabled" />
-            <span>启用（停用的分支不参与求值，但保留在列表里可随时开回来）</span>
-          </label>
-        </template>
-
-        <div class="mf">
-          <button class="btn ghost sm" @click="editing = null">取消</button>
-          <button class="btn sm" :disabled="busy || editing.complex" @click="saveBranch">保存</button>
-        </div>
-      </div>
-    </div>
 
     <!-- ============ 手册编辑弹窗 ============ -->
     <div v-if="pbEdit" class="modal-bg" @click.self="pbEdit = null">
