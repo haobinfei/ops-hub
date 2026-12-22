@@ -411,15 +411,19 @@ func New(db *pgxpool.Pool, ts *ticket.Store, cfg Config) *Service {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultTimeout
 	}
-	if cfg.Model == "" {
-		cfg.Model = "deepseek"
-	}
 	if cfg.MinSeverity == "" {
 		cfg.MinSeverity = "S2"
 	}
 	// 引擎默认为 Holmes：老部署没配 RCA_ENGINE 时行为与升级前完全一致。
 	if cfg.Engine != EngineMultiAgent {
 		cfg.Engine = EngineHolmes
+	}
+	// 「deepseek」是 Holmes 的 modelList 别名，不是 litellm 的模型名。
+	// 只有 Holmes 才补这个默认值；multi_agent 留空走 rca-agent 的 DEFAULT_MODEL，
+	// 否则切主引擎后 rcad 会把裸别名 deepseek 传给 litellm → BadRequestError
+	// "GetLLMProvider Exception - list index out of range"（2026-12-22 实测）。
+	if cfg.Engine == EngineHolmes && cfg.Model == "" {
+		cfg.Model = "deepseek"
 	}
 	// 影子引擎：只接受 holmes / multi_agent 两种，且不能和正式引擎相同
 	// （自己跟自己比毫无意义，白白多花一倍模型额度）；地址没配也视为关闭。

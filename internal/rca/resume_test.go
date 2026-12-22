@@ -247,3 +247,17 @@ func TestCallHolmesWithEndpointUsesGivenAddress(t *testing.T) {
 		t.Errorf("工具调用应保留 1 条，得到 %d", len(res.ToolCalls))
 	}
 }
+
+// 切主引擎踩过的坑：New() 的 Model 默认值 "deepseek" 是 Holmes 的别名，
+// multi_agent 下必须保持空串（让 rca-agent 用 DEFAULT_MODEL = openai/...）。
+func TestMultiAgentModelNotDefaultedToHolmesAlias(t *testing.T) {
+	s := New(nil, nil, Config{Engine: EngineMultiAgent, URL: "http://ops-hub-rca-agent:8090"})
+	if s.cfg.Model != "" {
+		t.Errorf("正式 multi_agent 且未配 AGENT_MODEL 时应保持空串，得到 %q —— "+
+			"会把 Holmes 裸别名传给 litellm 导致每次调用失败", s.cfg.Model)
+	}
+	sh := New(nil, nil, Config{Engine: EngineHolmes, URL: "http://holmes"})
+	if sh.cfg.Model != "deepseek" {
+		t.Errorf("Holmes 默认模型仍应为 deepseek，得到 %q", sh.cfg.Model)
+	}
+}
