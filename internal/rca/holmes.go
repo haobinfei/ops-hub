@@ -179,6 +179,12 @@ const closureAsk = `查询预算已经用尽，工具调用次数达到上限。
 // Holmes 会 copy 历史、更新 system prompt、把 ask 追加成最后一条 user 消息。
 // 所以模型看得到自己刚查过的那些结果，只需要写结论。
 func (s *Service) callHolmesClosure(ctx context.Context, history []map[string]any, sysPrompt, ask string) (*holmesResp, error) {
+	return s.callHolmesClosureAt(ctx, s.cfg.URL, s.cfg.Model, history, sysPrompt, ask)
+}
+
+// callHolmesClosureAt 同 callHolmesClosure，但显式指定地址与模型（反向影子
+// （正式 multi_agent + 影子 holmes）的收口请求也要发往影子地址、用影子模型）。
+func (s *Service) callHolmesClosureAt(ctx context.Context, endpoint, model string, history []map[string]any, sysPrompt, ask string) (*holmesResp, error) {
 	if len(history) == 0 {
 		return nil, errors.New("没有可续接的对话历史")
 	}
@@ -188,9 +194,9 @@ func (s *Service) callHolmesClosure(ctx context.Context, history []map[string]an
 	if role, _ := history[0]["role"].(string); role != "system" {
 		history = append([]map[string]any{{"role": "system", "content": ""}}, history...)
 	}
-	return s.callHolmesWith(ctx, holmesAsk{
+	return s.callHolmesWithEndpoint(ctx, endpoint, holmesAsk{
 		Ask:                    ask,
-		Model:                  s.cfg.Model,
+		Model:                  model,
 		AdditionalSystemPrompt: sysPrompt,
 		ResponseFormat:         map[string]any{"type": "json_object"},
 		ConversationHistory:    history,

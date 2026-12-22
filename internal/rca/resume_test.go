@@ -261,3 +261,58 @@ func TestMultiAgentModelNotDefaultedToHolmesAlias(t *testing.T) {
 		t.Errorf("Holmes 默认模型仍应为 deepseek，得到 %q", sh.cfg.Model)
 	}
 }
+
+// 反向影子（holmes 影子）必须与正式 Holmes 路径一样处理 DSML 方言：
+// 实测影子直接调用 71~72 次工具后返回原生工具调用方言，没有收口/重试就永远 failed。
+func TestShadowHolmesHandlesToolMarkup(t *testing.T) {
+	src := readRCASrc(t, "shadow.go")
+	for _, want := range []string{
+		"errors.Is(err, errToolMarkup)",
+		"callHolmesClosureAt(",
+		"影子收口请求仍返回工具调用方言",
+		"影子重试一次后仍然失败",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("shadow.go 的 holmes 影子缺少 %q —— 反向影子会被 DSML 打挂", want)
+		}
+	}
+}
+
+// callHolmesClosureAt 必须用传入的 endpoint/model（影子收口发往影子地址）。
+func TestCallHolmesClosureAtUsesGivenEndpointAndModel(t *testing.T) {
+	var gotPath, gotModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		gotModel, _ = in["model"].(string)
+		analysis, _ := json.Marshal(map[string]any{
+			"conclusion":          "收口结论",
+			"candidates":          []map[string]any{},
+			"verdict":             "data_missing",
+			"history_consistency": "none",
+			"verify_first":        "补证据",
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{"analysis": string(analysis)})
+	}))
+	defer srv.Close()
+
+	s := New(nil, nil, Config{URL: "http://unused.example.invalid", Model: "deepseek"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := s.callHolmesClosureAt(ctx, srv.URL, "shadow-model",
+		[]map[string]any{{"role": "system", "content": ""}, {"role": "user", "content": "x"}},
+		systemPrompt, closureAsk)
+	if err != nil {
+		t.Fatalf("收口调用失败: %v", err)
+	}
+	if gotPath != "/api/chat" {
+		t.Errorf("应发往传入 endpoint 的 /api/chat，实际 %q", gotPath)
+	}
+	if gotModel != "shadow-model" {
+		t.Errorf("应使用传入的模型影子名，实际 %q", gotModel)
+	}
+	if res.Verdict != "data_missing" {
+		t.Errorf("verdict 应为 data_missing，得到 %q", res.Verdict)
+	}
+}

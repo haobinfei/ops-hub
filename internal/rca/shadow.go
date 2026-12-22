@@ -19,6 +19,8 @@ package rca
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
@@ -91,14 +93,34 @@ func (s *Service) runShadow(findingID, ticketID, incidentID, ask string, meta ma
 	if engine == EngineHolmes {
 		// Holmes 影子：同一份事实包走 /api/chat，只取结论/verdict/工具调用；
 		// 无自愈提案（Holmes 没有），也不产出 agent_trace。
+		// 与正式 Holmes 路径同样处理 DSML 方言（实测影子直接调 71~72 次工具后
+		// 返回工具调用方言，不救的话反向影子永远 failed）：步数耗尽带历史收口，
+		// 未消耗工具预算则重试一次。收口/重试必须发往影子地址、用影子模型。
+		askOnce := func() (*holmesResp, error) {
+			return s.callHolmesWithEndpoint(ctx, s.cfg.ShadowURL, holmesAsk{
+				Ask:                    ask,
+				Model:                  s.cfg.ShadowModel,
+				AdditionalSystemPrompt: systemPrompt,
+				Meta:                   meta,
+				ResponseFormat:         map[string]any{"type": "json_object"},
+			})
+		}
 		var res *holmesResp
-		res, err = s.callHolmesWithEndpoint(ctx, s.cfg.ShadowURL, holmesAsk{
-			Ask:                    ask,
-			Model:                  s.cfg.ShadowModel,
-			AdditionalSystemPrompt: systemPrompt,
-			Meta:                   meta,
-			ResponseFormat:         map[string]any{"type": "json_object"},
-		})
+		res, err = askOnce()
+		if err != nil && errors.Is(err, errToolMarkup) {
+			if res != nil && res.toolCallCount() > 0 && len(res.ConversationHistory) > 0 {
+				res, err = s.callHolmesClosureAt(ctx, s.cfg.ShadowURL, s.cfg.ShadowModel,
+					res.ConversationHistory, systemPrompt, closureAsk)
+				if err != nil && errors.Is(err, errToolMarkup) {
+					err = fmt.Errorf("影子收口请求仍返回工具调用方言：%w", err)
+				}
+			} else {
+				res, err = askOnce()
+				if err != nil && errors.Is(err, errToolMarkup) {
+					err = fmt.Errorf("影子重试一次后仍然失败：%w", err)
+				}
+			}
+		}
 		if err != nil {
 			fail(err.Error())
 			return
