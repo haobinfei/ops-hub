@@ -157,10 +157,11 @@ opsHub:
   #
   # engine 决定调哪个地址：holmes 用 holmesURL；multi_agent 用 agentURL
   # （rca-agent 多 Agent 服务）。切换只改这一个值，Holmes 随时可回退。
+  # 2026-12-22：正式引擎切 multi_agent（多 Agent），Holmes 降级为只读影子（ADR 0004）。
   rcad:
     replicas: 1
     configVersion: "1"
-    engine: "holmes"
+    engine: "multi_agent"
     holmesURL: "http://holmes-holmes.holmes.svc"
     holmesModel: "deepseek"
     # 多 Agent 服务地址（engine=multi_agent 时使用）与模型全名（litellm 形式）
@@ -172,8 +173,8 @@ opsHub:
     # 影子引擎：正式引擎之外并行再调另一个引擎，结果只落 rca_shadow_finding 供对照
     # （不改正式结论/自愈/通知）。可取 holmes | multi_agent；空 = 关闭；
     # 与正式引擎相同会被忽略（不自己跟自己比）。
-    # 过渡期：正式 holmes → 影子 multi_agent；切正式 multi_agent 后改成 holmes。
-    shadowEngine: "multi_agent"
+    # 过渡期：正式 multi_agent → 影子 holmes（只读对照，不参与采纳/自愈/通知）。
+    shadowEngine: "holmes"
     # 自动调查的最低级别：S1 立即跑，S2 排队 delay 等同一团队的并列告警。
     # S3 只能手动触发——避免把模型额度花在大量低优先级告警上。
     minSeverity: "S2"
@@ -185,8 +186,8 @@ opsHub:
 
   # 多 Agent 根因分析引擎（ops-rca-agent）：FastAPI + LangGraph + LiteLLM，
   # 白泽分诊 → 烛阴/谛听/后土并行取证 → 獬豸裁决 → 神农开方；/v1/verify 走司命。
-  # 当前只被 rcad 当影子引擎并行调用（rcad.shadowEngine=multi_agent），
-  # 不写正式结论。模型网关是 OpenAI 兼容端点（deepseek-v4-flash）。
+  # 自 2026-12-22 起为正式引擎（rcad.engine=multi_agent），产出正式结论与自愈提案；
+  # Holmes 降级为影子对照（rcad.shadowEngine=holmes）。模型网关是 OpenAI 兼容端点（deepseek-v4-flash）。
   rcaAgent:
     replicas: 1
     # litellm 模型全名：OpenAI 兼容网关要带 openai/ 前缀，否则 litellm 会去找
