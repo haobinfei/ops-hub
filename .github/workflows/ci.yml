@@ -292,7 +292,9 @@ jobs:
           sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
           sed -i "s|ops-hub-tfrun:.*|ops-hub-tfrun:${tag}|" "$f"
           sed -i "s|ops-hub-rcad:.*|ops-hub-rcad:${tag}|" "$f"
-          sed -i "s|ops-hub-rca-agent:.*|ops-hub-rca-agent:${tag}|" "$f"
+          # ⚠️ 必须带镜像仓库前缀 ss-vip/：values 里 agentURL 也含
+          # ops-hub-rca-agent:8090，裸前缀会把地址一起替换成 tag（2026-12-22 踩过）
+          sed -i "s|ss-vip/ops-hub-rca-agent:.*|ss-vip/ops-hub-rca-agent:${tag}|" "$f"
 
           # agent 自更新靠 sha256 比对，**必须分架构**：
           # amd64 和 arm64 是两个不同的二进制，hash 完全不同。
@@ -339,7 +341,7 @@ jobs:
             sed -i "s|ops-hub-web:.*|ops-hub-web:${tag}|" "$f"
             sed -i "s|ops-hub-tfrun:.*|ops-hub-tfrun:${tag}|" "$f"
           sed -i "s|ops-hub-rcad:.*|ops-hub-rcad:${tag}|" "$f"
-          sed -i "s|ops-hub-rca-agent:.*|ops-hub-rca-agent:${tag}|" "$f"
+          sed -i "s|ss-vip/ops-hub-rca-agent:.*|ss-vip/ops-hub-rca-agent:${tag}|" "$f"
             sed -i "s|agentSha256Amd64:.*|agentSha256Amd64: \"$a\"|" "$f"
             sed -i "s|agentSha256Arm64:.*|agentSha256Arm64: \"$r\"|" "$f"
 

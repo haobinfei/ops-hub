@@ -166,7 +166,7 @@ opsHub:
     holmesURL: "http://holmes-holmes.holmes.svc"
     holmesModel: "deepseek"
     # 多 Agent 服务地址（engine=multi_agent 时使用）与模型全名（litellm 形式）
-    agentURL: "http://ops-hub-rca-agent:sha-2f636e7
+    agentURL: "http://ops-hub-rca-agent:8090"
     agentModel: ""
     # 与 rca-agent 的 AGENT_SHARED_SECRET 对齐（留空则不校验，仅联调这么用）
     # 实际值由 gitops 侧 Application 的 helm valuesObject 注入，不进公开仓库
