@@ -716,7 +716,7 @@ func (s *Service) triggerScoped(ctx context.Context, ticketID, incidentID, trigg
 	err = s.db.QueryRow(ctx, `
 		INSERT INTO rca_finding (ticket_id, incident_id, trigger, model, requested_by, status, not_before,
 		                         started_at, anchor_up_seen)
-		VALUES ($1, $6, $2, $3, $4, 'pending', $5, now(),
+		VALUES ($1, NULLIF($6::text, '')::uuid, $2, $3, $4, 'pending', $5, now(),
 		        COALESCE((SELECT anchor_up_count FROM core_incidents i
 		                  WHERE i.id = NULLIF($6::text, '')::uuid), 0))
 		RETURNING id::text`,

@@ -143,3 +143,20 @@ func TestShadowHasOwnTimeout(t *testing.T) {
 
 // 编译期占位：确保 shadow.go 里时间类型未被误删（测试导入 time 的使用）。
 var _ = time.Second
+
+// 手动触发调查的 INSERT 里 incident_id 参数必须始终按 text 再转 uuid。
+//
+// 2026-12-22 实测：原写法 VALUES ($1, $6, ...) 又写 NULLIF($6::text, ”)::uuid，
+// 同一个 $6 被 PostgreSQL 推断成 uuid 与 text 两种类型 → SQLSTATE 42P08
+// "inconsistent types deduced for parameter $6"，手动「分析根因」接口直接 500。
+// 两处都统一成 NULLIF($6::text, ”)::uuid 后参数只有 text 一种推断。
+func TestTriggerScopedIncidentParamTypeConsistent(t *testing.T) {
+	src := readRCASrc(t, "rca.go")
+	body := funcBodyRCA(t, src, "func (s *Service) triggerScoped(")
+	if !strings.Contains(body, "VALUES ($1, NULLIF($6::text, '')::uuid,") {
+		t.Error("triggerScoped 的 INSERT 未把 $6 统一成 text 再转 uuid —— PG 会报 42P08")
+	}
+	if strings.Contains(body, "VALUES ($1, $6,") {
+		t.Error("triggerScoped 的 VALUES 里 $6 被直接当 uuid 用，与 NULLIF($6::text...) 冲突")
+	}
+}
