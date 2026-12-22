@@ -9,12 +9,11 @@ import (
 
 // RuleMeta 是建单分诊需要的规则收敛语义（来自规则中心生效版本）。
 type RuleMeta struct {
-	ID      string
-	Name    string
-	Team    string
-	Notify  string
-	Signal  string
-	Runbook string
+	ID     string
+	Name   string
+	Team   string
+	Notify string
+	Signal string
 }
 
 func (m RuleMeta) NotifyValue() alertkind.Notify {

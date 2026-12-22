@@ -47,11 +47,10 @@ type Rule struct {
 	Enabled     bool
 
 	// 收敛语义（ADR 0003 §2）。notify 必填；scope/signal 为空表示未声明，
-	// 进覆盖缺口看板，发布不拦。runbook 取代旧 branches.
-	Notify  string
-	Scope   string
-	Signal  string
-	Runbook string
+	// 进覆盖缺口看板，发布不拦。
+	Notify string
+	Scope  string
+	Signal string
 }
 
 type ruleFile struct {
@@ -72,7 +71,6 @@ type ruleFile struct {
 		Notify      string            `yaml:"notify"`
 		Scope       string            `yaml:"scope"`
 		Signal      string            `yaml:"signal"`
-		Runbook     string            `yaml:"runbook"`
 	} `yaml:"rules"`
 }
 
@@ -190,7 +188,7 @@ func LoadRules(dir string) ([]Rule, error) {
 				Datasource: ds,
 				Labels:     r.Labels, Annotations: r.Annotations, Enabled: enabled,
 				Notify: notify, Scope: strings.TrimSpace(r.Scope),
-				Signal: strings.TrimSpace(r.Signal), Runbook: r.Runbook,
+				Signal: strings.TrimSpace(r.Signal),
 			})
 		}
 	}

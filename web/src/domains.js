@@ -69,30 +69,12 @@ export const DOMAINS = [
     cap: 'alert:write', pages: PAGES.rules, view: () => import('./views/Rules.vue'),
   },
   {
-    // 配置管理（PRD 05 #17 / M6）：判定分支、排查手册、合并维度。
-    //
-    // 为什么不塞进「故障树」页当子页：那边是一张画布（类别怎么连），
-    // 这里是三类表单（每类怎么判定、RCA 看哪些手册、按什么维度合并）。
-    // 混在一起会让人以为它们是一件事，而三块的修改频率与影响面完全不同。
-    // 权限沿用 iam:manage（与故障树同档）：能改树的人才能改这些。
-    key: 'config', name: '配置管理', path: '/config', pattern: '/config/:page?', icon: 'sliders-horizontal',
+    // 排查手册（原「配置管理」；ADR 0005 收口为排查手册唯一入口）。
+    // 页内保留可写的排查手册与只读的合并维度、根因调查运行期配置。
+    // 权限沿用 iam:manage（与故障树同档）：能改配置的人才能改手册。
+    key: 'config', name: '排查手册', path: '/config', pattern: '/config/:page?', icon: 'sliders-horizontal',
     group: 'admin', kind: 'service', cap: 'iam:manage', pages: PAGES.config,
     view: () => import('./views/Config.vue'),
-  },
-  {
-    // 模型建议（PRD 05 #18 / M7~M9，US-801~809）。
-    //
-    // 为什么与「配置管理」分成两页而不是塞进去当子页：
-    //   - 配置管理页是"人写配置"，这一页是"模型出建议、人审"。混在一起的话，
-    //     页面上分不清哪些配置是人定的、哪些是模型建议来的 —— 而后者默认
-    //     处于影子模式、**没有生效**，这是最需要说清的一件事。
-    //   - 采纳会真的改配置表，但**纪律判定完全不同**（禁区永不自动）。
-    //     放在配置页的"新建"旁边，人会以为它和手填是同一种操作。
-    //
-    // 权限沿用 iam:manage（与配置管理、故障树同档）：能改配置的人才能采纳。
-    key: 'model', name: '模型建议', path: '/model', pattern: '/model/:page?', icon: 'sparkles',
-    group: 'admin', kind: 'service', cap: 'iam:manage', pages: PAGES.model,
-    view: () => import('./views/Model.vue'),
   },
 ];
 

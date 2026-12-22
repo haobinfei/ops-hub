@@ -55,6 +55,7 @@ func TestRuleCenterWebContract(t *testing.T) {
 		"规则与收敛配置", "试跑", "保存草稿", "检出", "放弃检出", "丢弃草稿",
 		"身份将变", "覆盖缺口", "规则级因果图", "版本历史", "回滚", "导出 YAML",
 		"上游", "下游", "causes", "suppresses", "implies", "草稿 rev",
+		"publishWarnings", "res.warnings", "排查手册失配",
 	} {
 		if !strings.Contains(rulesVue, want) {
 			t.Errorf("Rules.vue 缺少关键交互/文案: %s", want)
@@ -77,5 +78,33 @@ func TestRuleCenterWebContract(t *testing.T) {
 				t.Errorf("%s 仍残留旧概念引用 %q", f, banned)
 			}
 		}
+	}
+}
+
+// TestRunbookRemovedFromRuleCenter 断言规则模型 / 编辑器 / 接口响应不再携带 runbook（ADR 0005）。
+// 排查手册唯一来源是 rca_playbook，规则上的 runbook 已删除；留着输入框或字段会让
+// 配置者以为写在那里会被 RCA 读到。
+func TestRunbookRemovedFromRuleCenter(t *testing.T) {
+	rulesVue := readWebFile(t, "../../web/src/views/Rules.vue")
+	if strings.Contains(strings.ToLower(rulesVue), "runbook") {
+		t.Error("Rules.vue 不得再包含 runbook 字段/输入框")
+	}
+	api := stripLineComments(readCoreFile(t, "rules_api.go"))
+	for _, src := range []string{"internal/core/rules/store.go", "internal/core/alerts_rules.go", "internal/alertengine/rules.go"} {
+		if strings.Contains(strings.ToLower(readWebFile(t, "../../"+src)), "runbook") {
+			t.Errorf("%s 不得再引用 runbook（迁移 0066 已删除列）", src)
+		}
+	}
+	// 发布/回滚响应必须带上 warnings（无警告也要是空数组，前端按它渲染横幅）。
+	if !strings.Contains(api, `writeJSON(w, http.StatusOK, map[string]any{"version": v, "warnings": warnings})`) {
+		t.Errorf("rules_api.go 的发布/回滚响应必须包含 warnings 字段：\n%s", api)
+	}
+	if n := strings.Count(api, `"warnings": warnings`); n != 2 {
+		t.Errorf("发布与回滚两条路径都应返回 warnings，找到 %d 处", n)
+	}
+	// 两条路径都必须把 warnings 写入审计（store.go 的 record detail）。
+	store := readCoreFile(t, "rules/store.go")
+	if n := strings.Count(store, `"warnings": warnings`); n < 2 {
+		t.Errorf("Publish 与 Rollback 的审计记录都应带 warnings，找到 %d 处", n)
 	}
 }

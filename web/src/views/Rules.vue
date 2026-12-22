@@ -73,6 +73,7 @@ const tryResult = ref(null);
 const tryLoading = ref(false);
 const activeRule = ref(null);
 const savedBanner = ref('');
+const publishWarnings = ref([]);
 
 const editable = computed(() => {
   const d = detail.value;
@@ -100,7 +101,6 @@ function normRule(r) {
     notify: r.notify || 'ticket',
     scope: r.scope || '',
     signal: r.signal || '',
-    runbook: r.runbook || '',
   };
 }
 
@@ -299,7 +299,8 @@ async function publishAll() {
   if (note === null) return;
   try {
     const res = await api.publishRules(note);
-    toast(`已发布 v${res.version}`);
+    publishWarnings.value = res.warnings || [];
+    if (!publishWarnings.value.length) toast(`已发布 v${res.version}`);
     await loadList();
     if (selectedId.value) await openRule(selectedId.value, { checkout: false });
   } catch (e) {
@@ -427,7 +428,8 @@ async function rollbackTo(v) {
   if (note === null) return;
   try {
     const res = await api.rollbackRules(v, note);
-    toast(`已生成回滚版本 v${res.version}`);
+    publishWarnings.value = res.warnings || [];
+    if (!publishWarnings.value.length) toast(`已生成回滚版本 v${res.version}`);
     await loadHistory();
   } catch (e) {
     toast(e.message || '回滚失败', 'bad');
@@ -472,6 +474,16 @@ const inEdges = computed(() => detail.value?.in_edges || []);
     </PageHead>
 
     <SubNav site="rules" :pages="domain.pages" :current="tab" />
+
+    <div v-if="publishWarnings.length" class="banner warn" data-testid="rename-warnings">
+      <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">
+        <div>
+          <b>发布成功，但规则改名可能让排查手册失配（不阻断发布）：</b>
+          <div v-for="(w, i) in publishWarnings" :key="i">{{ w }}</div>
+        </div>
+        <button class="btn ghost sm" @click="publishWarnings = []">关闭</button>
+      </div>
+    </div>
 
     <!-- ============ 规则列表 ============ -->
     <template v-if="tab === 'list'">
@@ -782,9 +794,6 @@ const inEdges = computed(() => detail.value?.in_edges || []);
                 <option value="">未声明</option><option value="threshold">threshold</option><option value="point">point</option><option value="availability">availability</option>
               </select>
             </div>
-          </div>
-          <div class="fld"><label>排查手册 runbook</label>
-            <textarea v-model="form.runbook" rows="3" :disabled="!editable"></textarea>
           </div>
         </section>
 

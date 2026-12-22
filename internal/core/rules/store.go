@@ -53,7 +53,6 @@ type RuleJSON struct {
 	Notify         string            `json:"notify" yaml:"notify"`
 	Scope          string            `json:"scope,omitempty" yaml:"scope,omitempty"`
 	Signal         string            `json:"signal,omitempty" yaml:"signal,omitempty"`
-	Runbook        string            `json:"runbook,omitempty" yaml:"runbook,omitempty"`
 }
 
 func RuleFromEngine(r alertengine.Rule) RuleJSON {
@@ -70,7 +69,7 @@ func RuleFromEngine(r alertengine.Rule) RuleJSON {
 		ForSeconds: int(r.For.Seconds()), RecoverSeconds: int(r.Recover.Seconds()),
 		Severity: r.Severity, Team: r.TeamName, Cluster: r.Cluster, Datasource: ds,
 		Labels: r.Labels, Annotations: r.Annotations, Enabled: r.Enabled,
-		Notify: notify, Scope: r.Scope, Signal: r.Signal, Runbook: r.Runbook,
+		Notify: notify, Scope: r.Scope, Signal: r.Signal,
 	}
 }
 
@@ -89,7 +88,7 @@ func (r RuleJSON) ToEngine() alertengine.Rule {
 		Recover:  time.Duration(r.RecoverSeconds) * time.Second,
 		Severity: r.Severity, TeamName: r.Team, Cluster: r.Cluster, Datasource: ds,
 		Labels: r.Labels, Annotations: r.Annotations, Enabled: r.Enabled,
-		Notify: notify, Scope: r.Scope, Signal: r.Signal, Runbook: r.Runbook,
+		Notify: notify, Scope: r.Scope, Signal: r.Signal,
 	}
 }
 
@@ -304,10 +303,10 @@ func materialize(ctx context.Context, tx pgx.Tx, snap Snapshot) error {
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO alert_rules (id, name, expr, for_seconds, recover_seconds, severity,
-				team_name, cluster, datasource, labels, annotations, enabled, notify, scope, signal, runbook)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),nullif($15,''),$16)`,
+				team_name, cluster, datasource, labels, annotations, enabled, notify, scope, signal)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),nullif($15,''))`,
 			r.ID, r.Name, r.Expr, r.ForSeconds, r.RecoverSeconds, r.Severity,
-			r.Team, r.Cluster, ds, labels, ann, r.Enabled, r.Notify, r.Scope, r.Signal, r.Runbook); err != nil {
+			r.Team, r.Cluster, ds, labels, ann, r.Enabled, r.Notify, r.Scope, r.Signal); err != nil {
 			return fmt.Errorf("物化规则 %s 失败: %w", r.ID, err)
 		}
 	}
@@ -345,31 +344,31 @@ func (e *ConflictError) Error() string { return e.Msg }
 //   - base_version 落后：检查该规则在「base → active」期间是否被别的发布改过，
 //     改过则拒绝合并并提示重新检出；没改过则把本规则草稿套到最新生效版上按规则粒度合并。
 //   - 校验跑在合并后的整版上；任一项失败整版不发布、草稿保留。
-func (s *Store) Publish(ctx context.Context, actor, actorID, note string) (int, error) {
+func (s *Store) Publish(ctx context.Context, actor, actorID, note string) (int, []string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var active int
 	if err := tx.QueryRow(ctx, `SELECT active_version FROM alert_rule_state WHERE id = 1 FOR UPDATE`).Scan(&active); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	cur := Snapshot{Rules: []RuleJSON{}, Edges: []alertengine.RuleEdge{}}
 	if active > 0 {
 		cur, err = s.loadReleaseTx(ctx, tx, active)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 	}
 
 	drafts, err := loadDraftsTx(ctx, tx, "")
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if len(drafts) == 0 {
-		return 0, ErrNoDrafts
+		return 0, nil, ErrNoDrafts
 	}
 	var baseCache = map[int]Snapshot{}
 	loadBase := func(v int) (Snapshot, error) {
@@ -385,43 +384,44 @@ func (s *Store) Publish(ctx context.Context, actor, actorID, note string) (int, 
 	}
 	next, publishedIDs, err := MergeForPublish(cur, active, loadBase, drafts)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	payload, err := json.Marshal(next)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	newVersion := active + 1
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO alert_rule_releases (version, payload, published_by, note)
 		VALUES ($1, $2, $3, $4)`, newVersion, payload, actor, note); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if err := materialize(ctx, tx, next); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE alert_rule_state SET active_version=$1, updated_at=now() WHERE id=1`, newVersion); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	for _, id := range publishedIDs {
 		if _, err := tx.Exec(ctx, `DELETE FROM alert_rule_draft_edges WHERE rule_id=$1`, id); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM alert_rule_drafts WHERE rule_id=$1`, id); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM alert_rule_locks WHERE rule_id=$1`, id); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
+	warnings := s.mismatchWarnings(ctx, cur, next)
 	s.record(ctx, actor, actorID, "alert_rule.publish", "", map[string]any{
 		"version": newVersion, "from_version": active, "note": note,
-		"rules": publishedIDs, "edge_count": len(next.Edges),
+		"rules": publishedIDs, "edge_count": len(next.Edges), "warnings": warnings,
 	})
-	return newVersion, nil
+	return newVersion, warnings, nil
 }
 
 // CheckDraftRev 校验草稿修订号（防丢更新）：检出后草稿被他人/旧标签页更新过时拒绝。
@@ -504,27 +504,34 @@ func MergeForPublish(active Snapshot, activeVersion int, loadBase func(int) (Sna
 }
 
 // Rollback 前向回滚：取目标版本 payload 生成 active_version+1 的新版本。
-func (s *Store) Rollback(ctx context.Context, actor, actorID string, target int, note string) (int, error) {
+func (s *Store) Rollback(ctx context.Context, actor, actorID string, target int, note string) (int, []string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var active int
 	if err := tx.QueryRow(ctx, `SELECT active_version FROM alert_rule_state WHERE id = 1 FOR UPDATE`).Scan(&active); err != nil {
-		return 0, err
+		return 0, nil, err
+	}
+	cur := Snapshot{Rules: []RuleJSON{}, Edges: []alertengine.RuleEdge{}}
+	if active > 0 {
+		cur, err = s.loadReleaseTx(ctx, tx, active)
+		if err != nil {
+			return 0, nil, err
+		}
 	}
 	src, err := s.loadReleaseTx(ctx, tx, target)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	engRules, engEdges := src.engine()
 	if err := alertengine.ValidateRules(engRules, engEdges); err != nil {
-		return 0, &ValidationError{Err: err}
+		return 0, nil, &ValidationError{Err: err}
 	}
 	payload, err := json.Marshal(src)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	nv := active + 1
 	msg := fmt.Sprintf("rollback to v%d", target)
@@ -533,21 +540,23 @@ func (s *Store) Rollback(ctx context.Context, actor, actorID string, target int,
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO alert_rule_releases (version, payload, published_by, note) VALUES ($1,$2,$3,$4)`,
 		nv, payload, actor, msg); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if err := materialize(ctx, tx, src); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE alert_rule_state SET active_version=$1, updated_at=now() WHERE id=1`, nv); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
+	warnings := s.mismatchWarnings(ctx, cur, src)
 	s.record(ctx, actor, actorID, "alert_rule.rollback", "", map[string]any{
 		"from_version": active, "version": nv, "target_version": target, "note": note,
+		"warnings": warnings,
 	})
-	return nv, nil
+	return nv, warnings, nil
 }
 
 // ---------- 草稿与检出锁 ----------
@@ -907,7 +916,6 @@ func diffRule(old *RuleJSON, nw RuleJSON) []string {
 	add("notify", old.Notify != nw.Notify)
 	add("scope", old.Scope != nw.Scope)
 	add("signal", old.Signal != nw.Signal)
-	add("runbook", old.Runbook != nw.Runbook)
 	return out
 }
 

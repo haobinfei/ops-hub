@@ -187,8 +187,7 @@ const branchSystem = `你在运维平台里为「故障类别分支」写条件�
 
 只输出一个 JSON 对象，不要 markdown 代码块，不要 JSON 以外的任何文字：
 {"payload": {"rule_id": "类别 id",
-             "conditions": {"all": [ {"rule": "glob 模式"} 或 {"metric": "指标名", "gt": 0.9} 或 {"patterns": ["a","b"]} ], "unless": []},
-             "runbook": "命中后建议做什么，≤200 字"},
+             "conditions": {"all": [ {"rule": "glob 模式"} 或 {"metric": "指标名", "gt": 0.9} 或 {"patterns": ["a","b"]} ], "unless": []}},
  "rationale": "为什么加这道门、基于哪些历史共现，≤120 字",
  "confidence": 0.0~1.0}
 
@@ -267,7 +266,7 @@ func (s *Service) GenerateBranch(ctx context.Context, in BranchInput) (string, e
 //
 // 这是 US-803 唯一会静默失效的地方：空的 all 存进 分支表 后，
 // Evaluate 解析失败 → continue → 该分支永不命中。页面上它显示为一条
-// 正常的分支（有 id、有类别、有 runbook），而它一次都不会生效。
+// 正常的分支（有 id、有类别、有说明），而它一次都不会生效。
 func requireNonEmptyAll(p Payload) error {
 	cond, ok := p["conditions"]
 	if !ok {

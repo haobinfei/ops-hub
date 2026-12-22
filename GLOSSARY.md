@@ -8,11 +8,12 @@
 
 ### 规则（rule）
 
-一条评估定义：检测语义（`expr` / `for` / `recover` / `severity` / `labels` …）+ 收敛语义（`notify` / `scope` / `signal` / `runbook`）。DB 为唯一真相源，web 直写，按版本发布（ADR 0003）。
+一条评估定义：检测语义（`expr` / `for` / `recover` / `severity` / `labels` …）+ 收敛语义（`notify` / `scope` / `signal`）。DB 为唯一真相源，web 直写，按版本发布（ADR 0003）。
 
 - 权威位置：`internal/core/rules/`（规则中心，规划落点）；`internal/alertengine/rules.go`（评估引擎侧的 Rule）
 - 身份字段：`id` 不可改（进 Redis for 状态键与工单 `rule_id`）；`labels` 可改但会改变告警指纹
-- 必填的收敛语义只有 `notify`；`scope` / `signal` / `runbook` 可空，空 = 未声明进缺口看板
+- 必填的收敛语义只有 `notify`；`scope` / `signal` 可空，空 = 未声明进缺口看板
+- 排查手册不是规则字段（原 `runbook` 列已删除），见「排查手册（playbook）」
 - 与规则的关系（上游/下游/因果）**不是规则的字段**，是独立的**规则级边**（见下）
 - 与 `fault_rule_map` 的关系：glob 匹配已废弃，分诊按规则 ID 读列
 
@@ -25,6 +26,13 @@
 - 方向来自 `expr` 的指标语义，**不来自“谁先响”**（采样偏差会得到反向结论）
 - 权威位置：`internal/core/incident/engine.go` 的 `related()` / `upstreamChain`、`internal/core/ticket/ingest.go` 的抑制检查
 - 取代：类别级 `fault_edges`（已删除）与归并键里的类别位
+
+### 排查手册（playbook）
+
+RCA 调查时注入模型的领域排查知识（该看什么、常见误判）。独立于规则与实例，**不是规则字段**；按告警规则名正则匹配（最多直接带入 2 条），并在依赖组件被探测到异常时按 `depends_on` 补齐组件手册（最多 2 条）。
+
+- 权威位置：`internal/rca/playbook.go`（加载与依赖补齐）、`internal/rca/playbook_admin.go`（校验与管理页读写）；表 `rca_playbook`
+- 与规则的关系：只在匹配时引用告警规则名（规则改名会影响正则命中），不随规则版本发布；发布/回滚时会比对旧名命中、新名不再命中的手册并返回 `warnings`（只告警不阻断），不是强一致绑定
 
 ### 下一站（next stop）
 

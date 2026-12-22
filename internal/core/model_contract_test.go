@@ -13,6 +13,8 @@ package core
 // 断言看着笨，挡住的正是"写完了没通电"。
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -238,5 +240,42 @@ func TestDisambiguationWindowMatchesEngine(t *testing.T) {
 	}
 	if got := disambiguationWindowFor(nil); got != 2*time.Hour {
 		t.Errorf("无规则时应回退到状态窗 2h，得到 %v", got)
+	}
+}
+
+// TestModelWriteRoutesReturn410 断言模型建议域下线后的路由边界（ADR 0005）：
+// 5 个写入口统一映射到 handleModelDomainGone 并返回 410 + 可读原因；
+// 2 个只读 GET 仍保留原 handler（历史建议与评估集可回放对照）。
+func TestModelWriteRoutesReturn410(t *testing.T) {
+	body := funcBody(t, readCoreFile(t, "server.go"), "func (s *Server) routes(")
+	for _, route := range []string{
+		`"POST /api/v1/model/suggestions/{id}/accept"`,
+		`"POST /api/v1/model/suggestions/{id}/reject"`,
+		`"POST /api/v1/model/generate"`,
+		`"POST /api/v1/model/eval-cases/seed"`,
+		`"PUT /api/v1/model/eval-cases/{ticketID}"`,
+	} {
+		if !strings.Contains(body, route+", s.handleModelDomainGone") {
+			t.Errorf("写入口 %s 必须映射到 handleModelDomainGone（统一 410，不散落各 handler）", route)
+		}
+	}
+	for _, route := range []string{
+		`"GET /api/v1/model/suggestions", s.handleListSuggestions`,
+		`"GET /api/v1/model/eval-cases", s.handleListEvalCases`,
+	} {
+		if !strings.Contains(body, route) {
+			t.Errorf("只读路由 %s 必须保留（历史数据只读查看）", route)
+		}
+	}
+
+	s := &Server{}
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/model/generate", nil)
+	s.handleModelDomainGone(rr, req)
+	if rr.Code != http.StatusGone {
+		t.Errorf("handleModelDomainGone 应返回 410 Gone，得到 %d", rr.Code)
+	}
+	if !strings.Contains(rr.Body.String(), "模型建议域已下线") {
+		t.Errorf("410 响应体必须带可读原因，实际：%s", rr.Body.String())
 	}
 }

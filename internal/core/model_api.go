@@ -240,7 +240,7 @@ func (s *Server) generate(r *http.Request, kind model.Kind, in genRequestHTTP) (
 		names := []string{}
 		for _, r := range snap.Rules {
 			if r.ID == in.ClassID {
-				name, desc = r.Name, r.Runbook
+				name, desc = r.Name, r.Annotations["summary"]
 			}
 			if in.ClassID != "" && r.Team == in.ClassID {
 				names = append(names, r.Name)

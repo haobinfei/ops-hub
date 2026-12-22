@@ -12,7 +12,7 @@ import (
 func metaOf(r alertengine.Rule) ticket.RuleMeta {
 	return ticket.RuleMeta{
 		ID: r.ID, Name: r.Name, Team: r.TeamName,
-		Notify: r.Notify, Signal: r.Signal, Runbook: r.Runbook,
+		Notify: r.Notify, Signal: r.Signal,
 	}
 }
 

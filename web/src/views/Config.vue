@@ -10,7 +10,7 @@ import { toast } from '../lib/store';
 import { byKey, pageOf } from '../domains';
 import { PAGES } from '../data/mock';
 
-// 配置管理页：排查手册（可读写）、合并维度回退链（只读）与根因调查运行期配置（ADR 0004）。
+// 排查手册页（原「配置管理」）：排查手册（可读写）、合并维度回退链（只读）与根因调查运行期配置（ADR 0004）。
 // 判定分支与类别映射已随 ADR 0003 删除；规则语义在「规则与收敛配置」页维护。
 
 const route = useRoute();
@@ -156,7 +156,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
 
 <template>
   <div class="page">
-    <PageHead title="配置管理" sub="排查手册 / 合并维度 / 根因调查" />
+    <PageHead title="排查手册" sub="排查手册 / 合并维度 / 根因调查" />
 
     <SubNav site="config" :pages="PAGES.config" :current="tab" />
 

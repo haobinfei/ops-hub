@@ -351,21 +351,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/config/rca", s.handleGetRuntimeConfig)
 	s.mux.HandleFunc("PUT /api/v1/config/rca", s.handleSaveRuntimeConfig)
 
-	// 模型建议（PRD 05 #18 / M7~M9，US-801~809）。
-	// 读只要求登录（页面要渲染列表与一致率），写要求 iam:manage ——
-	// 与配置管理页同一口径：采纳会真的改配置表。
-	// 生成单独一个接口而不是按类型分八条：八个并行的调用路径会让
-	// 失败提示文案慢慢分叉（见 genRequestHTTP 的注释）。
+	// 模型建议域已下线（ADR 0005）：前端入口与页面已删除，历史数据保留。
+	// GET 只读接口仍可查看历史建议 / 离线评估集；所有写入口统一返回 410，
+	// 文案只在 model_offline.go 一处定义，后续重开时替换这里的路由映射即可。
 	s.mux.HandleFunc("GET /api/v1/model/suggestions", s.handleListSuggestions)
-	s.mux.HandleFunc("POST /api/v1/model/suggestions/{id}/accept", s.handleAcceptSuggestion)
-	s.mux.HandleFunc("POST /api/v1/model/suggestions/{id}/reject", s.handleRejectSuggestion)
-	s.mux.HandleFunc("POST /api/v1/model/generate", s.handleGenerateSuggestion)
-	// 离线评估集（PRD 05 §六.6「先回放后灰度」）：导出 → 标注 → 统计。
-	// 统计不单独开接口：它跟着列表一起下发（页面上是同一屏的两个区块，
-	// 分两次请求会出现"列表已刷新、一致率还是旧的"）。
 	s.mux.HandleFunc("GET /api/v1/model/eval-cases", s.handleListEvalCases)
-	s.mux.HandleFunc("POST /api/v1/model/eval-cases/seed", s.handleSeedEvalCases)
-	s.mux.HandleFunc("PUT /api/v1/model/eval-cases/{ticketID}", s.handleLabelEvalCase)
+	s.mux.HandleFunc("POST /api/v1/model/suggestions/{id}/accept", s.handleModelDomainGone)
+	s.mux.HandleFunc("POST /api/v1/model/suggestions/{id}/reject", s.handleModelDomainGone)
+	s.mux.HandleFunc("POST /api/v1/model/generate", s.handleModelDomainGone)
+	s.mux.HandleFunc("POST /api/v1/model/eval-cases/seed", s.handleModelDomainGone)
+	s.mux.HandleFunc("PUT /api/v1/model/eval-cases/{ticketID}", s.handleModelDomainGone)
 
 	s.mux.HandleFunc("POST /api/v1/teams", s.handleCreateTeam)
 	s.mux.HandleFunc("POST /api/v1/teams/{id}/namespaces", s.handleAttachNamespace)

@@ -313,7 +313,7 @@ func (s *Server) handleRulePublish(w http.ResponseWriter, r *http.Request, id *I
 			}
 		}
 	}
-	v, err := s.rules.Publish(r.Context(), actorOf(id), id.ID, strings.TrimSpace(body.Note))
+	v, warnings, err := s.rules.Publish(r.Context(), actorOf(id), id.ID, strings.TrimSpace(body.Note))
 	if err != nil {
 		var cf *rules.ConflictError
 		var ve *rules.ValidationError
@@ -330,7 +330,7 @@ func (s *Server) handleRulePublish(w http.ResponseWriter, r *http.Request, id *I
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"version": v})
+	writeJSON(w, http.StatusOK, map[string]any{"version": v, "warnings": warnings})
 }
 
 func (s *Server) handleRuleRollback(w http.ResponseWriter, r *http.Request, id *Identity) {
@@ -346,7 +346,7 @@ func (s *Server) handleRuleRollback(w http.ResponseWriter, r *http.Request, id *
 		writeErr(w, http.StatusForbidden, "回滚需要全局 alert:write")
 		return
 	}
-	v, err := s.rules.Rollback(r.Context(), actorOf(id), id.ID, body.Version, body.Note)
+	v, warnings, err := s.rules.Rollback(r.Context(), actorOf(id), id.ID, body.Version, body.Note)
 	if err != nil {
 		var ve *rules.ValidationError
 		switch {
@@ -360,7 +360,7 @@ func (s *Server) handleRuleRollback(w http.ResponseWriter, r *http.Request, id *
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"version": v})
+	writeJSON(w, http.StatusOK, map[string]any{"version": v, "warnings": warnings})
 }
 
 func (s *Server) handleRuleGraph(w http.ResponseWriter, r *http.Request, _ *Identity) {

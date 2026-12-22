@@ -26,7 +26,6 @@ type RuleView struct {
 	Notify     string            `json:"notify"`
 	Scope      string            `json:"scope,omitempty"`
 	Signal     string            `json:"signal,omitempty"`
-	Runbook    string            `json:"runbook,omitempty"`
 	Labels     map[string]string `json:"labels,omitempty"`
 }
 
@@ -49,7 +48,7 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 				ForSec: rr.ForSeconds, RecoverSec: rr.RecoverSeconds,
 				Enabled: rr.Enabled, Summary: rr.Annotations["summary"],
 				Notify: rr.Notify, Scope: rr.Scope, Signal: rr.Signal,
-				Runbook: rr.Runbook, Labels: rr.Labels,
+				Labels: rr.Labels,
 			})
 		}
 		sort.Slice(out, func(i, j int) bool {

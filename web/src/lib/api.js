@@ -56,7 +56,7 @@ export const api = {
   tryRule: (payload) =>
     request('/api/v1/rules/try', { method: 'POST', body: JSON.stringify(payload) }),
 
-  // 配置管理页（PRD 05 #17 / M6）：三块原本"只能写 SQL"的配置。
+  // 排查手册页（原配置管理，ADR 0005）：手册、合并维度、根因调查运行期配置。
   // 分支与手册的写失败一律是 400 + 原因（后端校验），页面直接把 error 显示出来 ——
   // 文案就是"哪个条件不合法"，比"保存失败"有用得多。
   configPlaybooks: () => request('/api/v1/config/playbooks'),
@@ -71,37 +71,6 @@ export const api = {
   configRCA: () => request('/api/v1/config/rca'),
   saveConfigRCA: (payload) =>
     request('/api/v1/config/rca', { method: 'PUT', body: JSON.stringify(payload) }),
-
-  // 模型建议（PRD 05 #18 / US-801~809）。默认影子模式：只入库 + 展示。
-  // 采纳/驳回的失败一律是 4xx + 原因（后端守纪律），页面直接把原因显示出来 ——
-  // "这条为什么不能一键采纳"必须能说清，否则会被当成权限问题。
-  modelSuggestions: ({ status = '', kind = '', limit = 0 } = {}) => {
-    const q = new URLSearchParams();
-    if (status) q.set('status', status);
-    if (kind) q.set('kind', kind);
-    if (limit) q.set('limit', String(limit));
-    const s = q.toString();
-    return request(`/api/v1/model/suggestions${s ? `?${s}` : ''}`);
-  },
-  acceptModelSuggestion: (id) =>
-    request(`/api/v1/model/suggestions/${encodeURIComponent(id)}/accept`, { method: 'POST' }),
-  rejectModelSuggestion: (id) =>
-    request(`/api/v1/model/suggestions/${encodeURIComponent(id)}/reject`, { method: 'POST' }),
-  generateModelSuggestion: (payload) =>
-    request('/api/v1/model/generate', { method: 'POST', body: JSON.stringify(payload) }),
-  // 离线评估集（§六.6 先回放后灰度）：列表里已经带统计，不另开接口。
-  modelEvalCases: ({ source = '', labeled = '', limit = 0 } = {}) => {
-    const q = new URLSearchParams();
-    if (source) q.set('source', source);
-    if (labeled) q.set('labeled', labeled);
-    if (limit) q.set('limit', String(limit));
-    const s = q.toString();
-    return request(`/api/v1/model/eval-cases${s ? `?${s}` : ''}`);
-  },
-  seedModelEvalCases: () => request('/api/v1/model/eval-cases/seed', { method: 'POST' }),
-  labelModelEvalCase: (ticketId, label, note) =>
-    request(`/api/v1/model/eval-cases/${encodeURIComponent(ticketId)}`,
-      { method: 'PUT', body: JSON.stringify({ label, note }) }),
 
   searchUsers: (q) => request(`/api/v1/users/search?q=${encodeURIComponent(q)}`),
   addTeamMember: (teamId, ref, role) =>
