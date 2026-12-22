@@ -506,7 +506,9 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
                   <div class="member-name">{{ m.name || m.email }}</div>
                   <div class="mono member-mail">{{ m.email }}</div>
                 </div>
-                <select class="sel sel-role" :value="m.role" @change="setRole(t, m, $event.target.value)">
+                <select class="sel sel-role" :id="'team-member-role-' + t.id + '-' + m.user_id"
+                        name="team-member-role" aria-label="成员角色"
+                        :value="m.role" @change="setRole(t, m, $event.target.value)">
                   <option value="owner">负责人</option>
                   <option value="member">成员</option>
                 </select>
@@ -518,8 +520,9 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
             <!-- 加成员：按 email/name 搜索（每个团队独立输入） -->
             <div class="team-add">
               <div class="team-search">
-                <input v-model="inputOf(t).query" class="input team-search-input" placeholder="输入姓名或邮箱搜索用户…"
-                       @input="onMemberQuery(t)" />
+                <input v-model="inputOf(t).query" :id="'team-member-search-' + t.id"
+                       name="team-member-search" autocomplete="off" class="input team-search-input"
+                       placeholder="输入姓名或邮箱搜索用户…" @input="onMemberQuery(t)" />
                 <div v-if="inputOf(t).candidates.length" class="member-dropdown">
                   <div v-for="u in inputOf(t).candidates" :key="u.id" class="member-option"
                        @click="pickMember(t, u)">
@@ -529,7 +532,8 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
                   </div>
                 </div>
               </div>
-              <select v-model="inputOf(t).role" class="sel sel-add">
+              <select v-model="inputOf(t).role" :id="'team-add-role-' + t.id" name="team-add-role"
+                      aria-label="新成员角色" class="sel sel-add">
                 <option value="member">成员</option>
                 <option value="owner">负责人</option>
               </select>
@@ -546,7 +550,8 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
               </div>
               <div v-else class="tiny c-3">尚未挂载命名空间</div>
               <div class="ns-add">
-                <input v-model="nsDraft[t.name]" class="input ns-input" placeholder="namespace，如 serving"
+                <input v-model="nsDraft[t.name]" :id="'team-namespace-' + t.id" name="team-namespace"
+                       autocomplete="off" class="input ns-input" placeholder="namespace，如 serving"
                        @keyup.enter="attachNs(t)" />
                 <button class="btn ghost sm" @click="attachNs(t)">挂载</button>
               </div>
