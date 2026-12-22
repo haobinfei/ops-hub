@@ -18,7 +18,7 @@ class _LogQueryItem(BaseModel):
 
 
 class _DitingPlan(BaseModel):
-    queries: list[_LogQueryItem] = Field(default_factory=list, max_length=2)
+    queries: list[_LogQueryItem] = Field(default_factory=list)
 
 
 async def run_diting(state: InvestigateState) -> dict:

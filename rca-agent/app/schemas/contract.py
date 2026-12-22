@@ -30,18 +30,20 @@ class InvestigateRequest(BaseModel):
 
 
 class CandidateCause(BaseModel):
-    cause: str = Field(..., max_length=240, description="候选根因（区分机制与现象）")
-    evidence: str = Field(..., max_length=2000, description="支撑证据（含具体指标名/数值/时间窗）")
-    verify: str = Field(..., max_length=200, description="如何排除或验证")
+    # max_length 放宽到模型正常输出不会撞到的量级：这些是展示文本，
+    # 长度超一点不该让整次调查失败（xiezhi 侧还有归一化截断）
+    cause: str = Field(default="", max_length=400, description="候选根因（区分机制与现象）")
+    evidence: str = Field(default="", max_length=4000, description="支撑证据（含具体指标名/数值/时间窗）")
+    verify: str = Field(default="", max_length=400, description="如何排除或验证")
 
 
 class StructuredAnalysis(BaseModel):
     """与 internal/rca/holmes.go 的 structuredAnalysis 100% 字段对齐。"""
-    conclusion: str = Field(..., max_length=120, description="一句话结论，≤40字为佳")
-    candidates: list[CandidateCause] = Field(default_factory=list, max_length=3)
+    conclusion: str = Field(..., max_length=240, description="一句话结论，≤40字为佳")
+    candidates: list[CandidateCause] = Field(default_factory=list)
     verdict: Literal["real_incident", "threshold", "data_missing"] = "data_missing"
     history_consistency: Literal["match", "conflict", "none"] = "none"
-    verify_first: str = Field(default="", max_length=120)
+    verify_first: str = Field(default="", max_length=240)
 
 
 class EvidenceResult(BaseModel):

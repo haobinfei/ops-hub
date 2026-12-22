@@ -18,7 +18,7 @@ class _QueryItem(BaseModel):
 
 
 class _ZhuyinPlan(BaseModel):
-    queries: list[_QueryItem] = Field(default_factory=list, max_length=2)
+    queries: list[_QueryItem] = Field(default_factory=list)
 
 
 async def run_zhuyin(state: InvestigateState) -> dict:

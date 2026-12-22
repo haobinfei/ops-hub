@@ -48,9 +48,16 @@ async def run_shennong(state: InvestigateState) -> dict:
         f"## 獬豸裁决结论\n{analysis.model_dump_json(indent=2)}\n\n"
         f"## 原始工单事实（含匹配的排障手册）\n{req.ask[:6000]}"
     )
-    plan, tokens = await complete_structured(
-        SYSTEM_PROMPT, user_prompt, RemediationPlan, model=req.model or None
-    )
+    try:
+        plan, tokens = await complete_structured(
+            SYSTEM_PROMPT, user_prompt, RemediationPlan, model=req.model or None
+        )
+    except Exception:
+        # 自愈提案是尽力而为：模型给出了合法根因结论，只是开方格式没通过校验时，
+        # 应该交回「无提案」而不是把整次调查标成失败、丢掉刚裁定的结论。
+        import logging
+        logging.getLogger("rca-agent").exception("神农自愈提案生成/校验失败，按无提案处理")
+        return {"remediation": None, "agents_invoked": ["shennong"]}
     # 服务端未开启全自动白名单时，强制要求人工审批
     if not (settings.auto_heal_allowed and req.meta.auto_heal_allowed and plan.risk_level == "low"):
         plan.requires_approval = True

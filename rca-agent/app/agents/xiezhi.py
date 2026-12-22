@@ -1,6 +1,6 @@
 """獬豸 (xiezhi) —— 铁面裁决官：审问证据链，严防把现象当机制，定夺 verdict。"""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.config import settings
 from app.llm.client import complete_structured
@@ -33,10 +33,68 @@ SYSTEM_PROMPT = """你是运维工单的铁面裁决官「獬豸」。值班工�
 3. 不要编造未查到的指标或日志。"""
 
 
+def _clean_analysis(raw: object) -> dict:
+    """把模型给的 analysis 归一化成 StructuredAnalysis 能接住的形状。
+
+    实测（deepseek-v4-flash，2026-12-22）：模型经常无视嵌套要求，把
+    conclusion/candidates/verdict 直接平铺在顶层输出；也会给出超长的
+    conclusion/evidence、或不在枚举里的 verdict。这些都不该让整次调查直接
+    失败（追问两轮仍然失败 → 整条影子结论丢失）。归一化后再交给 pydantic
+    校验；确实缺 conclusion 的才判失败。
+    """
+    if not isinstance(raw, dict):
+        raw = {}
+    a = dict(raw)
+    if not isinstance(a.get("conclusion"), str):
+        a["conclusion"] = str(a.get("conclusion") or "证据不足，未能给出结论")
+    a["conclusion"] = a["conclusion"][:240]
+    if a.get("verdict") not in ("real_incident", "threshold", "data_missing"):
+        a["verdict"] = "data_missing"
+    if a.get("history_consistency") not in ("match", "conflict", "none"):
+        a["history_consistency"] = "none"
+    if not isinstance(a.get("verify_first"), str):
+        a["verify_first"] = str(a.get("verify_first") or "")
+    a["verify_first"] = a["verify_first"][:240]
+    cands = a.get("candidates")
+    if not isinstance(cands, list):
+        cands = []
+    clean = []
+    for c in cands[:5]:
+        if isinstance(c, str):
+            c = {"cause": c}
+        if not isinstance(c, dict):
+            continue
+        clean.append({
+            "cause": str(c.get("cause") or "")[:400],
+            "evidence": str(c.get("evidence") or "")[:4000],
+            "verify": str(c.get("verify") or "")[:400],
+        })
+    a["candidates"] = clean
+    return a
+
+
 class _XiezhiDecision(BaseModel):
     passed: bool = True
     feedback: str = ""
     analysis: StructuredAnalysis
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_flat(cls, v):
+        # 兼容两种形态：嵌套 {passed, feedback, analysis:{...}}，
+        # 以及模型平铺的 {conclusion, candidates, verdict, ...}。
+        if isinstance(v, dict) and "analysis" not in v:
+            return {
+                "passed": v.get("passed", True),
+                "feedback": str(v.get("feedback") or ""),
+                "analysis": _clean_analysis(v),
+            }
+        if isinstance(v, dict) and isinstance(v.get("analysis"), dict):
+            out = dict(v)
+            out["analysis"] = _clean_analysis(v["analysis"])
+            out["feedback"] = str(out.get("feedback") or "")
+            return out
+        return v
 
 
 async def run_xiezhi(state: InvestigateState) -> dict:
