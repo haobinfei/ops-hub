@@ -390,6 +390,11 @@ async function loadGaps() {
   }
 }
 
+function scrollGap(key) {
+  const el = document.getElementById('gap-' + key);
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 // ---------- 版本历史 ----------
 const history = ref({ active_version: 0, releases: [] });
 const histLoading = ref(false);
@@ -560,7 +565,7 @@ const inEdges = computed(() => detail.value?.in_edges || []);
       <div v-else-if="graph" class="card">
         <div class="sec">
           <h2>规则级因果图（只读）</h2>
-          <span class="tiny">按 causes 深度分列（上游 → 中间 → 下游）· 只读；边在规则详情页「上游 / 下游」区编辑</span>
+          <span class="sec-note">按 causes 深度分列（上游 → 中间 → 下游）· 只读；边在规则详情页「上游 / 下游」区编辑</span>
         </div>
         <div class="legend tiny">
           <span><i class="ln solid"></i> causes</span>
@@ -610,23 +615,44 @@ const inEdges = computed(() => detail.value?.in_edges || []);
       <div v-else-if="gapsLoading" class="card"><StateBlock kind="loading" :rows="4" /></div>
       <template v-else-if="gaps">
         <div class="gap-cards">
-          <div class="gap-card"><b>{{ gaps.counts.missing_scope || 0 }}</b><span>未声明 scope</span></div>
-          <div class="gap-card"><b>{{ gaps.counts.missing_signal || 0 }}</b><span>未声明 signal</span></div>
-          <div class="gap-card"><b>{{ gaps.counts.lead_no_next_stop || 0 }}</b><span>线索规则无下一站</span></div>
+          <button class="gap-card" :class="{ 'is-zero': !gaps.counts.missing_scope }" @click="scrollGap('missing_scope')">
+            <span class="gc-num">{{ gaps.counts.missing_scope || 0 }}</span>
+            <span class="gc-text"><b>未声明 scope</b><em>作用对象</em></span>
+            <span class="gc-state">{{ gaps.counts.missing_scope ? '待补' : '完整' }}</span>
+          </button>
+          <button class="gap-card" :class="{ 'is-zero': !gaps.counts.missing_signal }" @click="scrollGap('missing_signal')">
+            <span class="gc-num">{{ gaps.counts.missing_signal || 0 }}</span>
+            <span class="gc-text"><b>未声明 signal</b><em>信号形态</em></span>
+            <span class="gc-state">{{ gaps.counts.missing_signal ? '待补' : '完整' }}</span>
+          </button>
+          <button class="gap-card" :class="{ 'is-zero': !gaps.counts.lead_no_next_stop }" @click="scrollGap('lead_no_next_stop')">
+            <span class="gc-num">{{ gaps.counts.lead_no_next_stop || 0 }}</span>
+            <span class="gc-text"><b>线索规则无下一站</b><em>causes 下游无 ticket</em></span>
+            <span class="gc-state">{{ gaps.counts.lead_no_next_stop ? '待补' : '完整' }}</span>
+          </button>
         </div>
+        <p class="page-note">空值 = 未声明，不默认它「不会变坏」；发布不拦截，但会统计并列在下面。</p>
         <div v-for="sec in [
           { key: 'missing_scope', title: '未声明 scope（作用对象）', list: gaps.missing_scope },
           { key: 'missing_signal', title: '未声明 signal（信号形态）', list: gaps.missing_signal },
           { key: 'lead_no_next_stop', title: '线索规则没有可用的下一站（causes 下游无 ticket 候选）', list: gaps.lead_no_next_stop },
-        ]" :key="sec.key" class="card mb-3">
-          <div class="sec"><h2>{{ sec.title }}</h2><span class="tiny">{{ sec.list.length }} 条</span></div>
-          <p class="tiny hint">空 = 未声明，不默认「不会变坏」；发布不拦，但这里可见。</p>
-          <div v-if="!sec.list.length" class="tiny muted">没有缺口</div>
-          <div v-else class="gap-list">
+        ]" :key="sec.key" :id="'gap-' + sec.key" class="card mb-3 gap-sec" :class="{ 'is-empty': !sec.list.length }">
+          <div class="gap-sec-head">
+            <h2>{{ sec.title }}</h2>
+            <span v-if="sec.list.length" class="pill warn">{{ sec.list.length }} 条</span>
+            <span v-else class="pill ok">全部已声明</span>
+          </div>
+          <div v-if="sec.list.length" class="gap-list">
             <button v-for="r in sec.list" :key="r.id" class="gap-item" @click="openFromGap(r.id)">
-              <span class="mono">{{ r.id }}</span>
-              <span>{{ r.name }}</span>
-              <span class="tiny">{{ r.team }} · {{ r.notify }}</span>
+              <span class="gi-name">
+                <span>{{ r.name || r.id }}</span>
+                <span class="mono gi-id">{{ r.id }}</span>
+              </span>
+              <span class="gi-meta">{{ r.team }}</span>
+              <span class="gi-notify" :class="{ 'is-lead': r.notify === 'evidence' }">
+                {{ r.notify === 'evidence' ? '线索' : '建单' }}
+              </span>
+              <span class="gi-arrow">→</span>
             </button>
           </div>
         </div>
@@ -644,7 +670,7 @@ const inEdges = computed(() => detail.value?.in_edges || []);
       <div v-else class="card">
         <div class="sec">
           <h2>版本历史</h2>
-          <span class="tiny">当前生效 v{{ history.active_version }} · 回滚是前向的（生成新版本，active_version 只增不回拨）</span>
+          <span class="sec-note">当前生效 v{{ history.active_version }} · 回滚是前向的（生成新版本，active_version 只增不回拨）</span>
         </div>
         <table>
           <thead>
@@ -834,8 +860,10 @@ const inEdges = computed(() => detail.value?.in_edges || []);
 .tiny { font-size: 12px; color: var(--text-3); }
 .muted { color: var(--text-3); }
 .mono { font-family: var(--mono); }
-.sec { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.sec { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
 .sec h2 { font-size: 14px; margin: 0; }
+.sec-note { font-size: 11.5px; color: var(--text-3); line-height: 1.55; max-width: 72%; text-align: right; }
+@media (max-width: 760px) { .sec-note { max-width: 100%; text-align: left; } }
 .cell-main { font-weight: 500; }
 .cell-sub { font-size: 11px; color: var(--text-3); }
 .clickable { cursor: pointer; }
@@ -858,7 +886,7 @@ const inEdges = computed(() => detail.value?.in_edges || []);
 .draft-hint { font-size: 12px; color: var(--brand); margin-right: 8px; }
 .rc :deep(.btn.primary) { background: var(--brand); color: #fff; border-color: var(--brand); }
 .ta-r { text-align: right; }
-.hint { margin: 2px 0 10px; line-height: 1.6; }
+.hint { margin: 0 0 10px; font-size: 11.5px; line-height: 1.65; color: var(--text-3); }
 
 /* graph */
 .legend { display: flex; gap: 16px; margin-bottom: 8px; align-items: center; }
@@ -884,13 +912,49 @@ const inEdges = computed(() => detail.value?.in_edges || []);
 .iso-chip:hover { border-color: var(--brand); color: var(--brand); }
 
 /* gaps */
-.gap-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; }
-.gap-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 14px; display: flex; flex-direction: column; gap: 2px; }
-.gap-card b { font-size: 24px; color: var(--accent); }
-.gap-card span { font-size: 12px; color: var(--text-3); }
-.gap-list { display: flex; flex-direction: column; gap: 4px; }
-.gap-item { display: grid; grid-template-columns: 220px 1fr auto; gap: 10px; text-align: left; border: 1px solid var(--border); background: var(--surface); border-radius: var(--r-md); padding: 7px 10px; cursor: pointer; font-size: 12.5px; align-items: center; }
+.gap-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.gap-card {
+  display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md);
+  color: var(--text); text-align: left; cursor: pointer;
+  transition: border-color var(--t-fast, .15s) ease, background var(--t-fast, .15s) ease;
+}
+.gap-card:hover { border-color: var(--brand); background: var(--brand-soft); }
+.gc-num { flex: 0 0 auto; min-width: 26px; text-align: center; font-size: 22px; font-weight: 600; line-height: 1; color: var(--brand); font-variant-numeric: tabular-nums; }
+.gap-card.is-zero .gc-num { color: var(--ok); }
+.gc-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.gc-text b { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gc-text em { font-style: normal; font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gc-state { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.gap-card:not(.is-zero) .gc-state { color: var(--warn); }
+.page-note {
+  margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--surface-2); color: var(--text-2); font-size: 12px; line-height: 1.65;
+}
+.gap-sec { overflow: hidden; }
+.gap-sec-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 16px; border-bottom: 1px solid var(--border); }
+.gap-sec.is-empty .gap-sec-head { border-bottom: none; }
+.gap-sec-head h2 { margin: 0; flex: 1; min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.5; }
+.gap-list { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 12px; }
+.gap-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 64px 14px; align-items: center; gap: 10px;
+  width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface); color: var(--text); text-align: left; cursor: pointer;
+  transition: border-color var(--t-fast, .15s) ease, background var(--t-fast, .15s) ease;
+}
 .gap-item:hover { border-color: var(--brand); background: var(--brand-soft); }
+.gi-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.gi-name > span:first-child { font-size: 12.5px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gi-id { font-size: 10.5px; color: var(--text-3); line-height: 1.3; }
+.gi-meta { max-width: 150px; font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gi-notify { text-align: center; padding: 1px 7px; border-radius: var(--r-pill); font-size: 11px; line-height: 18px; background: var(--surface-2); color: var(--text-2); }
+.gi-notify.is-lead { background: var(--warn-soft); color: var(--warn); }
+.gi-arrow { color: var(--text-3); font-size: 12px; text-align: right; }
+@media (max-width: 760px) {
+  .gap-cards { grid-template-columns: 1fr; }
+  .gap-item { grid-template-columns: minmax(0, 1fr) auto; }
+  .gi-meta, .gi-arrow { display: none; }
+}
 
 /* drawer */
 .drawer-mask { position: fixed; inset: 0; background: rgba(17,24,39,.35); z-index: 80; display: flex; justify-content: flex-end; }
