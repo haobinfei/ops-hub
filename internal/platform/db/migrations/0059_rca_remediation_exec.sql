@@ -115,7 +115,7 @@ INSERT INTO core_job_templates
     (name, title, executor, spec, params, risk, idempotent, approve, dry_run_default, description, created_by)
 VALUES
  ('rca.clean-disk-logs', 'RCA 自愈：清理磁盘日志', 'shell',
-  '{"script":"#!/bin/sh\nset -eu\np=\"${OPSHUB_PATH:?未指定清理目录}\"\nd=\"${OPSHUB_KEEP_DAYS:-7}\"\necho \"== 清理前 ==\"\ndf -hT \"$p\" 2>/dev/null || true\necho \"命中：$p 下修改时间早于 $d 天的 *.log* 文件（最多 64MiB 单个）\"\nn=$(find \"$p\" -xdev -type f -name '\''*.log*'\'' -mtime +\"$d\" -size -64M -print 2>/dev/null | wc -l)\necho \"待删除 $n 个\"\nfind \"$p\" -xdev -type f -name '\''*.log*'\'' -mtime +\"$d\" -size -64M -delete 2>/dev/null || true\necho \"== 清理后 ==\"\ndf -hT \"$p\" 2>/dev/null || true"}',
+  '{"script":"#!/bin/sh\nset -eu\np=\"${OPSHUB_PATH:?未指定清理目录}\"\nd=\"${OPSHUB_KEEP_DAYS:-7}\"\necho \"== 清理前 ==\"\ndf -hT \"$p\" 2>/dev/null || true\necho \"命中：$p 下修改时间早于 $d 天的 *.log* 文件（最多 64MiB 单个）\"\nn=$(find \"$p\" -xdev -type f -name ''*.log*'' -mtime +\"$d\" -size -64M -print 2>/dev/null | wc -l)\necho \"待删除 $n 个\"\nfind \"$p\" -xdev -type f -name ''*.log*'' -mtime +\"$d\" -size -64M -delete 2>/dev/null || true\necho \"== 清理后 ==\"\ndf -hT \"$p\" 2>/dev/null || true"}',
   '[{"k":"path","label":"清理目录","type":"string","required":true,"default":"/var/log","help":"只清理该目录下、超过保留天数未修改的 *.log* 文件"},
     {"k":"keep_days","label":"保留天数","type":"string","required":false,"default":"7","help":"修改时间早于 N 天的日志才删。调小会删得更狠"}]',
   'mid', true, '{"mode":"none"}', false,

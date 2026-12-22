@@ -19,7 +19,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -122,89 +122,119 @@ func main() {
 // 同理，每次给 rca_finding 加列都要同步加到这里 —— 少查一列的后果是
 // 那一轮查询报错后被 logx.Error 记下就返回，功能静默退化（#10 加的
 // stale / anchor_up_seen 就在这个坑上）。
+// rcaSchemaQuery 返回**没满足**的检查项名称（逗号分隔）；全部就绪时返回 NULL。
+//
+// 旧写法把所有条件 AND 成一个 bool，超时只能报一句「rca 表结构未就绪」，
+// 看不出缺的是哪张表哪一列 —— 排查时还得把十几条条件逐条对库查一遍。
+// 拆成 (名称, 是否满足) 的 VALUES 后，超时错误直接点名缺什么。
+const rcaSchemaQuery = `
+	SELECT string_agg(name, ', ' ORDER BY name)
+	FROM (VALUES
+		('表 rca_finding', to_regclass('rca_finding') IS NOT NULL),
+		('表 rca_playbook', to_regclass('rca_playbook') IS NOT NULL),
+		('列 core_ticket_alerts.symptom_started_at',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'core_ticket_alerts'
+			           AND column_name = 'symptom_started_at')),
+		-- #10 RCA 重跑：stale / rerun_of / anchor_up_seen 缺一个，
+		-- 重跑扫描整轮失败
+		('列 rca_finding.stale',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'stale')),
+		('列 rca_finding.rerun_of',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'rerun_of')),
+		('列 rca_finding.anchor_up_seen',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'anchor_up_seen')),
+		-- #10 复核豁免：review_skip_reason 缺了，扫描里那个
+		-- review_skip_reason <> '' 的判定整轮报错
+		('列 rca_finding.review_skip_reason',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'review_skip_reason')),
+		-- 0058 多 Agent 引擎：engine / remediation 缺了，结果落库的
+		-- UPDATE 会整条报错（列不存在）
+		('列 rca_finding.engine',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'engine')),
+		('列 rca_finding.remediation',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'remediation')),
+		-- #9 锚点计数：重跑判定「锚点升级过没有」要读它
+		('列 core_incidents.anchor_up_count',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'core_incidents'
+			           AND column_name = 'anchor_up_count')),
+		-- 0059 自愈执行生命周期：remediation_status 缺了，sweep 的
+		-- 「扫非终态」查询整轮报错，自愈会永远停在 executing、没人知道
+		('列 rca_finding.remediation_status',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'remediation_status')),
+		-- 验收回执与失败原因：司命回调要写这几列
+		('列 rca_finding.remediation_verify',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'remediation_verify')),
+		('列 rca_finding.remediation_job_ids',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'remediation_job_ids')),
+		('列 rca_finding.remediation_error',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'remediation_error')),
+		('列 rca_finding.remediation_finished_at',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'remediation_finished_at')),
+		-- 通知幂等标记：缺了它，终态通知只能靠内存记，重启后重复打扰人
+		('列 rca_finding.remediation_notified_at',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'remediation_notified_at')),
+		-- 事实包落库（司命验收的原故障背景）
+		('列 rca_finding.original_ask',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'original_ask')),
+		-- 实例级调查的覆盖面（0062）。缺了它 ListByIncident / triggerScoped /
+		-- runDue 的查询整轮报错，实例级调查一条都跑不起来
+		('列 rca_finding.incident_id',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'incident_id'))
+	) AS t(name, ok)
+	WHERE NOT ok
+`
+
 func waitForSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	deadline := time.Now().Add(2 * time.Minute)
+	var lastErr error
 	for {
-		var ok bool
-		err := pool.QueryRow(ctx, `
-			SELECT to_regclass('rca_finding') IS NOT NULL
-			   AND to_regclass('rca_playbook') IS NOT NULL
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'core_ticket_alerts'
-			                 AND column_name = 'symptom_started_at')
-			   -- #10 RCA 重跑：stale / rerun_of / anchor_up_seen 缺一个，
-			   -- 重跑扫描整轮失败
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'stale')
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'rerun_of')
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'anchor_up_seen')
-			   -- #10 复核豁免：review_skip_reason 缺了，扫描里那个
-			   -- review_skip_reason <> '' 的判定整轮报错，
-			   -- 表现为「锚点升级后再也不标待复核、也不记录豁免」
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'review_skip_reason')
-			   -- 0058 多 Agent 引擎：engine / remediation 缺了，
-			   -- 结果落库的 UPDATE 会整条报错（列不存在），
-			   -- 表现为「调查跑完但结论永远不写回、页面一直转圈」
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'engine')
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'remediation')
-			   -- #9 锚点计数：重跑判定「锚点升级过没有」要读它
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'core_incidents'
-			                 AND column_name = 'anchor_up_count')
-			   -- 0059 自愈执行生命周期：remediation_status 缺了，sweep 的
-			   -- 「扫非终态」查询整轮报错，自愈会永远停在 executing、
-			   -- 工单卡在「执行中」而没人知道（静默，最难查的形态）。
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'remediation_status')
-			   -- 验收回执与失败原因：司命回调要写这两列
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'remediation_verify')
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'remediation_job_ids')
-			   -- 落回执的 UPDATE 同时写 error/finished_at，缺一个就整条失败
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'remediation_error')
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'remediation_finished_at')
-			   -- 通知幂等标记：缺了它，终态通知只能靠内存记，
-			   -- 重启后重复打扰人（或漏发）
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'remediation_notified_at')
-			   -- 事实包落库（司命验收的原故障背景）
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'original_ask')
-			   -- 实例级调查的覆盖面（0062）。缺了它，ListByIncident /
-			   -- triggerScoped / runDue 的查询整轮报错 —— 实例级调查
-			   -- 一条都跑不起来，且是静默的。
-			   AND EXISTS (SELECT 1 FROM information_schema.columns
-			               WHERE table_name = 'rca_finding'
-			                 AND column_name = 'incident_id')`).Scan(&ok)
-		if err == nil && ok {
+		var missing *string // 全部就绪时 string_agg 返回 NULL → Scan 得 nil
+		err := pool.QueryRow(ctx, rcaSchemaQuery).Scan(&missing)
+		if err == nil && missing == nil {
 			return nil
 		}
+		if err != nil {
+			lastErr = err
+		}
 		if time.Now().After(deadline) {
-			if err == nil {
-				err = errors.New("rca 表结构未就绪")
+			if err != nil {
+				return fmt.Errorf("rca 表结构未就绪（最后一次查询错误）: %w", lastErr)
 			}
-			return err
+			reason := *missing
+			if v, verr := maxAppliedMigration(ctx, pool); verr == nil {
+				return fmt.Errorf("rca 表结构未就绪，缺少: %s（schema_migrations 最大版本 v%d —— cored 没起来或迁移没跑？）", reason, v)
+			}
+			return fmt.Errorf("rca 表结构未就绪，缺少: %s", reason)
 		}
 		select {
 		case <-ctx.Done():
@@ -212,6 +242,14 @@ func waitForSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		case <-time.After(3 * time.Second):
 		}
 	}
+}
+
+// maxAppliedMigration 只用于超时错误里给个版本线索：schema_migrations 停在哪一版，
+// 一眼能看出是「cored 根本没跑迁移」还是「迁移卡在某个版本」。查不到就忽略。
+func maxAppliedMigration(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+	var v int
+	err := pool.QueryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&v)
+	return v, err
 }
 
 func env(k, def string) string {
