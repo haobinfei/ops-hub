@@ -66,6 +66,11 @@ export const api = {
     request(`/api/v1/config/playbooks/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   // 维度回退链是**只读**的（在合并热路径上，改它等于改语义，走 PR）
   configDimensions: () => request('/api/v1/config/dimensions'),
+  // 根因调查运行期配置（断点续跑参数，ADR 0004）：孤儿阈值/重试上限/续跑窗口/checkpoint TTL。
+  // 读登录即可，写 iam:manage；rcad 与 rca-agent 直读同一张表，不推送。
+  configRCA: () => request('/api/v1/config/rca'),
+  saveConfigRCA: (payload) =>
+    request('/api/v1/config/rca', { method: 'PUT', body: JSON.stringify(payload) }),
 
   // 模型建议（PRD 05 #18 / US-801~809）。默认影子模式：只入库 + 展示。
   // 采纳/驳回的失败一律是 4xx + 原因（后端守纪律），页面直接把原因显示出来 ——

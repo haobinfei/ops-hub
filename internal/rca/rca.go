@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -145,15 +146,15 @@ type Config struct {
 	// 仅 Engine=multi_agent 时使用；空 = 不校验（服务端也留空才行）。
 	AgentToken string
 	// ShadowEngine 影子引擎：与正式引擎并行跑一遍、只落 rca_shadow_finding
-	// 供对照验证，不影响正式结论/采纳/自愈/通知。目前只支持 EngineMultiAgent。
-	// 空或其他值 = 不跑影子。正式引擎已经是 multi_agent 时会被 New 清掉
-	// （自己跟自己比没有意义）。
+	// 供对照验证，不影响正式结论/采纳/自愈/通知。
+	// 取 EngineHolmes 或 EngineMultiAgent；空/其他值 = 不跑影子。
+	// 与正式引擎相同的组合会被 New 清掉（自己跟自己比没有意义）。
 	ShadowEngine string
-	// ShadowURL 影子引擎服务地址（rca-agent）。空 = 不跑影子。
+	// ShadowURL 影子引擎服务地址（holmes / rca-agent 各自地址）。空 = 不跑影子。
 	ShadowURL string
-	// ShadowModel 影子引擎的模型（litellm 全名）；空由服务端默认值决定。
+	// ShadowModel 影子引擎的模型（Holmes 裸别名 / 多 Agent 的 litellm 全名）。
 	ShadowModel string
-	// ShadowToken 调影子引擎的共享密钥（与 rca-agent 的 AGENT_SHARED_SECRET 对齐）。
+	// ShadowToken 调影子引擎的共享密钥（仅多 Agent 影子使用）。
 	ShadowToken string
 	// MetricsURL VictoriaMetrics 的 query 端点前缀（含 /select/N/prometheus）。
 	// 空 = 不做服务拓扑、preflight、症状起点反推。
@@ -395,6 +396,14 @@ type Service struct {
 	rulesSrc RuleSource
 	// preparing 防止症状反推的 goroutine 堆积（一轮没跑完不叠加下一轮）。
 	preparing int32
+	// runnerID 本 rcad 实例的租约身份（领取调查 / 心跳 / 条件写回都用它）。
+	runnerID string
+	// wg 跟踪在跑调查 goroutine，优雅退出时等它们收尾。
+	wg sync.WaitGroup
+	// rtMu/rtCache/rtAt 缓存 rca_runtime_config（30s），避免每 tick 查库。
+	rtMu    sync.Mutex
+	rtCache RuntimeConfig
+	rtAt    time.Time
 }
 
 // New 装配。URL 为空表示关闭（功能整体降级为无，不影响工单主流程）。
@@ -412,9 +421,10 @@ func New(db *pgxpool.Pool, ts *ticket.Store, cfg Config) *Service {
 	if cfg.Engine != EngineMultiAgent {
 		cfg.Engine = EngineHolmes
 	}
-	// 影子引擎只有「正式引擎不是它 + 地址配了」时才生效。正式引擎已经是
-	// multi_agent 时影子自己跟自己比毫无意义，直接关掉，避免白花双倍模型额度。
-	if cfg.ShadowEngine != EngineMultiAgent || cfg.ShadowURL == "" || cfg.Engine == EngineMultiAgent {
+	// 影子引擎：只接受 holmes / multi_agent 两种，且不能和正式引擎相同
+	// （自己跟自己比毫无意义，白白多花一倍模型额度）；地址没配也视为关闭。
+	if (cfg.ShadowEngine != EngineHolmes && cfg.ShadowEngine != EngineMultiAgent) ||
+		cfg.ShadowURL == "" || cfg.ShadowEngine == cfg.Engine {
 		cfg.ShadowEngine = ""
 	}
 	return &Service{
@@ -423,6 +433,7 @@ func New(db *pgxpool.Pool, ts *ticket.Store, cfg Config) *Service {
 		cfg:      cfg,
 		client:   &http.Client{Timeout: cfg.Timeout},
 		rulesSrc: cfg.Rules,
+		runnerID: newRunnerID(),
 	}
 }
 
@@ -769,11 +780,22 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
+	// 旧的兜底清理只负责非 multi_agent 的历史数据（Holmes 不续跑）；
+	// multi_agent 的 running 由租约 + reaper 接管（见 resume.go/reclaimOrphans）。
 	if _, err := s.db.Exec(ctx, `
 		UPDATE rca_finding
 		SET status = 'failed', error = 'rcad 重启，调查中断', finished_at = now()
-		WHERE status = 'running' AND started_at < now() - interval '30 minutes'`); err != nil {
+		WHERE status = 'running' AND COALESCE(engine, '') <> 'multi_agent'
+		  AND started_at < now() - interval '30 minutes'`); err != nil {
 		logx.Error("清理中断的根因分析失败", "err", err)
+	}
+	// 影子结论不参与续跑：启动时把遗留 running 标 failed（单副本下安全），
+	// 免得页面一直显示「影子调查中…」。
+	if _, err := s.db.Exec(ctx, `
+		UPDATE rca_shadow_finding
+		SET status = 'failed', error = 'rcad 重启，影子调查中断', finished_at = now()
+		WHERE status = 'running'`); err != nil {
+		logx.Error("清理中断的影子调查失败", "err", err)
 	}
 
 	logx.Infof("根因分析执行器已启动：模型 %s，排队延迟 %s，症状反推 %v",
@@ -789,6 +811,8 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 	s.startRemediationSweep(ctx)
 
 	go func() {
+		// 启动先回收孤儿（上一进程/其它副本留下的心跳超时调查）再入队/领取
+		s.reclaimOrphans(ctx)
 		// 启动先跑一轮：重启期间新建的单也要被补上
 		s.enqueueNew(ctx)
 		s.rerunDue(ctx)
@@ -809,6 +833,7 @@ func (s *Service) StartWorker(ctx context.Context, interval time.Duration) {
 					s.preparePending(ctx)
 				}()
 			}
+			s.reclaimOrphans(ctx)
 			s.enqueueNew(ctx)
 			// 重跑扫描放在 runDue 之前：它只插 pending、不跑模型，
 			// 轻且快。排在前面能让「证据刚变的单」尽早进入这一轮的领取范围，
@@ -969,6 +994,9 @@ func (s *Service) preparePending(ctx context.Context) {
 
 // runDue 取出到期任务并执行。FOR UPDATE SKIP LOCKED 保证多副本不重复领取。
 func (s *Service) runDue(ctx context.Context) {
+	// 领取即写租约与引擎：runner_id/heartbeat_at 供孤儿回收判断持有者是否还活着，
+	// attempt+1 记本次是第几次尝试；engine 当场落库（不再等跑完），reaper 才能
+	// 只回收 multi_agent 的调查。
 	rows, err := s.db.Query(ctx, `
 		WITH due AS (
 			SELECT id FROM rca_finding
@@ -978,9 +1006,12 @@ func (s *Service) runDue(ctx context.Context) {
 			FOR UPDATE SKIP LOCKED
 		)
 		UPDATE rca_finding f
-		SET status = 'running', started_at = now()
+		SET status = 'running', started_at = now(),
+		    runner_id = $1, heartbeat_at = now(),
+		    attempt = f.attempt + 1, engine = $2
 		FROM due WHERE f.id = due.id
-		RETURNING f.id::text, f.ticket_id::text, COALESCE(f.incident_id::text, '')`)
+		RETURNING f.id::text, f.ticket_id::text, COALESCE(f.incident_id::text, '')`,
+		s.runnerID, s.cfg.Engine)
 	if err != nil {
 		logx.Error("领取待执行的根因分析失败", "err", err)
 		return
@@ -997,9 +1028,16 @@ func (s *Service) runDue(ctx context.Context) {
 	}
 	rows.Close()
 	for _, j := range jobs {
-		go s.run(j.id, j.ticketID, j.incidentID)
+		s.wg.Add(1)
+		go func(j job) {
+			defer s.wg.Done()
+			s.run(j.id, j.ticketID, j.incidentID)
+		}(j)
 	}
 }
+
+// Wait 等所有在跑调查 goroutine 结束（优雅退出用；调用方负责设等待上限）。
+func (s *Service) Wait() { s.wg.Wait() }
 
 // run 组装证据 → 调模型 → 落结果。全程不返回错误（失败写进记录）。
 //
@@ -1009,6 +1047,11 @@ func (s *Service) run(findingID, ticketID, incidentID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Timeout+30*time.Second)
 	defer cancel()
 	started := time.Now()
+
+	// 心跳：每 10s 证明这个调查还有人跑；孤儿回收靠它区分「真的死了」和
+	// 「另一个副本还在跑」。调查结束（无论成败）停止心跳。
+	stopHeartbeat := s.startHeartbeat(findingID)
+	defer stopHeartbeat()
 
 	// 留痕落点：实例级调查写整组时间线，工单级写那一张单。
 	note := func(kind, body string) {
@@ -1020,9 +1063,20 @@ func (s *Service) run(findingID, ticketID, incidentID string) {
 	}
 
 	fail := func(msg string) {
-		_, _ = s.db.Exec(ctx, `
+		// 条件写回：只有仍由本实例持有且仍 running 时才落 failed ——
+		// 已被 reaper 回收重领的调查不能被慢半拍的旧进程改写成失败。
+		tag, err := s.db.Exec(ctx, `
 			UPDATE rca_finding SET status='failed', error=$2, duration_ms=$3, finished_at=now()
-			WHERE id=$1`, findingID, msg, time.Since(started).Milliseconds())
+			WHERE id=$1 AND runner_id=$4 AND status='running'`,
+			findingID, msg, time.Since(started).Milliseconds(), s.runnerID)
+		if err != nil {
+			logx.Errorf("记录根因分析失败状态失败 finding=%s: %v", findingID, err)
+			return
+		}
+		if tag.RowsAffected() == 0 {
+			logx.Warnf("调查已不再由本实例持有，丢弃失败结果 finding=%s ticket=%s", findingID, ticketID)
+			return
+		}
 		// 失败也进时间线：否则用户只看到「调查中」一直不结束，不知道为什么
 		note("rca_failed", "根因分析未完成："+truncate(msg, 120))
 		logx.Infof("根因分析失败 ticket=%s finding=%s incident=%s: %s", ticketID, findingID, incidentID, msg)
@@ -1036,7 +1090,8 @@ func (s *Service) run(findingID, ticketID, incidentID string) {
 	// 冻结「这次结论基于哪几条告警」：即使模型调用失败也留档，
 	// 复盘时能看到当时到底看到了多少证据。
 	if snap, e := json.Marshal(alertSnapshotRows(alerts)); e == nil {
-		_, _ = s.db.Exec(ctx, `UPDATE rca_finding SET alert_snapshot = $2 WHERE id = $1`, findingID, snap)
+		_, _ = s.db.Exec(ctx, `UPDATE rca_finding SET alert_snapshot = $2
+			WHERE id = $1 AND runner_id = $3 AND status = 'running'`, findingID, snap, s.runnerID)
 	}
 	// 同时冻结事实包本身：司命验收时要拿它当「原故障背景」，而那时告警
 	// 多半已经恢复，现拼一份只会显示「一切正常」。与 alert_snapshot 一起写、
@@ -1044,8 +1099,9 @@ func (s *Service) run(findingID, ticketID, incidentID string) {
 	//
 	// 逐个截断：事实包是几百 KB 级的文本，整个落库会让这条 UPDATE 变成大写入。
 	// 截到 askSnapshotChars 够司命判断「原来坏的是什么」，也不至于把库撑起来。
-	_, _ = s.db.Exec(ctx, `UPDATE rca_finding SET original_ask = $2 WHERE id = $1`,
-		findingID, truncate(ask, askSnapshotChars))
+	_, _ = s.db.Exec(ctx, `UPDATE rca_finding SET original_ask = $2
+		WHERE id = $1 AND runner_id = $3 AND status = 'running'`,
+		findingID, truncate(ask, askSnapshotChars), s.runnerID)
 
 	// 影子引擎：正式调查开始的同时并行跑一遍多 Agent 服务。它在独立 goroutine
 	// 里、有自己的超时，结果只落 rca_shadow_finding，不碰这里的任何状态
@@ -1105,14 +1161,21 @@ func (s *Service) run(findingID, ticketID, incidentID string) {
 			remediationStatus = RemediationProposed
 		}
 	}
-	_, err = s.db.Exec(ctx, `
+	tag, err := s.db.Exec(ctx, `
 		UPDATE rca_finding
 		SET status='done', analysis=$2, evidence=$3, duration_ms=$4, finished_at=now(),
 		    verdict=$5, remediation=$6, engine=$7, remediation_status=$8
-		WHERE id=$1`, findingID, res.Analysis, evidence, time.Since(started).Milliseconds(),
-		res.Verdict, remediationJSON, s.cfg.Engine, remediationStatus)
+		WHERE id=$1 AND runner_id=$9 AND status='running'`,
+		findingID, res.Analysis, evidence, time.Since(started).Milliseconds(),
+		res.Verdict, remediationJSON, s.cfg.Engine, remediationStatus, s.runnerID)
 	if err != nil {
 		logx.Errorf("保存根因分析结果失败 finding=%s: %v", findingID, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		// 跑的过程中已被 reaper 回收并重领（本实例的心跳断过）：旧结果丢弃，
+		// 不写时间线、不触发补跑，避免覆盖新一次调查的结论。
+		logx.Warnf("调查已不再由本实例持有，丢弃结论 finding=%s ticket=%s", findingID, ticketID)
 		return
 	}
 

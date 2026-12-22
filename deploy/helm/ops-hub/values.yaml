@@ -169,9 +169,10 @@ opsHub:
     # 与 rca-agent 的 AGENT_SHARED_SECRET 对齐（留空则不校验，仅联调这么用）
     # 实际值由 gitops 侧 Application 的 helm valuesObject 注入，不进公开仓库
     agentSharedSecret: ""
-    # 影子引擎：正式引擎（holmes）之外并行再调一次 multi_agent，结果只落
-    # rca_shadow_finding 供对照（不改正式结论/自愈/通知）。空 = 关闭。
-    # 正式引擎已是 multi_agent 时代码会忽略它（不自己跟自己比）。
+    # 影子引擎：正式引擎之外并行再调另一个引擎，结果只落 rca_shadow_finding 供对照
+    # （不改正式结论/自愈/通知）。可取 holmes | multi_agent；空 = 关闭；
+    # 与正式引擎相同会被忽略（不自己跟自己比）。
+    # 过渡期：正式 holmes → 影子 multi_agent；切正式 multi_agent 后改成 holmes。
     shadowEngine: "multi_agent"
     # 自动调查的最低级别：S1 立即跑，S2 排队 delay 等同一团队的并列告警。
     # S3 只能手动触发——避免把模型额度花在大量低优先级告警上。

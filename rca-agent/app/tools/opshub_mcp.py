@@ -1,44 +1,25 @@
-"""后土 (houtu) 专用：对接 ops-hub 暴露的 CMDB 拓扑、IaC 变更与宿主只读巡检工具。"""
+"""后土 (houtu) 专用：事实包里的故障树/拓扑上下文归档。
 
-import time
-import httpx
+历史实现调 `/api/tickets/{id}/fault-tree`：该路径不存在，真实接口 `/api/v1/fault-tree`
+要用户会话鉴权（X-Agent-Token 不放行）→ 恒 404，纯噪声证据。故障树/上游链与拓扑线索
+已由 rcad 在 fact pack（request.ask）里拼好随请求带来，这里不再发 HTTP，只把上下文
+归档成一条成功的证据条目。
+"""
 
-from app.config import settings
 from app.schemas.contract import EvidenceItem, EvidenceResult
 
 
-async def fetch_ticket_context(ticket_id: str) -> tuple[str, EvidenceItem]:
-    """通过 ops-hub 内部 API 拉取工单关联的故障树上下文与最新状态。"""
-    t0 = time.perf_counter()
-    url = f"{settings.ops_hub_base_url.rstrip('/')}/api/tickets/{ticket_id}/fault-tree"
-    headers = {}
-    if settings.agent_shared_secret:
-        headers["X-Agent-Token"] = settings.agent_shared_secret
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(url, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-        elapsed = round(time.perf_counter() - t0, 3)
-        summary = str(data)[:900]
-        item = EvidenceItem(
-            toolset_name="houtu",
-            tool_name="opshub_fault_tree",
-            description="查询 ops-hub 故障树因果拓扑",
-            result=EvidenceResult(
-                status="success", elapsed_seconds=elapsed, params={"ticket_id": ticket_id}, summary=summary
-            ),
-        )
-        return summary, item
-    except Exception as exc:
-        elapsed = round(time.perf_counter() - t0, 3)
-        item = EvidenceItem(
-            toolset_name="houtu",
-            tool_name="opshub_fault_tree",
-            description="查询 ops-hub 故障树因果拓扑",
-            result=EvidenceResult(
-                status="error", elapsed_seconds=elapsed, params={"ticket_id": ticket_id}, summary=str(exc)
-            ),
-        )
-        return f"[拓扑查询失败] {exc}", item
+def fact_pack_evidence(ticket_id: str) -> tuple[str, EvidenceItem]:
+    summary = "故障树/拓扑上下文已随 rcad 事实包携带（不再单独拉取拓扑接口）"
+    item = EvidenceItem(
+        toolset_name="houtu",
+        tool_name="fact_pack_context",
+        description="从事实包归档故障树与上游链线索",
+        result=EvidenceResult(
+            status="success",
+            elapsed_seconds=0.0,
+            params={"ticket_id": ticket_id},
+            summary=summary,
+        ),
+    )
+    return summary, item

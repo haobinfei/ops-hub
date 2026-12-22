@@ -28,6 +28,9 @@ spec:
         # 否则进程里还是旧的环境变量。
         ops-hub.io/config-version: {{ .Values.opsHub.rcad.configVersion | default "1" | quote }}
     spec:
+      # 优雅退出：rcad 收到 SIGTERM 后停止领取新任务，等待在跑调查收尾（进程内上限
+      # 200s）；grace 240s 留出退出余量。没跑完的由孤儿回收（断点续跑）接管。
+      terminationGracePeriodSeconds: 240
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

@@ -40,3 +40,9 @@ class InvestigateState(TypedDict, total=False):
 
     # 神农自愈方案
     remediation: RemediationPlan | None
+
+    # 图结构版本：改 prompt/节点后递增；恢复旧 checkpoint 时版本不匹配就丢弃重跑
+    graph_version: str
+    # 首次开始时间（epoch 秒），finalize 节点据此算 duration_ms 并写入 state
+    started_at: float
+    duration_ms: int

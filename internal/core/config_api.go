@@ -14,6 +14,7 @@ import (
 	"net/http"
 
 	"github.com/haobinfei/ops-hub/internal/core/incident"
+	"github.com/haobinfei/ops-hub/internal/platform/logx"
 	"github.com/haobinfei/ops-hub/internal/rca"
 )
 
@@ -111,5 +112,77 @@ func (s *Server) handleListDimensions(w http.ResponseWriter, r *http.Request) {
 			"editable":      false,
 			"editable_note": "改回退链等于改合并语义，请走 PR（与冷却期/重启分档阈值同一口径）",
 		})
+	})(w, r)
+}
+
+// ---------- 根因调查运行期配置（断点续跑参数，ADR 0004 / issue #2） ----------
+//
+// 读：登录即可（页面要展示）；写：iam:manage（与排查手册同一口径）。
+// rcad 与 rca-agent 都直接读 rca_runtime_config 表，不在接口层做推送。
+
+// handleGetRuntimeConfig GET /api/v1/config/rca
+func (s *Server) handleGetRuntimeConfig(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		cfg, err := s.rca.RuntimeConfig(r.Context())
+		if err != nil {
+			logx.Ctx(r.Context()).Errorf("查询根因调查运行期配置失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "查询失败")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"config":   cfg,
+			"defaults": rca.DefaultRuntimeConfig(),
+			// 校验区间由后端下发，页面不抄一份（两处漂移时页面会显示错误的输入提示）
+			"bounds": map[string]any{
+				"orphan_after_seconds":  []int{rca.MinOrphanAfterSeconds, rca.MaxOrphanAfterSeconds},
+				"max_attempts":          []int{rca.MinMaxAttempts, rca.MaxMaxAttempts},
+				"resume_window_minutes": []int{rca.MinResumeWindowMinutes, rca.MaxResumeWindowMinutes},
+				"checkpoint_ttl_hours":  []int{rca.MinCheckpointTTLHours, rca.MaxCheckpointTTLHours},
+			},
+			"effective_note": "保存后 rcad 下一轮 tick（≤30 秒）生效；rca-agent 按 checkpoint 保留时长在下一次清理周期回收过期 checkpoint。",
+		})
+	})(w, r)
+}
+
+// handleSaveRuntimeConfig PUT /api/v1/config/rca
+func (s *Server) handleSaveRuntimeConfig(w http.ResponseWriter, r *http.Request) {
+	s.requireManage(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		var in rca.RuntimeConfig
+		if err := readJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		// 校验在领域层（rca.RuntimeConfig.Validate）只有一份实现；这里先判一次，
+		// 把「参数不合法」翻成 400，而不是和数据库错误一起变成 500。
+		if err := in.Validate(); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		before, _ := s.rca.RuntimeConfig(r.Context())
+		if err := s.rca.SaveRuntimeConfig(r.Context(), in, id.Email); err != nil {
+			logx.Ctx(r.Context()).Errorf("保存根因调查运行期配置失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "保存失败")
+			return
+		}
+		_ = s.audit.Record(r.Context(), id.Email, id.ID, "config.rca.update", "config", "rca",
+			map[string]any{
+				"before": map[string]any{
+					"orphan_after_seconds":  before.OrphanAfterSeconds,
+					"max_attempts":          before.MaxAttempts,
+					"resume_window_minutes": before.ResumeWindowMinutes,
+					"checkpoint_ttl_hours":  before.CheckpointTTLHours,
+				},
+				"after": map[string]any{
+					"orphan_after_seconds":  in.OrphanAfterSeconds,
+					"max_attempts":          in.MaxAttempts,
+					"resume_window_minutes": in.ResumeWindowMinutes,
+					"checkpoint_ttl_hours":  in.CheckpointTTLHours,
+				},
+			})
+		cfg, err := s.rca.RuntimeConfig(r.Context())
+		if err != nil {
+			cfg = in
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": cfg})
 	})(w, r)
 }

@@ -12,6 +12,8 @@ dependencies = [
     "litellm>=1.55.0",
     "langgraph>=0.2.50",
     "mcp>=1.2.0",
+    "langgraph-checkpoint-postgres>=3.3.0",
+    "psycopg[binary]>=3.2",
 ]
 
 [project.optional-dependencies]

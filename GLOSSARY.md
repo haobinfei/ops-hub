@@ -108,6 +108,57 @@
 - 与「抑制边」同一口径：判据是「**它声明的上游**在响吗」，不是「同集群有没有 infra 在响」
 - 类别概念（`fault_class`）已删除（ADR 0003 §7）：不再有「同类即相关」的兜底，规则间是否相关由规则级边显式声明
 
+## 调查（RCA）
+
+### 调查（finding）
+
+对一张工单或一个故障实例发起的一次根因分析尝试，落库为 `rca_finding` 一行。
+
+- 状态：`pending`（排队）→ `running`（rcad 已领取）→ `done` / `failed`（终态）；`engine` 记 `holmes` | `multi_agent`（领取时即落库）
+- 一次调查的正式结论包含 `analysis` / `verdict` / `evidence`，以及多 Agent 引擎下神农产出的自愈提案（`remediation`）
+- 采纳（`accepted_at` 非空）是人工动作：采纳之后「候选根因」才成为工单/实例的根因
+- 权威位置：`internal/rca/rca.go`（`Finding`）、`rca_finding` 表（`0030_rca.sql`）
+
+### 影子结论（shadow finding）
+
+与正式调查并行、由另一个引擎对**同一份事实包**再算一遍的只读对照结果，落库为 `rca_shadow_finding` 一行（`finding_id + engine` 唯一）。
+
+- 只用于对照展示：不参与采纳、自愈提案、通知、重跑链、生命周期状态
+- 引擎双向：过渡期为「正式 multi_agent + 影子 holmes」（旧方向「正式 holmes + 影子 multi_agent」保留可用）；影子引擎必须 ≠ 正式引擎
+- 影子不做断点续跑；rcad 启动时把遗留 `running` 的影子记录标 `failed`
+- 权威位置：`internal/rca/shadow.go`、迁移 `0064_rca_shadow.sql`
+
+### 租约（lease）与孤儿调查（orphan finding）
+
+- **租约**：rcad 领取调查时写入 `runner_id`（实例标识）并每 10 秒刷新 `heartbeat_at`；它们共同证明「这条 running 调查还有人跑」，也是条件写回（`WHERE runner_id=... AND status='running'`）的依据
+- **孤儿调查**：`status='running'` 且心跳超过 `orphan_after_seconds`（默认 120s）的 multi_agent 调查。reaper 回收时：`attempt < max_attempts` → 重置 `pending`（保留同一 finding id）由下一个 rcad 重领；`attempt >= max_attempts` → 落 `failed` 并写 `rca_failed` 时间线
+- 只对 multi_agent 引擎启用；Holmes 不续跑（旧清理逻辑保留）
+- 权威位置：`internal/rca/resume.go`、迁移 `0065_rca_resume.sql`
+
+### 断点续跑（resume）与 checkpoint
+
+- **checkpoint**：rca-agent 用 LangGraph `AsyncPostgresSaver` 把图状态按 superstep 落到独立 schema `rca_agent`；序列化白名单显式声明 `app.schemas.contract` 下的 pydantic 模型
+- **thread**：`thread_id = request_id`（即 finding id）；影子 multi_agent 用 `finding_id + ":shadow"`
+- **续跑**：孤儿重领后同一 `request_id` 再次调 `/v1/investigate`：有 checkpoint 且 `next` 非空 → 从下一个未完成节点继续（已完成节点不重跑）；超过 `resume_window_minutes` 或 `graph_version` 不匹配 → 丢弃旧 thread 从头跑；已完成 → 幂等返回缓存结果
+- **粒度**：节点内中断重跑该节点；并行三侦探（烛阴/谛听/后土）属同一 superstep，整组重跑
+- **清理**：不提供 HTTP 删除接口；rca-agent 的 TTL 清理按 `checkpoint_ttl_hours`（默认 24h）删除整 thread
+- 权威位置：`rca-agent/app/runtime.py`、`rca-agent/app/graph/workflow.py`（`GRAPH_VERSION`）、`rca-agent/app/main.py`、ADR 0004
+
+### 运行期配置（rca_runtime_config）
+
+断点续跑的 4 个可调参数（单行表，DB 为唯一真相源，页面「配置管理 → 根因调查」读写）：
+
+| 参数 | 默认 | 区间 | 作用 |
+|---|---|---|---|
+| `orphan_after_seconds` | 120 | 30–3600 | 心跳超过它判定孤儿 |
+| `max_attempts` | 3 | 1–10 | 领取次数上限；超过后中断不再重排，落 failed |
+| `resume_window_minutes` | 30 | 1–1440 | checkpoint 超过它不续跑，从头重跑 |
+| `checkpoint_ttl_hours` | 24 | 1–720 | thread 的 checkpoint 保留时长，到期清理 |
+
+- 不走环境变量、不设独立功能开关：生效边界是 `RCA_ENGINE=multi_agent`
+- 生效：rcad 每个 tick 读（30s 缓存）；rca-agent 续跑窗口/TTL 清理直接读表
+- 权威位置：`internal/rca/runtime_config.go`、`internal/core/config_api.go`（`GET/PUT /api/v1/config/rca`）、`web/src/views/Config.vue`、ADR 0004
+
 ## 状态
 
 ### 三层状态机（互相独立）

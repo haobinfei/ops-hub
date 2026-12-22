@@ -74,23 +74,34 @@ func main() {
 		}
 	}
 
-	// 影子引擎：正式引擎之外并行再调一次 multi_agent 引擎，结果只落
-	// rca_shadow_finding 供对照验证，不改变正式结论/自愈/通知。
-	// 地址与密钥复用 rcad 已有的 AGENT_URL / AGENT_SHARED_SECRET / AGENT_MODEL；
-	// 空或未知值 = 不跑影子。正式引擎已经是 multi_agent 时 rca.New 会关掉影子。
+	// 影子引擎：正式引擎之外并行再调另一个引擎，结果只落 rca_shadow_finding
+	// 供对照验证，不改变正式结论/自愈/通知。
+	// 可取 holmes | multi_agent；与正式引擎相同 = 关闭（自己跟自己比没意义）。
+	// 地址按影子引擎解析：holmes → HOLMES_URL/HOLMES_MODEL（影子没有 token）；
+	// multi_agent → AGENT_URL/AGENT_MODEL/AGENT_SHARED_SECRET。
 	shadowEngine := os.Getenv("RCA_SHADOW_ENGINE")
-	if shadowEngine != rca.EngineMultiAgent {
+	if shadowEngine != rca.EngineHolmes && shadowEngine != rca.EngineMultiAgent {
+		shadowEngine = ""
+	}
+	if shadowEngine == engine {
+		if shadowEngine != "" {
+			logx.Warnf("RCA_SHADOW_ENGINE=%s 与正式引擎相同，影子模式关闭", shadowEngine)
+		}
 		shadowEngine = ""
 	}
 	var shadowURL, shadowToken, shadowModel string
-	if shadowEngine == rca.EngineMultiAgent {
+	switch shadowEngine {
+	case rca.EngineMultiAgent:
 		shadowURL = os.Getenv("AGENT_URL")
 		shadowToken = os.Getenv("AGENT_SHARED_SECRET")
 		shadowModel = env("AGENT_MODEL", "")
-		if shadowURL == "" {
-			logx.Warn("RCA_SHADOW_ENGINE=multi_agent 但 AGENT_URL 未配置，影子模式关闭")
-			shadowEngine = ""
-		}
+	case rca.EngineHolmes:
+		shadowURL = os.Getenv("HOLMES_URL")
+		shadowModel = env("HOLMES_MODEL", "deepseek")
+	}
+	if shadowEngine != "" && shadowURL == "" {
+		logx.Warnf("RCA_SHADOW_ENGINE=%s 但对应服务地址未配置，影子模式关闭", shadowEngine)
+		shadowEngine, shadowURL, shadowToken, shadowModel = "", "", "", ""
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -133,8 +144,24 @@ func main() {
 	svc.StartWorker(ctx, 5*time.Second)
 
 	<-ctx.Done()
-	logx.Info("收到退出信号，停止领取新任务")
+	logx.Info("收到退出信号，停止领取新任务，等待在跑调查收尾（≤200s）")
+	done := make(chan struct{})
+	go func() {
+		svc.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		logx.Info("在跑调查已全部结束，正常退出")
+	case <-time.After(drainWait):
+		logx.Warnf("等待在跑调查超时（%s），强制退出（未完成的调查由孤儿回收接管）", drainWait)
+	}
 }
+
+// drainWait 优雅退出的等待上限：必须小于 Deployment 的
+// terminationGracePeriodSeconds(240s)，留出进程退出余量。
+// 单次调查上限 RCA_TIMEOUT(默认180s)+30s=210s，200s 覆盖绝大多数在跑调查。
+const drainWait = 200 * time.Second
 
 // waitForSchema 等 cored 把表建好。最多等 2 分钟，超时退出让 K8s 重启。
 //
@@ -157,6 +184,20 @@ const rcaSchemaQuery = `
 		('表 rca_playbook', to_regclass('rca_playbook') IS NOT NULL),
 		-- 0064 影子模式：影子调查要写这张表；缺了它每次调查都会白调一遍模型再落库失败
 		('表 rca_shadow_finding', to_regclass('rca_shadow_finding') IS NOT NULL),
+		-- 0065 断点续跑：运行期配置表与租约列；缺了领取/回收整轮报错
+		('表 rca_runtime_config', to_regclass('rca_runtime_config') IS NOT NULL),
+		('列 rca_finding.runner_id',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'runner_id')),
+		('列 rca_finding.heartbeat_at',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'heartbeat_at')),
+		('列 rca_finding.attempt',
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_name = 'rca_finding'
+			           AND column_name = 'attempt')),
 		('列 core_ticket_alerts.symptom_started_at',
 			EXISTS (SELECT 1 FROM information_schema.columns
 			         WHERE table_name = 'core_ticket_alerts'

@@ -10,7 +10,7 @@ import { toast } from '../lib/store';
 import { byKey, pageOf } from '../domains';
 import { PAGES } from '../data/mock';
 
-// 配置管理页：排查手册（可读写）与合并维度回退链（只读）。
+// 配置管理页：排查手册（可读写）、合并维度回退链（只读）与根因调查运行期配置（ADR 0004）。
 // 判定分支与类别映射已随 ADR 0003 删除；规则语义在「规则与收敛配置」页维护。
 
 const route = useRoute();
@@ -32,6 +32,8 @@ async function load() {
       components.value = d.components || [];
     } else if (tab.value === 'dimensions') {
       dims.value = await api.configDimensions();
+    } else if (tab.value === 'rca') {
+      await loadRca();
     }
   } catch (e) {
     err.value = e.message || '加载失败';
@@ -94,6 +96,56 @@ async function delPlaybook(p) {
 // ---------- 合并维度（US-603，只读） ----------
 const dims = ref(null);
 
+// ---------- 根因调查运行期配置（断点续跑参数，ADR 0004） ----------
+// 四个值都是正整数；区间校验以后端返回的 bounds 为准（前端只做 number 输入）。
+const rca = ref(null);
+const rcaEdit = ref({ orphan_after_seconds: 0, max_attempts: 0, resume_window_minutes: 0, checkpoint_ttl_hours: 0 });
+const rcaBusy = ref(false);
+
+async function loadRca() {
+  const d = await api.configRCA();
+  rca.value = d;
+  const c = d.config || {};
+  rcaEdit.value = {
+    orphan_after_seconds: c.orphan_after_seconds,
+    max_attempts: c.max_attempts,
+    resume_window_minutes: c.resume_window_minutes,
+    checkpoint_ttl_hours: c.checkpoint_ttl_hours,
+  };
+}
+
+function fillRcaDefaults() {
+  const d = rca.value && rca.value.defaults;
+  if (!d) return;
+  rcaEdit.value = {
+    orphan_after_seconds: d.orphan_after_seconds,
+    max_attempts: d.max_attempts,
+    resume_window_minutes: d.resume_window_minutes,
+    checkpoint_ttl_hours: d.checkpoint_ttl_hours,
+  };
+}
+
+async function saveRca() {
+  rcaBusy.value = true;
+  try {
+    await api.saveConfigRCA({
+      orphan_after_seconds: Number(rcaEdit.value.orphan_after_seconds),
+      max_attempts: Number(rcaEdit.value.max_attempts),
+      resume_window_minutes: Number(rcaEdit.value.resume_window_minutes),
+      checkpoint_ttl_hours: Number(rcaEdit.value.checkpoint_ttl_hours),
+    });
+    toast('已保存');
+    await loadRca();
+  } catch (e) {
+    toast(e.message || '保存失败', 'bad');
+  } finally {
+    rcaBusy.value = false;
+  }
+}
+
+const fmtTs = (s) => (s ? String(s).replace('T', ' ').slice(0, 19) : '—');
+const bound = (k) => ((rca.value && rca.value.bounds && rca.value.bounds[k]) || [null, null]);
+
 // ---------- 生命周期 ----------
 // watch 而不是 onMounted：切子页只改 route.params.page，组件不重挂载。
 watch(tab, load);
@@ -104,7 +156,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
 
 <template>
   <div class="page">
-    <PageHead title="配置管理" sub="排查手册 / 合并维度" />
+    <PageHead title="配置管理" sub="排查手册 / 合并维度 / 根因调查" />
 
     <SubNav site="config" :pages="PAGES.config" :current="tab" />
 
@@ -196,6 +248,57 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
           <p v-if="dims.editable === false" class="tiny hint readonly">
             <b>只读</b>：{{ dims.editable_note }}
           </p>
+        </template>
+      </div>
+    </template>
+
+    <!-- ============ 根因调查运行期配置（断点续跑参数，ADR 0004） ============ -->
+    <template v-else-if="tab === 'rca'">
+      <div class="card">
+        <div class="sec">
+          <h2>根因调查</h2>
+          <span class="tiny">断点续跑参数 · 运行期生效</span>
+        </div>
+        <StateBlock v-if="loading" kind="loading" variant="card" :rows="3" />
+        <template v-else-if="rca">
+          <p class="tiny hint">
+            调查过程中 rcad 被重启/发布打断时，心跳超过<b>孤儿判定阈值</b>的调查会被重新领取，
+            rca-agent 从最近完成的节点接着跑；重试达到<b>重试次数上限</b>仍失败则落 failed。
+            checkpoint 超过<b>续跑窗口</b>或图版本不匹配时丢弃旧状态、从头重跑一次；
+            已结束的 thread 由 rca-agent 按 <b>checkpoint 保留时长</b>定时清理。
+          </p>
+          <div class="grid2">
+            <div class="fld">
+              <label>孤儿判定阈值（秒）</label>
+              <input v-model.number="rcaEdit.orphan_after_seconds" type="number" :min="bound('orphan_after_seconds')[0]" :max="bound('orphan_after_seconds')[1]" />
+              <span class="tiny">rcad 每 10 秒一次心跳；范围 {{ bound('orphan_after_seconds')[0] }}–{{ bound('orphan_after_seconds')[1] }}，默认 {{ rca.defaults.orphan_after_seconds }}（≥3 倍心跳）</span>
+            </div>
+            <div class="fld">
+              <label>重试次数上限</label>
+              <input v-model.number="rcaEdit.max_attempts" type="number" :min="bound('max_attempts')[0]" :max="bound('max_attempts')[1]" />
+              <span class="tiny">范围 {{ bound('max_attempts')[0] }}–{{ bound('max_attempts')[1] }}，默认 {{ rca.defaults.max_attempts }}；超过后调查直接 failed 并写时间线</span>
+            </div>
+            <div class="fld">
+              <label>续跑窗口（分钟）</label>
+              <input v-model.number="rcaEdit.resume_window_minutes" type="number" :min="bound('resume_window_minutes')[0]" :max="bound('resume_window_minutes')[1]" />
+              <span class="tiny">范围 {{ bound('resume_window_minutes')[0] }}–{{ bound('resume_window_minutes')[1] }}，默认 {{ rca.defaults.resume_window_minutes }}；超窗的旧 checkpoint 不续跑，从头重跑</span>
+            </div>
+            <div class="fld">
+              <label>checkpoint 保留时长（小时）</label>
+              <input v-model.number="rcaEdit.checkpoint_ttl_hours" type="number" :min="bound('checkpoint_ttl_hours')[0]" :max="bound('checkpoint_ttl_hours')[1]" />
+              <span class="tiny">范围 {{ bound('checkpoint_ttl_hours')[0] }}–{{ bound('checkpoint_ttl_hours')[1] }}，默认 {{ rca.defaults.checkpoint_ttl_hours }}；到期由 rca-agent 定时清理整个 thread</span>
+            </div>
+          </div>
+          <p class="tiny hint">
+            {{ rca.effective_note }}
+            <template v-if="rca.config.updated_at">
+              · 最后修改：{{ rca.config.updated_by || '—' }} · {{ fmtTs(rca.config.updated_at) }}
+            </template>
+          </p>
+          <div class="row-end">
+            <button class="btn ghost sm" :disabled="rcaBusy" @click="fillRcaDefaults">填入默认值</button>
+            <button class="btn sm" :disabled="rcaBusy" @click="saveRca">保存</button>
+          </div>
         </template>
       </div>
     </template>

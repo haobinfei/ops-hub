@@ -9,7 +9,11 @@ from app.tools.loki import query_logs
 
 SYSTEM_PROMPT = """你是日志侦探「谛听」。根据白泽派发的任务与工单事实，生成最多 2 条只读 LogQL 检索语句。
 只输出 JSON：
-{"queries": [{"logql": "{app=\"...\"} |= \"error\"", "description": "检索目的"}]}"""
+{"queries": [{"logql": "{namespace=\"serving\"} |~ \"error|exception|timeout\"", "description": "检索目的"}]}
+
+LogQL 语法要求：
+- 多个关键字或匹配用正则过滤器 `|~ "a|b"`，**禁止**写 `or |=` 这种非法语法；
+- 时间窗与 limit 由工具自动带上（最近 1 小时），logql 里不要写时间条件，只写流选择器与过滤器。"""
 
 
 class _LogQueryItem(BaseModel):

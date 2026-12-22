@@ -150,6 +150,11 @@ export const PAGES = {
       '靠 namespace 兜底合并的实例会被标「低置信」',
       '改回退链等于改合并语义，走 PR —— 与冷却期/分档阈值同一口径',
     ]},
+    { k: 'rca', n: '根因调查', done: true, d: [
+      '断点续跑参数：孤儿判定阈值 / 重试上限 / 续跑窗口 / checkpoint TTL',
+      'rcad 下一轮 tick（≤30 秒）生效；不做环境变量开关',
+      '页面为唯一配置入口（DB 单行表 rca_runtime_config）',
+    ]},
   ],
   // 模型建议（PRD 05 #18 / M7~M9，US-801~809）。
   //

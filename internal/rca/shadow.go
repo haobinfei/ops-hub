@@ -1,10 +1,12 @@
 package rca
 
-// shadow.go —— 多 Agent 引擎的影子模式。
+// shadow.go —— 影子引擎（holmes | multi_agent 双向）的实现。
 //
-// 影子模式 = 正式结论仍由 Holmes 产出并照常走采纳/通知/自愈链路，同时把
-// 同一份事实包发给 rca-agent 再算一遍，结果单独落 rca_shadow_finding，
+// 影子模式 = 正式结论仍由正式引擎产出并照常走采纳/通知/自愈链路，同时把
+// 同一份事实包发给另一个引擎再算一遍，结果单独落 rca_shadow_finding，
 // 只用于对照验证（前端在正式结论下挂一块只读的影子结论）。
+// 过渡期方向：正式 multi_agent + 影子 holmes；旧方向（正式 holmes + 影子
+// multi_agent）保留可用，由 New() 的「影子 ≠ 正式」规则统一约束。
 //
 // 三条不可让步的约束：
 //  1. 影子不写 rca_finding：正式分析、verdict、自愈提案、生命周期状态一个
@@ -44,7 +46,7 @@ type ShadowFinding struct {
 // ShadowEnabled 影子模式是否生效。New() 已把不合法/无意义的组合归一化成
 // ShadowEngine=""，这里再判一次 URL 是为了让测试里直接构造的 Service 也安全。
 func (s *Service) ShadowEnabled() bool {
-	return s != nil && s.cfg.ShadowEngine == EngineMultiAgent && s.cfg.ShadowURL != ""
+	return s != nil && s.cfg.ShadowEngine != "" && s.cfg.ShadowURL != ""
 }
 
 // runShadow 执行一次影子调查并落库。全程不返回错误（失败写进影子记录 + 日志）。
@@ -84,11 +86,31 @@ func (s *Service) runShadow(findingID, ticketID, incidentID, ask string, meta ma
 		logx.Warnf("影子调查失败 finding=%s incident=%s: %s", findingID, incidentID, msg)
 	}
 
-	out, err := s.callAgentAt(ctx, s.cfg.ShadowURL, s.cfg.ShadowToken, s.cfg.ShadowModel,
-		findingID, ticketID, ask, meta)
-	if err != nil {
-		fail(err.Error())
-		return
+	var out *agentOutcome
+	var err error
+	if engine == EngineHolmes {
+		// Holmes 影子：同一份事实包走 /api/chat，只取结论/verdict/工具调用；
+		// 无自愈提案（Holmes 没有），也不产出 agent_trace。
+		var res *holmesResp
+		res, err = s.callHolmesWithEndpoint(ctx, s.cfg.ShadowURL, holmesAsk{
+			Ask:                    ask,
+			Model:                  s.cfg.ShadowModel,
+			AdditionalSystemPrompt: systemPrompt,
+			Meta:                   meta,
+			ResponseFormat:         map[string]any{"type": "json_object"},
+		})
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		out = &agentOutcome{Analysis: res.Analysis, Verdict: res.Verdict, Evidence: res.ToolCalls}
+	} else {
+		out, err = s.callAgentAt(ctx, s.cfg.ShadowURL, s.cfg.ShadowToken, s.cfg.ShadowModel,
+			findingID, ticketID, ask, meta)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
 	}
 
 	evidence := out.Evidence
@@ -100,7 +122,10 @@ func (s *Service) runShadow(findingID, ticketID, incidentID, ask string, meta ma
 	if out.Remediation != nil {
 		remediationJSON, _ = json.Marshal(out.Remediation)
 	}
-	traceJSON, _ := json.Marshal(out.Trace)
+	var traceJSON []byte
+	if engine != EngineHolmes {
+		traceJSON, _ = json.Marshal(out.Trace)
+	}
 
 	dur := time.Since(started).Milliseconds()
 	if _, err := s.db.Exec(context.Background(), `

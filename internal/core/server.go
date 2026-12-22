@@ -347,6 +347,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/config/playbooks", s.handleSavePlaybook)
 	s.mux.HandleFunc("DELETE /api/v1/config/playbooks/{name}", s.handleDeletePlaybook)
 	s.mux.HandleFunc("GET /api/v1/config/dimensions", s.handleListDimensions)
+	// 根因调查运行期配置（断点续跑参数）：读登录、写 iam:manage
+	s.mux.HandleFunc("GET /api/v1/config/rca", s.handleGetRuntimeConfig)
+	s.mux.HandleFunc("PUT /api/v1/config/rca", s.handleSaveRuntimeConfig)
 
 	// 模型建议（PRD 05 #18 / M7~M9，US-801~809）。
 	// 读只要求登录（页面要渲染列表与一致率），写要求 iam:manage ——

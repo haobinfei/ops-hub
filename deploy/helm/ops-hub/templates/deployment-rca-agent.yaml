@@ -36,6 +36,13 @@ spec:
           image: {{ .Values.opsHub.rcaAgentImage }}
           imagePullPolicy: IfNotPresent
           env:
+            # 断点续跑（LangGraph checkpoint 存 ops-hub 同一 PG 的 rca_agent schema；
+            # 同时读 public.rca_runtime_config 的续跑窗口/TTL）。与 cored/rcad 同库同角色。
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.dbSecret }}
+                  key: DATABASE_DSN
             # 与 rcad / cored 的 AGENT_SHARED_SECRET 必须同一个值（同源：
             # opsHub.rcad.agentSharedSecret，由 gitops valuesObject 注入）
             - name: AGENT_SHARED_SECRET

@@ -3,12 +3,13 @@
 import asyncio
 import logging
 import time
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 
 from app.agents.siming import run_siming
 from app.config import settings
-from app.graph.workflow import rca_workflow
+from app.runtime import InvestigationBusy, InvestigationRuntime
 from app.schemas.contract import (
     AgentTrace,
     InvestigateRequest,
@@ -24,7 +25,29 @@ logging.basicConfig(
 )
 logger = logging.getLogger("rca-agent")
 
-app = FastAPI(title="ops-rca-agent", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """进程生命周期：连上 DB/checkpointer 就开续跑，连不上就降级为无 checkpoint。"""
+    rt = InvestigationRuntime(settings.database_url, settings.checkpoint_schema)
+    await rt.start()
+    app.state.runtime = rt
+    try:
+        yield
+    finally:
+        await rt.stop()
+
+
+app = FastAPI(title="ops-rca-agent", version="0.2.0", lifespan=lifespan)
+
+
+def _runtime() -> InvestigationRuntime:
+    """没走 lifespan（比如测试里直接 import app）时的兜底实例。"""
+    rt = getattr(app.state, "runtime", None)
+    if rt is None:
+        rt = InvestigationRuntime()
+        app.state.runtime = rt
+    return rt
 
 
 def verify_token(x_agent_token: str = Header(default="")):
@@ -42,24 +65,10 @@ async def investigate(req: InvestigateRequest) -> InvestigateResponse:
     t0 = time.perf_counter()
     logger.info("开始根因分析 request_id=%s ticket_id=%s", req.request_id, req.ticket_id)
     try:
-        final_state = await asyncio.wait_for(
-            rca_workflow.ainvoke({"request": req, "review_round": 0}),
-            timeout=req.timeout_seconds,
-        )
-        duration_ms = int((time.perf_counter() - t0) * 1000)
-        analysis: StructuredAnalysis = final_state["analysis"]
-        return InvestigateResponse(
-            status="completed",
-            analysis=analysis,
-            evidence=final_state.get("evidence", []),
-            remediation=final_state.get("remediation"),
-            agent_trace=AgentTrace(
-                agents_invoked=final_state.get("agents_invoked", []),
-                review_rounds=final_state.get("review_round", 1),
-                total_tokens=final_state.get("tokens_used", 0),
-                duration_ms=duration_ms,
-            ),
-        )
+        return await _runtime().investigate(req)
+    except InvestigationBusy:
+        logger.info("同一调查正在执行中 request_id=%s", req.request_id)
+        raise HTTPException(status_code=409, detail="该调查正在执行中")
     except Exception as exc:
         duration_ms = int((time.perf_counter() - t0) * 1000)
         logger.exception("根因分析执行失败 request_id=%s", req.request_id)
@@ -73,7 +82,7 @@ async def investigate(req: InvestigateRequest) -> InvestigateResponse:
                 verify_first="请人工检查监控与日志",
             ),
             agent_trace=AgentTrace(duration_ms=duration_ms),
-            error=str(exc),
+            error=str(exc) or exc.__class__.__name__,
         )
 
 

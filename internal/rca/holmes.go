@@ -97,11 +97,18 @@ func (s *Service) callHolmes(ctx context.Context, ask string, meta map[string]an
 // callHolmesWith 发一次 /api/chat。首轮 / 收口 / 重跑共用这条路径，
 // 免得三处的超时、空结论、方言判定各写一遍、慢慢走偏。
 func (s *Service) callHolmesWith(ctx context.Context, in holmesAsk) (*holmesResp, error) {
+	return s.callHolmesWithEndpoint(ctx, s.cfg.URL, in)
+}
+
+// callHolmesWithEndpoint 同 callHolmesWith，但显式指定服务地址。
+// 反向影子（正式 multi_agent + 影子 holmes）时正式与影子指向不同服务，
+// 不能都读 s.cfg.URL。
+func (s *Service) callHolmesWithEndpoint(ctx context.Context, endpoint string, in holmesAsk) (*holmesResp, error) {
 	payload, err := json.Marshal(in)
 	if err != nil {
 		return nil, err
 	}
-	url := strings.TrimRight(s.cfg.URL, "/") + "/api/chat"
+	url := strings.TrimRight(endpoint, "/") + "/api/chat"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
