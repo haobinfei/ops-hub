@@ -90,6 +90,19 @@ func TestCleanupAlertHistoryScriptContract(t *testing.T) {
 			t.Errorf("不动的表 %s 不应出现在 TRUNCATE 清单里", tbl)
 		}
 	}
+	// 一键脚本必须按 备份→清理→可选 drop 的顺序执行，且非交互需显式 --yes
+	wrapper := readRepoFile(t, "../../../deploy/sql/cleanup_alert_data.sh")
+	for _, want := range []string{"--yes", "--with-drop", "--format=custom", "cleanup_alert_history.sql", "drop_fault_class.sql", "ON_ERROR_STOP=1"} {
+		if !strings.Contains(wrapper, want) {
+			t.Errorf("cleanup_alert_data.sh 缺少: %s", want)
+		}
+	}
+	backupAt := strings.Index(wrapper, `"$PG_DUMP" --format=custom`)
+	cleanupAt := strings.Index(wrapper, `-f "$SCRIPT_DIR/cleanup_alert_history.sql"`)
+	dropAt := strings.Index(wrapper, `-f "$SCRIPT_DIR/drop_fault_class.sql"`)
+	if backupAt < 0 || cleanupAt < 0 || dropAt < 0 || !(backupAt < cleanupAt && cleanupAt < dropAt) {
+		t.Error("cleanup_alert_data.sh 步骤顺序必须是 备份 → cleanup_alert_history → drop_fault_class")
+	}
 	// drop 脚本必须先清数据后 drop 四表与旧列
 	drop := readRepoFile(t, "../../../deploy/sql/drop_fault_class.sql")
 	for _, want := range []string{

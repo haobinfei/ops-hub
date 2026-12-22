@@ -149,7 +149,7 @@ ADR 0003 起，规则是数据库中的结构化对象，**DB 是唯一真相源
 - **编辑**：页面「管理 → 规则与收敛配置」（`/rules` 四页签：规则 / 因果全图 / 覆盖缺口 / 版本历史）。规则级检出锁（15 分钟 TTL）+ 按规则一份共享草稿；**保存草稿即释放锁**，下一位检出者看到同一份草稿继续改；草稿 `rev` 校验防丢更新；发布校验整版（`causes` 环带路径、自环、重复 id、空 expr、非法 notify/severity、recover=0、抑制边缺等值维度、被引用规则停用等）。
 - **分诊**：`alert_rules.notify`（ticket / evidence，evidence 术语称「线索」）；`scope` / `signal` 可为空并进覆盖缺口看板。建单/证据/抑制/归并依据全部来自规则列与规则级边。
 - **归并**：`merge_key = <level>:<value>|<rule_id>`；跨规则归并走 `causes` 边，锚点深度来自规则级上游链，抑制检查走 `suppresses` 边（空 `equal` 不抑制）。旧的 `fault_class` / 类别图 / 按单求值链已删除。
-- **历史清零**：一次性脚本 `deploy/sql/cleanup_alert_history.sql`（先快照行数写 audit → TRUNCATE 12 表 → 核对），再 `deploy/sql/drop_fault_class.sql`、`deploy/sql/cleanup_alert_redis.sh`。导入旧 YAML：`go run ./cmd/ruleimport -dir <rules-dir>`（同时把旧 glob 桶转 `implies` 簇边）。
+- **历史清零**：一键脚本 `DATABASE_URL=... sh deploy/sql/cleanup_alert_data.sh --yes [--with-drop]`（pg_dump 备份 → `cleanup_alert_history.sql` 快照行数写 audit → TRUNCATE 12 表 → 可选 drop 旧表/列 → 可选清理 Redis → 核对）。导入旧 YAML：`go run ./cmd/ruleimport -dir <rules-dir>`（同时把旧 glob 桶转 `implies` 簇边）。
 
 ## 接口
 
