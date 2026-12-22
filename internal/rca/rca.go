@@ -140,6 +140,17 @@ type Config struct {
 	// AgentToken 调多 Agent 服务时的共享密钥（Header: X-Agent-Token）。
 	// 仅 Engine=multi_agent 时使用；空 = 不校验（服务端也留空才行）。
 	AgentToken string
+	// ShadowEngine 影子引擎：与正式引擎并行跑一遍、只落 rca_shadow_finding
+	// 供对照验证，不影响正式结论/采纳/自愈/通知。目前只支持 EngineMultiAgent。
+	// 空或其他值 = 不跑影子。正式引擎已经是 multi_agent 时会被 New 清掉
+	// （自己跟自己比没有意义）。
+	ShadowEngine string
+	// ShadowURL 影子引擎服务地址（rca-agent）。空 = 不跑影子。
+	ShadowURL string
+	// ShadowModel 影子引擎的模型（litellm 全名）；空由服务端默认值决定。
+	ShadowModel string
+	// ShadowToken 调影子引擎的共享密钥（与 rca-agent 的 AGENT_SHARED_SECRET 对齐）。
+	ShadowToken string
 	// MetricsURL VictoriaMetrics 的 query 端点前缀（含 /select/N/prometheus）。
 	// 空 = 不做服务拓扑、preflight、症状起点反推。
 	MetricsURL string
@@ -260,6 +271,9 @@ type Finding struct {
 	// 在服务端算：前端要拿它得遍历两个快照做集合差，纯前端做会让
 	// 「第一次调查」和「重跑」两条路径的逻辑分叉，容易只在其中一条上出错。
 	NewRules []string `json:"new_rules,omitempty"`
+	// Shadow 影子引擎对同一次调查的并行结论（只读对照，不参与采纳/自愈/通知）。
+	// nil = 没配影子引擎，或影子还没跑出/没写入。正式结论永远只看上面的字段。
+	Shadow *ShadowFinding `json:"shadow,omitempty"`
 }
 
 // computeNewRules 对比两次调查的告警快照，返回本次新增的规则名。
@@ -400,6 +414,11 @@ func New(db *pgxpool.Pool, ts *ticket.Store, cfg Config) *Service {
 	// 引擎默认为 Holmes：老部署没配 RCA_ENGINE 时行为与升级前完全一致。
 	if cfg.Engine != EngineMultiAgent {
 		cfg.Engine = EngineHolmes
+	}
+	// 影子引擎只有「正式引擎不是它 + 地址配了」时才生效。正式引擎已经是
+	// multi_agent 时影子自己跟自己比毫无意义，直接关掉，避免白花双倍模型额度。
+	if cfg.ShadowEngine != EngineMultiAgent || cfg.ShadowURL == "" || cfg.Engine == EngineMultiAgent {
+		cfg.ShadowEngine = ""
 	}
 	return &Service{
 		db:        db,
@@ -572,8 +591,13 @@ func (s *Service) listBy(ctx context.Context, col, id string) ([]Finding, error)
 	for i := 0; i+1 < len(out); i++ {
 		out[i].NewRules = computeNewRules(out[i+1].AlertSnapshot, out[i].AlertSnapshot)
 	}
+	// 影子结论是附加展示信息：查不到/查询失败都不该让正式列表失败（attachShadows
+	// 内部吞错只记日志）。
+	s.attachShadows(ctx, out)
 	return out, nil
 }
+
+// listBy 的影子挂载见 shadow.go 的 attachShadows。
 
 func (s *Service) get(ctx context.Context, id string) (*Finding, error) {
 	return scanFinding(s.db.QueryRow(ctx, `SELECT `+findingCols+` FROM rca_finding WHERE id = $1`, id))
@@ -1025,6 +1049,13 @@ func (s *Service) run(findingID, ticketID, incidentID string) {
 	// 截到 askSnapshotChars 够司命判断「原来坏的是什么」，也不至于把库撑起来。
 	_, _ = s.db.Exec(ctx, `UPDATE rca_finding SET original_ask = $2 WHERE id = $1`,
 		findingID, truncate(ask, askSnapshotChars))
+
+	// 影子引擎：正式调查开始的同时并行跑一遍多 Agent 服务。它在独立 goroutine
+	// 里、有自己的超时，结果只落 rca_shadow_finding，不碰这里的任何状态
+	// （正式的 analysis/verdict/remediation/通知/重跑链全不受影响）。
+	if s.ShadowEnabled() {
+		go s.runShadow(findingID, ticketID, incidentID, ask, meta)
+	}
 
 	res, plan, err := s.invoke(ctx, findingID, ticketID, ask, meta)
 	if err != nil && errors.Is(err, errToolMarkup) {

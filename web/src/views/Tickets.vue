@@ -930,6 +930,32 @@ watch(
           <div v-else class="tiny">
             {{ f.status === 'pending' ? '排队中（等并列告警到齐）' : '调查中，稍后自动刷新' }}
           </div>
+          <!-- 影子引擎（多 Agent）结论：与正式调查并行跑出来的对照结果，只读，
+               不参与采纳 / 自愈 / 通知。专门标出来，避免被误当成第二条正式结论。 -->
+          <div v-if="f.shadow" class="shadowbox">
+            <div class="tiny inline">
+              <span class="pill idle" title="影子引擎只入库对照，不改正式结论">影子引擎 · {{ f.shadow.engine }}</span>
+              <span class="pill" :class="rcaStatus(f.shadow.status).cls">{{ rcaStatus(f.shadow.status).label }}</span>
+              <span v-if="VERDICT[f.shadow.verdict]" class="pill" :class="VERDICT[f.shadow.verdict].cls">{{ VERDICT[f.shadow.verdict].label }}</span>
+              <span v-if="f.shadow.duration_ms" class="tiny">耗时 {{ (f.shadow.duration_ms / 1000).toFixed(0) }}s</span>
+              <span v-if="f.shadow.agent_trace && f.shadow.agent_trace.total_tokens" class="tiny">{{ f.shadow.agent_trace.total_tokens }} tokens</span>
+            </div>
+            <div v-if="f.shadow.status === 'failed'" class="tiny err">{{ f.shadow.error }}</div>
+            <template v-else-if="f.shadow.analysis">
+              <div class="pre">{{ plain(f.shadow.summary) }}</div>
+              <details v-if="f.shadow.summary !== f.shadow.analysis" class="fold">
+                <summary class="tiny">展开影子完整分析</summary>
+                <div class="pre quote">{{ plain(f.shadow.analysis) }}</div>
+              </details>
+              <div v-if="f.shadow.agent_trace && (f.shadow.agent_trace.agents_invoked || []).length" class="tiny">
+                参与：{{ f.shadow.agent_trace.agents_invoked.join(' → ') }} · 裁决 {{ f.shadow.agent_trace.review_rounds || 1 }} 轮
+              </div>
+              <div v-if="f.shadow.remediation && (f.shadow.remediation.summary || (f.shadow.remediation.actions || []).length)" class="tiny">
+                影子自愈提案（仅供参考，不可审批）：{{ f.shadow.remediation.summary || '—' }}
+              </div>
+            </template>
+            <div v-else class="tiny">影子调查中…</div>
+          </div>
         </div>
       </div>
 

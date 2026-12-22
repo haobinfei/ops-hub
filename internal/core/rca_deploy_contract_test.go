@@ -160,3 +160,68 @@ func repoRoot(t *testing.T) string {
 	}
 	return root
 }
+
+// TestShadowEngineDeployWiring 断言影子引擎（rca-agent）的部署装配齐全。
+//
+// 影子模式要在线上跑起来，少一环都会变成「页面永远没有影子结论」：
+//
+//	helm values 的 shadowEngine → rcad 的 RCA_SHADOW_ENGINE → rcad 代码；
+//	rca-agent 的 Deployment/Service 名字与端口要和 agentURL 对得上；
+//	模型的网关地址与密钥要能进 rca-agent 容器；
+//	CI 要真的构建 rca-agent 镜像并把 tag 回写到 chart。
+func TestShadowEngineDeployWiring(t *testing.T) {
+	root := repoRoot(t)
+	read := func(rel string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("读 %s 失败：%v —— 文件被改名/删掉了必须改这里", rel, err)
+		}
+		return string(raw)
+	}
+
+	rcadTpl := read("deploy/helm/ops-hub/templates/deployment-rcad.yaml")
+	if !strings.Contains(rcadTpl, "RCA_SHADOW_ENGINE") {
+		t.Error("deployment-rcad.yaml 缺 RCA_SHADOW_ENGINE —— 影子模式在线上没有入口")
+	}
+	if !strings.Contains(rcadTpl, ".Values.opsHub.rcad.shadowEngine") {
+		t.Error("deployment-rcad.yaml 的 RCA_SHADOW_ENGINE 未取自 opsHub.rcad.shadowEngine")
+	}
+
+	vals := read("deploy/helm/ops-hub/values.yaml")
+	for _, kw := range []string{"shadowEngine:", "rcaAgentImage:", "rcaAgent:", "litellmApiKey:", "litellmApiBase:"} {
+		if !strings.Contains(vals, kw) {
+			t.Errorf("values.yaml 缺少 %q —— Helm 引用未定义的 key 只会渲染成空串", kw)
+		}
+	}
+
+	agentTpl := read("deploy/helm/ops-hub/templates/deployment-rca-agent.yaml")
+	for _, kw := range []string{
+		"image: {{ .Values.opsHub.rcaAgentImage }}",
+		"AGENT_SHARED_SECRET", ".Values.opsHub.rcad.agentSharedSecret",
+		"DEFAULT_MODEL", "LITELLM_API_BASE", "LITELLM_API_KEY",
+		"VM_QUERY_URL", "LOKI_URL", "/healthz",
+	} {
+		if !strings.Contains(agentTpl, kw) {
+			t.Errorf("deployment-rca-agent.yaml 缺少 %q", kw)
+		}
+	}
+
+	svcTpl := read("deploy/helm/ops-hub/templates/service-rca-agent.yaml")
+	if !strings.Contains(svcTpl, "name: ops-hub-rca-agent") {
+		t.Error("service-rca-agent.yaml 的 Service 名不是 ops-hub-rca-agent —— 与 agentURL 对不上就连不到")
+	}
+	if !strings.Contains(svcTpl, "port: 8090") {
+		t.Error("service-rca-agent.yaml 端口不是 8090 —— 与 agentURL 对不上")
+	}
+	if !strings.Contains(vals, `agentURL: "http://ops-hub-rca-agent:8090"`) {
+		t.Error("values.yaml 的 agentURL 与 Service 名/端口不一致")
+	}
+
+	ci := read(".github/workflows/ci.yml")
+	for _, kw := range []string{"RCA_AGENT_IMAGE", "file: ./rca-agent/Dockerfile", "ops-hub-rca-agent:"} {
+		if !strings.Contains(ci, kw) {
+			t.Errorf("ci.yml 缺少 %q —— rca-agent 镜像不会构建/不会回写 tag", kw)
+		}
+	}
+}

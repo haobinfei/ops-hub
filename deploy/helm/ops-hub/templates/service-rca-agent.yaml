@@ -1,0 +1,16 @@
+# 多 Agent 根因分析引擎的内部入口（仅集群内可达）。
+# 名称与端口必须和 values 里的 opsHub.rcad.agentURL 一致：
+#   http://ops-hub-rca-agent:8090
+apiVersion: v1
+kind: Service
+metadata:
+  name: ops-hub-rca-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-rca-agent
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  selector:
+    app.kubernetes.io/name: ops-hub-rca-agent
+  ports:
+    - { name: http, port: 8090, targetPort: http }

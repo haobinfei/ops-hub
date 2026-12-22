@@ -1,0 +1,91 @@
+# 多 Agent 根因分析引擎（ops-rca-agent）。
+#
+# 独立 Python 服务（FastAPI + LangGraph + LiteLLM），七位「神祇」编排：
+# 白泽分诊 → 烛阴/谛听/后土并行取证 → 獬豸裁决 → [打回补查 | 神农开方]；
+# /v1/verify 由司命做自愈后验收。控制面（状态机 / 审批 / 通知）仍在 cored + rcad。
+#
+# 当前定位：影子引擎。rcad 在 Holmes 之外并行调用它，结果只落 rca_shadow_finding
+# 供对照，不接管正式结论。把 rcad.engine 切到 multi_agent 才由它出正式结论。
+#
+# 为什么单独一个 Deployment：一次调查是多次模型调用（几十秒），不能占住 rcad
+# 的领取循环；rcad 发版重启也不该打断正在跑的调查。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-hub-rca-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ops-hub-rca-agent
+    app.kubernetes.io/part-of: ops-hub
+spec:
+  replicas: {{ .Values.opsHub.rcaAgent.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ops-hub-rca-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ops-hub-rca-agent
+        app.kubernetes.io/part-of: ops-hub
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: rca-agent
+          image: {{ .Values.opsHub.rcaAgentImage }}
+          imagePullPolicy: IfNotPresent
+          env:
+            # 与 rcad / cored 的 AGENT_SHARED_SECRET 必须同一个值（同源：
+            # opsHub.rcad.agentSharedSecret，由 gitops valuesObject 注入）
+            - name: AGENT_SHARED_SECRET
+              value: {{ .Values.opsHub.rcad.agentSharedSecret | quote }}
+            # litellm 全名（OpenAI 兼容网关需带 openai/ 前缀）
+            - name: DEFAULT_MODEL
+              value: {{ .Values.opsHub.rcaAgent.defaultModel | quote }}
+            - name: REVIEWER_MODEL
+              value: {{ .Values.opsHub.rcaAgent.reviewerModel | quote }}
+            - name: LITELLM_API_BASE
+              value: {{ .Values.opsHub.rcaAgent.litellmApiBase | quote }}
+            - name: LITELLM_API_KEY
+              value: {{ .Values.opsHub.rcaAgent.litellmApiKey | quote }}
+            # 只读观测数据源（与 rcad / alertd 同一组地址）
+            - name: VM_QUERY_URL
+              value: {{ .Values.opsHub.alertd.vmURL | quote }}
+            - name: LOKI_URL
+              value: {{ .Values.opsHub.alertd.lokiURL | quote }}
+            # 回连控制面查故障树 / 拓扑（Service 端口是 80，不是 8080）
+            - name: OPS_HUB_BASE_URL
+              value: "http://ops-hub-core:80"
+            - name: MAX_REVIEW_ROUNDS
+              value: {{ .Values.opsHub.rcaAgent.maxReviewRounds | quote }}
+            - name: ENABLE_REMEDIATION
+              value: {{ .Values.opsHub.rcaAgent.enableRemediation | quote }}
+            - name: AUTO_HEAL_ALLOWED
+              value: {{ .Values.opsHub.rcaAgent.autoHealAllowed | quote }}
+            # 只读根文件系统：litellm / uvicorn 的临时文件与缓存都写 /tmp
+            - name: HOME
+              value: /tmp
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          ports:
+            - name: http
+              containerPort: 8090
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources: {{- toYaml .Values.opsHub.rcaAgent.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}

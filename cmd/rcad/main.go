@@ -74,6 +74,25 @@ func main() {
 		}
 	}
 
+	// 影子引擎：正式引擎之外并行再调一次 multi_agent 引擎，结果只落
+	// rca_shadow_finding 供对照验证，不改变正式结论/自愈/通知。
+	// 地址与密钥复用 rcad 已有的 AGENT_URL / AGENT_SHARED_SECRET / AGENT_MODEL；
+	// 空或未知值 = 不跑影子。正式引擎已经是 multi_agent 时 rca.New 会关掉影子。
+	shadowEngine := os.Getenv("RCA_SHADOW_ENGINE")
+	if shadowEngine != rca.EngineMultiAgent {
+		shadowEngine = ""
+	}
+	var shadowURL, shadowToken, shadowModel string
+	if shadowEngine == rca.EngineMultiAgent {
+		shadowURL = os.Getenv("AGENT_URL")
+		shadowToken = os.Getenv("AGENT_SHARED_SECRET")
+		shadowModel = env("AGENT_MODEL", "")
+		if shadowURL == "" {
+			logx.Warn("RCA_SHADOW_ENGINE=multi_agent 但 AGENT_URL 未配置，影子模式关闭")
+			shadowEngine = ""
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -100,8 +119,13 @@ func main() {
 		MetricsURL: env("VICTORIAMETRICS_URL", ""),
 		LokiURL:    env("LOKI_URL", ""),
 		RulesDir:   env("ALERT_RULES_DIR", "/etc/alerts"),
-		Delay:      dur("RCA_DELAY", 90*time.Second),
-		FaultTree:  faulttree.NewResolver(pool),
+		// 影子引擎（空 = 关闭；只落 rca_shadow_finding，不影响正式结论）
+		ShadowEngine: shadowEngine,
+		ShadowURL:    shadowURL,
+		ShadowModel:  shadowModel,
+		ShadowToken:  shadowToken,
+		Delay:        dur("RCA_DELAY", 90*time.Second),
+		FaultTree:    faulttree.NewResolver(pool),
 		// 重跑配额（US-405）。留 0 用默认：去抖 90s、每 30 分钟最多 2 次。
 		RerunDebounce:     dur("RCA_RERUN_DEBOUNCE", 0),
 		RerunWindow:       dur("RCA_RERUN_WINDOW", 0),
@@ -132,6 +156,8 @@ const rcaSchemaQuery = `
 	FROM (VALUES
 		('表 rca_finding', to_regclass('rca_finding') IS NOT NULL),
 		('表 rca_playbook', to_regclass('rca_playbook') IS NOT NULL),
+		-- 0064 影子模式：影子调查要写这张表；缺了它每次调查都会白调一遍模型再落库失败
+		('表 rca_shadow_finding', to_regclass('rca_shadow_finding') IS NOT NULL),
 		('列 core_ticket_alerts.symptom_started_at',
 			EXISTS (SELECT 1 FROM information_schema.columns
 			         WHERE table_name = 'core_ticket_alerts'

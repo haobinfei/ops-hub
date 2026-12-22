@@ -1051,6 +1051,11 @@ const INC_RCA_STATUS = {
   failed: { label: '失败', cls: 'bad' },
 };
 const incRCAStatus = (s) => INC_RCA_STATUS[s] || { label: s, cls: 'idle' };
+const INC_VERDICT = {
+  real_incident: { label: '真故障', cls: 'bad' },
+  threshold: { label: '阈值问题', cls: 'warn' },
+  data_missing: { label: '证据不足', cls: 'idle' },
+};
 // 后端渲染的是轻 markdown（**结论**：…），页面按纯文本展示
 const incPlain = (s) => (s || '').replace(/\*\*/g, '');
 
@@ -2511,6 +2516,31 @@ watch([tplKind, tplSeverity], loadTemplate);
             </template>
             <div v-else class="tiny">
               {{ f.status === 'pending' ? '排队中（等并列告警到齐）' : '调查中，稍后自动刷新' }}
+            </div>
+            <!-- 影子引擎（多 Agent）结论：只读对照，不参与采纳 / 自愈 / 通知 -->
+            <div v-if="f.shadow" class="shadowbox">
+              <div class="tiny inline">
+                <span class="pill idle" title="影子引擎只入库对照，不改正式结论">影子引擎 · {{ f.shadow.engine }}</span>
+                <span class="pill" :class="incRCAStatus(f.shadow.status).cls">{{ incRCAStatus(f.shadow.status).label }}</span>
+                <span v-if="INC_VERDICT[f.shadow.verdict]" class="pill" :class="INC_VERDICT[f.shadow.verdict].cls">{{ INC_VERDICT[f.shadow.verdict].label }}</span>
+                <span v-if="f.shadow.duration_ms" class="tiny">耗时 {{ (f.shadow.duration_ms / 1000).toFixed(0) }}s</span>
+                <span v-if="f.shadow.agent_trace && f.shadow.agent_trace.total_tokens" class="tiny">{{ f.shadow.agent_trace.total_tokens }} tokens</span>
+              </div>
+              <div v-if="f.shadow.status === 'failed'" class="tiny err">{{ f.shadow.error }}</div>
+              <template v-else-if="f.shadow.analysis">
+                <div class="pre">{{ incPlain(f.shadow.summary) }}</div>
+                <details v-if="f.shadow.summary !== f.shadow.analysis" class="fold">
+                  <summary class="tiny">展开影子完整分析</summary>
+                  <div class="pre quote">{{ incPlain(f.shadow.analysis) }}</div>
+                </details>
+                <div v-if="f.shadow.agent_trace && (f.shadow.agent_trace.agents_invoked || []).length" class="tiny">
+                  参与：{{ f.shadow.agent_trace.agents_invoked.join(' → ') }} · 裁决 {{ f.shadow.agent_trace.review_rounds || 1 }} 轮
+                </div>
+                <div v-if="f.shadow.remediation && (f.shadow.remediation.summary || (f.shadow.remediation.actions || []).length)" class="tiny">
+                  影子自愈提案（仅供参考，不可审批）：{{ f.shadow.remediation.summary || '—' }}
+                </div>
+              </template>
+              <div v-else class="tiny">影子调查中…</div>
             </div>
           </div>
         </div>

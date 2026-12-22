@@ -239,6 +239,10 @@ tbody tr:hover{background:var(--surface-2)}
 .push{margin-left:auto}
 .finding{border-top:1px solid var(--border);padding-top:8px;margin-top:8px}
 .finding .err{color:var(--danger)}
+/* 影子引擎（多 Agent）结论：只读对照块，虚线 + 降调底色表示「它不参与采纳/自愈」 */
+.shadowbox{margin-top:8px;padding:8px 10px;border:1px dashed var(--border-2);border-radius:6px;background:var(--surface-2)}
+.shadowbox .pre{margin-top:4px}
+.shadowbox .tiny + .pre{margin-top:6px}
 .fold{margin-top:6px}
 .fold summary{cursor:pointer}
 .quote{margin-top:6px;border-left:2px solid var(--border);padding-left:10px}

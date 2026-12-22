@@ -13,6 +13,9 @@ opsHub:
   webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-4d2070d
   tfrunImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun:sha-4d2070d
   rcadImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad:sha-4d2070d
+  # 多 Agent 根因分析引擎（rca-agent，独立 Python 服务）。CI 构建后回写 tag；
+  # 首次上线前用占位 tag，真正可用以 CI 回写为准。
+  rcaAgentImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rca-agent:sha-4d2070d
 
   domain: hub.ss-vip.cn
   # OIDC issuer 必须是浏览器能访问的地址，token 里的 iss 用它
@@ -166,7 +169,12 @@ opsHub:
     agentURL: "http://ops-hub-rca-agent:8090"
     agentModel: ""
     # 与 rca-agent 的 AGENT_SHARED_SECRET 对齐（留空则不校验，仅联调这么用）
+    # 实际值由 gitops 侧 Application 的 helm valuesObject 注入，不进公开仓库
     agentSharedSecret: ""
+    # 影子引擎：正式引擎（holmes）之外并行再调一次 multi_agent，结果只落
+    # rca_shadow_finding 供对照（不改正式结论/自愈/通知）。空 = 关闭。
+    # 正式引擎已是 multi_agent 时代码会忽略它（不自己跟自己比）。
+    shadowEngine: "multi_agent"
     # 自动调查的最低级别：S1 立即跑，S2 排队 delay 等同一团队的并列告警。
     # S3 只能手动触发——避免把模型额度花在大量低优先级告警上。
     minSeverity: "S2"
@@ -175,6 +183,27 @@ opsHub:
     resources:
       requests: { cpu: 50m, memory: 128Mi }
       limits: { cpu: 500m, memory: 512Mi }
+
+  # 多 Agent 根因分析引擎（ops-rca-agent）：FastAPI + LangGraph + LiteLLM，
+  # 白泽分诊 → 烛阴/谛听/后土并行取证 → 獬豸裁决 → 神农开方；/v1/verify 走司命。
+  # 当前只被 rcad 当影子引擎并行调用（rcad.shadowEngine=multi_agent），
+  # 不写正式结论。模型网关是 OpenAI 兼容端点（deepseek-v4-flash）。
+  rcaAgent:
+    replicas: 1
+    # litellm 模型全名：OpenAI 兼容网关要带 openai/ 前缀，否则 litellm 会去找
+    # 官方 provider 而不会走 LITELLM_API_BASE
+    defaultModel: "openai/deepseek-v4-flash"
+    reviewerModel: "openai/deepseek-v4-flash"
+    litellmApiBase: "https://jianyoutech.com.cn/v1"
+    # ⚠️ 实际密钥由 gitops valuesObject 注入（公开仓库不放凭据）
+    litellmApiKey: ""
+    maxReviewRounds: 2
+    enableRemediation: true
+    autoHealAllowed: false
+    resources:
+      # litellm 导入与多 Agent 编排比纯 Go 服务重一些，启动内存给到 1Gi 上限
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 1Gi }
 
   web:
     replicas: 1

@@ -56,6 +56,11 @@ spec:
               value: {{ .Values.opsHub.rcad.agentModel | quote }}
             - name: AGENT_SHARED_SECRET
               value: {{ .Values.opsHub.rcad.agentSharedSecret | quote }}
+            # 影子引擎：正式引擎（holmes）之外并行再调一次 multi_agent，结果只写
+            # rca_shadow_finding 供对照验证；空 = 关闭。正式引擎已是 multi_agent
+            # 时 rcad 会忽略它（不自己跟自己比）。
+            - name: RCA_SHADOW_ENGINE
+              value: {{ .Values.opsHub.rcad.shadowEngine | default "" | quote }}
             # 自动触发门槛与排队延迟：S1 立即跑，S2 等 delay 让并列告警到齐。
             - name: RCA_MIN_SEVERITY
               value: {{ .Values.opsHub.rcad.minSeverity | default "S2" | quote }}

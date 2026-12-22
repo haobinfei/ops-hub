@@ -210,11 +210,35 @@ func (s *Service) invoke(ctx context.Context, findingID, ticketID, ask string, m
 	return res, nil, err
 }
 
+// agentOutcome 一次多 Agent 调查的完整结果，供正式引擎（callMultiAgent）与
+// 影子引擎（shadow.go）共用同一套协议解析。
+type agentOutcome struct {
+	Analysis    string
+	Verdict     string
+	Evidence    []map[string]any
+	Remediation *RemediationPlan
+	Trace       AgentTrace
+}
+
 // callMultiAgent 调用 Python 多 Agent 服务并返回与 holmesResp 兼容的结果。
-//
-// 后续只需在 rca.go 的 run() 中按配置切换 s.callMultiAgent 或 s.callHolmes，
-// 即可无缝完成底层引擎替换。
 func (s *Service) callMultiAgent(ctx context.Context, findingID, ticketID, ask string, meta map[string]any) (*holmesResp, *RemediationPlan, error) {
+	out, err := s.callAgentAt(ctx, s.cfg.URL, s.cfg.AgentToken, s.cfg.Model, findingID, ticketID, ask, meta)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &holmesResp{
+		Analysis:  out.Analysis,
+		ToolCalls: out.Evidence,
+		Verdict:   out.Verdict,
+	}, out.Remediation, nil
+}
+
+// callAgentAt 按 /v1/investigate 契约调一次多 Agent 服务。
+//
+// 地址/密钥/模型显式传入而不是读 s.cfg：正式引擎与影子引擎可能指向不同配置
+// （正式是 multi_agent 时走 cfg.URL，影子是 Holmes 为主时走 cfg.ShadowURL），
+// 而且一次调查的正式调用与影子调用是并发的，不能靠改共享状态分流。
+func (s *Service) callAgentAt(ctx context.Context, endpoint, token, model, findingID, ticketID, ask string, meta map[string]any) (*agentOutcome, error) {
 	timeoutSec := int(s.cfg.Timeout.Seconds())
 	if timeoutSec <= 0 {
 		timeoutSec = 180
@@ -222,51 +246,51 @@ func (s *Service) callMultiAgent(ctx context.Context, findingID, ticketID, ask s
 	payload, err := json.Marshal(agentInvestigateReq{
 		RequestID:      findingID,
 		TicketID:       ticketID,
-		Model:          s.cfg.Model,
+		Model:          model,
 		TimeoutSeconds: timeoutSec,
 		Ask:            ask,
 		SystemPrompt:   systemPrompt,
 		Meta:           meta,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	url := strings.TrimRight(s.cfg.URL, "/") + "/v1/investigate"
+	url := strings.TrimRight(endpoint, "/") + "/v1/investigate"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// 内部鉴权：与 Python 服务的 AGENT_SHARED_SECRET 对齐。服务端留空则不校验，
 	// 所以这里也允许为空（本地联调场景）。
-	if s.cfg.AgentToken != "" {
-		req.Header.Set("X-Agent-Token", s.cfg.AgentToken)
+	if token != "" {
+		req.Header.Set("X-Agent-Token", token)
 	}
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("调用多 Agent 分析服务失败: %w", err)
+		return nil, fmt.Errorf("调用多 Agent 分析服务失败: %w", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 
 	var out agentInvestigateResp
 	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, nil, fmt.Errorf("解析多 Agent 响应失败: %w", err)
+		return nil, fmt.Errorf("解析多 Agent 响应失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK || out.Status == "failed" {
 		msg := out.Error
 		if msg == "" {
 			msg = truncate(string(body), 200)
 		}
-		return nil, nil, fmt.Errorf("多 Agent 服务异常 (%d): %s", resp.StatusCode, msg)
+		return nil, fmt.Errorf("多 Agent 服务异常 (%d): %s", resp.StatusCode, msg)
 	}
 
 	// 序列化为 JSON 字符串复用 renderStructuredAnalysis，保证页面展示格式完全一致
 	rawJSON, err := json.Marshal(out.Analysis)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	analysisStr := string(rawJSON)
 	verdict := verdictOf(analysisStr)
@@ -274,16 +298,18 @@ func (s *Service) callMultiAgent(ctx context.Context, findingID, ticketID, ask s
 		analysisStr = rendered
 	}
 	if strings.TrimSpace(analysisStr) == "" {
-		return nil, nil, errors.New("多 Agent 服务返回空结论")
+		return nil, errors.New("多 Agent 服务返回空结论")
 	}
 
 	if len(out.Evidence) > 64 {
 		out.Evidence = out.Evidence[:64]
 	}
 
-	return &holmesResp{
-		Analysis:  analysisStr,
-		ToolCalls: out.Evidence,
-		Verdict:   verdict,
-	}, out.Remediation, nil
+	return &agentOutcome{
+		Analysis:    analysisStr,
+		Verdict:     verdict,
+		Evidence:    out.Evidence,
+		Remediation: out.Remediation,
+		Trace:       out.AgentTrace,
+	}, nil
 }
