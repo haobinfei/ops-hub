@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>规则与收敛配置 UI 原型 · ADR 0003</title>
+<script>
+  if (new URLSearchParams(location.search).get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+</script>
+<style>
+:root{
+  --brand:#2457D6; --brand-soft:#E8EEFF; --brand-hover:#1C47B4;
+  --bg:#F7F8FA; --surface:#FFFFFF; --surface-2:#F3F5F9;
+  --border:#E3E7EE; --border-2:#CFD6E2;
+  --text:#111827; --text-2:#5A6472; --text-3:#8A94A6;
+  --accent:var(--brand); --accent-soft:var(--brand-soft);
+  --ok:#0E7A5F; --ok-soft:#E3F6EF;
+  --warn:#9A5B08; --warn-soft:#FFF3DC; --warn-border:#EFD9B2;
+  --danger:#C0392B; --danger-soft:#FDECEA; --danger-border:#E8C4C4;
+  --divider:#EDF0F5; --brand-border:#C9DFF3;
+  --sh-sm:0 1px 2px rgba(16,24,40,.05); --sh-md:0 4px 12px rgba(16,24,40,.08);
+  --fs-h1:20px; --fs-h2:16px; --fs-body:13px; --fs-cap:12px; --fs-micro:11px;
+  --r-sm:6px; --r-md:10px; --r-lg:14px; --r-pill:999px;
+  --mono:ui-monospace,SFMono-Regular,Menlo,"Cascadia Code",monospace;
+  --canvas-dot:#D9DEE8;
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --brand:#5B8CFF; --brand-soft:#1B2A4A; --brand-hover:#7BA3FF;
+  --bg:#0B1120; --surface:#111827; --surface-2:#1A2333;
+  --border:#26324A; --border-2:#35435E;
+  --text:#E8EDF7; --text-2:#A7B2C6; --text-3:#6B7891;
+  --ok:#34D399; --ok-soft:#103A2E; --warn:#FBBF24; --warn-soft:#3A2A0C; --warn-border:#6B4A14;
+  --danger:#F87171; --danger-soft:#3D1A1A; --danger-border:#7A2E2E;
+  --divider:#1F2A3D; --brand-border:#2C4B8F;
+  --sh-sm:0 1px 2px rgba(0,0,0,.3); --sh-md:0 4px 12px rgba(0,0,0,.35);
+  --canvas-dot:#1F2A3D;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:var(--fs-body)/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.ic{width:16px;height:16px;flex:0 0 auto;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.shell{height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:56px;flex:0 0 56px;display:flex;align-items:center;gap:14px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);box-shadow:var(--sh-sm);z-index:5}
+.brand{display:flex;align-items:center;gap:10px;width:196px;flex:0 0 196px}
+.mark{width:28px;height:28px;border-radius:7px;background:var(--text);color:var(--surface);display:grid;place-items:center;font-family:var(--mono);font-size:10px}
+.bname{font-size:15px;font-weight:600}
+.search{flex:1;max-width:460px;height:34px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid var(--border-2);border-radius:var(--r-md);background:var(--surface-2);color:var(--text-3)}
+.search input{border:0;outline:0;background:transparent;flex:1;font:inherit;font-size:12.5px;color:var(--text)}
+.search .kbd{font:10px var(--mono);border:1px solid var(--border);border-radius:4px;padding:0 5px;background:var(--surface)}
+.tools{margin-left:auto;display:flex;align-items:center;gap:6px}
+.iconbtn{width:32px;height:32px;border-radius:var(--r-sm);border:1px solid transparent;background:transparent;color:var(--text-2);display:grid;place-items:center;cursor:pointer}
+.avatar{width:28px;height:28px;border-radius:50%;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center;font-size:11px;font-weight:600}
+.body{flex:1;display:flex;min-height:0}
+.sidenav{width:208px;flex:0 0 208px;background:var(--surface);border-right:1px solid var(--border);padding:14px 10px}
+.navgrp{font-size:10.5px;color:var(--text-3);padding:14px 9px 6px;letter-spacing:.6px}
+.navgrp:first-child{padding-top:4px}
+.navitem{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r-sm);color:var(--text-2);font-size:13px;margin-bottom:2px}
+.navitem.active{background:var(--brand-soft);color:var(--brand);font-weight:600;position:relative}
+.navitem.active::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--brand)}
+.stage{flex:1;overflow:auto;padding:20px 26px 30px;min-width:0}
+.page{max-width:1560px;margin:0 auto}
+.pagehead{display:flex;align-items:flex-start;gap:14px;margin-bottom:12px}
+.pagehead h1{font-size:var(--fs-h1);font-weight:600;margin:0}
+.pagehead p{font-size:var(--fs-cap);color:var(--text-3);margin:3px 0 0}
+.pagehead .acts{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{border:1px solid transparent;border-radius:var(--r-sm);padding:7px 14px;background:var(--brand);color:#fff;font:500 12.5px inherit;white-space:nowrap;box-shadow:var(--sh-sm);cursor:pointer}
+.btn.ghost{background:var(--surface);border-color:var(--border-2);color:var(--text);font-weight:400;box-shadow:none}
+.btn.sm{padding:4px 10px;font-size:12px}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.btn.warn{background:var(--warn);color:#fff}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:var(--sh-sm)}
+.sec{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border);gap:10px}
+.sec h2{font-size:var(--fs-h2);font-weight:600;margin:0}
+.tiny{font-size:var(--fs-micro);color:var(--text-3)}
+.hint{background:var(--brand-soft);border:1px solid var(--brand-border);color:var(--brand);border-radius:var(--r-sm);padding:8px 12px;font-size:11.5px;margin-bottom:14px}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-micro);padding:2px 9px;border-radius:var(--r-pill);white-space:nowrap;font-weight:500;border:1px solid transparent}
+.pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.pill.ticket{color:var(--warn);background:var(--warn-soft)}
+.pill.evidence{color:var(--text-2);background:var(--surface-2)}
+.pill.draft{color:var(--brand);background:var(--brand-soft)}
+.pill.gap{color:var(--danger);background:var(--danger-soft)}
+.pill.ok{color:var(--ok);background:var(--ok-soft)}
+.pill.plain{color:var(--text-2);background:var(--surface-2);border-color:var(--border)}
+.pill.plain::before{display:none}
+.sel,.inp{font:inherit;font-size:11.5px;padding:4px 8px;border:1px solid var(--border-2);border-radius:var(--r-sm);background:var(--surface);color:var(--text);outline:none}
+.inp{width:100%;padding:6px 8px}
+.mono{font-family:var(--mono);font-size:11.5px}
+
+/* 草稿条 */
+.draftbar{display:flex;align-items:center;gap:10px;padding:9px 14px;border:1px solid var(--brand-border);background:var(--brand-soft);border-radius:var(--r-md);margin-bottom:14px;font-size:12px;color:var(--brand)}
+.draftbar b{font-weight:600}
+.draftbar .sp{margin-left:auto;display:flex;gap:8px}
+
+/* 页签 */
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:14px}
+.tab{border:0;background:transparent;padding:9px 14px;font:inherit;font-size:13px;color:var(--text-2);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
+.tab .n{font-size:10.5px;color:var(--text-3);font-weight:400;margin-left:4px}
+.panel{display:none}
+.panel.on{display:block}
+
+/* 过滤条 */
+.filters{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.filters .inp{width:230px}
+.filters .sp{margin-left:auto}
+
+/* 规则工作区 */
+.work{display:flex;gap:14px;align-items:flex-start}
+.rlist{width:320px;flex:0 0 320px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:var(--sh-sm);overflow:hidden}
+.rlist .rh{padding:10px 12px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}
+.rrow{padding:9px 12px;border-bottom:1px solid var(--divider);cursor:pointer}
+.rrow:last-child{border-bottom:0}
+.rrow:hover{background:var(--surface-2)}
+.rrow.on{background:var(--brand-soft);box-shadow:inset 3px 0 0 var(--brand)}
+.rrow .rn{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:500}
+.rrow .rn .del{width:6px;height:6px;border-radius:50%;background:var(--brand);margin-left:auto;flex:0 0 auto}
+.rrow .rid{font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-top:2px}
+.rrow .rtags{display:flex;gap:5px;margin-top:5px;flex-wrap:wrap}
+.rrow .rtags .pill{padding:1px 6px;font-size:10px}
+.rgroup{font-size:10.5px;color:var(--text-3);letter-spacing:.5px;padding:9px 12px 4px;background:var(--surface-2);border-bottom:1px solid var(--divider)}
+.editor{flex:1;min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:var(--sh-sm)}
+.ehead{display:flex;align-items:flex-start;gap:10px;padding:14px 16px;border-bottom:1px solid var(--border)}
+.ehead h2{margin:0;font-size:16px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ehead .sub{font-size:10.5px;color:var(--text-3);margin-top:3px}
+.ehead .acts{margin-left:auto;display:flex;gap:8px;align-items:center;flex:0 0 auto}
+.ebody{padding:2px 16px 16px}
+.blk{padding:14px 0;border-bottom:1px solid var(--divider)}
+.blk:last-child{border-bottom:0}
+.blk h3{margin:0 0 4px;font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px}
+.blk .bd{font-size:11px;color:var(--text-3);margin:0 0 10px;line-height:1.6}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px 14px}
+.fld{margin-bottom:0}
+.fld label{display:block;font-size:10.5px;color:var(--text-2);margin-bottom:4px}
+.fld .ro{font-size:12px;padding:6px 8px;border:1px dashed var(--border-2);border-radius:var(--r-sm);background:var(--surface-2);color:var(--text-2);display:flex;align-items:center;gap:6px}
+.expr{width:100%;font-family:var(--mono);font-size:11.5px;line-height:1.6;padding:9px 10px;border:1px solid var(--border-2);border-radius:var(--r-sm);background:var(--bg);color:var(--text);resize:vertical;outline:none}
+.expr:focus{border-color:var(--brand)}
+.exprrow{display:flex;gap:8px;align-items:flex-end}
+.exprrow .expr{flex:1}
+.tryres{margin-top:8px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface-2);padding:9px 11px;font-size:11.5px}
+.tryres .tr-h{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.tryres table{width:100%;border-collapse:collapse;font-size:11.5px}
+.tryres td{padding:3px 6px;border-bottom:1px solid var(--divider)}
+.tryres tr:last-child td{border-bottom:0}
+.tryres .val{font-family:var(--mono);font-weight:600;color:var(--warn)}
+.btn.try{padding:6px 12px;font-size:12px}
+.seg{display:flex;gap:0;border:1px solid var(--border-2);border-radius:var(--r-sm);overflow:hidden;width:fit-content}
+.seg button{border:0;background:var(--surface);padding:6px 12px;font:inherit;font-size:12px;color:var(--text-2);cursor:pointer}
+.seg button.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
+.seg button + button{border-left:1px solid var(--border-2)}
+.note{font-size:10.5px;color:var(--text-3);line-height:1.65;background:var(--surface-2);border-radius:var(--r-sm);padding:8px 10px;margin-top:8px}
+.note.warn{background:var(--warn-soft);color:var(--warn);border:1px solid var(--warn-border)}
+.note.danger{background:var(--danger-soft);color:var(--danger);border:1px solid var(--danger-border)}
+table.t{width:100%;border-collapse:collapse;font-size:12px}
+table.t th{font-size:10.5px;font-weight:500;color:var(--text-3);text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+table.t td{padding:7px 10px;border-bottom:1px solid var(--divider);vertical-align:middle}
+table.t tr:last-child td{border-bottom:0}
+.tfoot{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.tag{display:inline-block;font-family:var(--mono);font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid var(--border);color:var(--text-3);background:var(--surface)}
+.lnk{color:var(--brand);cursor:pointer;text-decoration:none}
+.lnk:hover{text-decoration:underline}
+
+/* 覆盖缺口 */
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:14px 16px;box-shadow:var(--sh-sm)}
+.kpi .kv{font-size:24px;font-weight:600;letter-spacing:.2px}
+.kpi .kv.bad{color:var(--danger)}
+.kpi .kv.warn{color:var(--warn)}
+.kpi .kl{font-size:11px;color:var(--text-3);margin-top:2px}
+
+/* 版本历史 */
+.vrow{display:flex;align-items:center;gap:12px;padding:11px 16px;border-bottom:1px solid var(--divider)}
+.vrow:last-child{border-bottom:0}
+.vrow .vn{font-family:var(--mono);font-size:12px;font-weight:600;width:46px}
+.vrow .vd{flex:1;min-width:0}
+.vrow .vt{font-size:12.5px}
+.vrow .vs{font-size:10.5px;color:var(--text-3);margin-top:2px}
+.vrow .va{display:flex;gap:6px;flex:0 0 auto}
+
+/* 因果全图 */
+.graph{position:relative;border:1px solid var(--border-2);border-radius:var(--r-md);overflow:hidden;background-color:var(--bg);background-image:radial-gradient(var(--canvas-dot) 1px,transparent 1px);background-size:18px 18px}
+.graph svg{display:block;width:100%;height:520px}
+.gnode rect{fill:var(--surface);stroke:var(--border-2);stroke-width:1.5;rx:9}
+.gnode.lead rect{stroke-dasharray:4 3}
+.gnode text{fill:var(--text);font-size:12px;font-weight:600}
+.gnode .gid{fill:var(--text-3);font-size:9.5px;font-family:var(--mono);font-weight:400}
+.gnode .gp{font-size:9px;font-weight:500}
+.gedge{fill:none;stroke:var(--text-3);stroke-width:1.6}
+.gedge.suppress{stroke:var(--warn);stroke-dasharray:5 4}
+.gedge.implies{stroke:var(--text-3);stroke-dasharray:2 3}
+.glabel rect{fill:var(--surface);stroke:var(--border);stroke-width:1}
+.glabel text{fill:var(--text-2);font-size:9.5px}
+.legend{position:absolute;left:14px;bottom:12px;display:flex;gap:14px;font-size:10.5px;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 10px}
+.legend i{display:inline-block;width:22px;height:0;border-top:2px solid var(--text-3);vertical-align:middle;margin-right:5px}
+.legend i.sup{border-top:2px dashed var(--warn)}
+.legend i.imp{border-top:2px dotted var(--text-3)}
+.gside{width:280px;flex:0 0 280px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:14px;box-shadow:var(--sh-sm)}
+.glay{display:flex;gap:14px}
+
+.statusbar{height:30px;flex:0 0 30px;display:flex;align-items:center;gap:12px;padding:0 16px;background:var(--surface);border-top:1px solid var(--border);font-size:11px;color:var(--text-3)}
+.statusbar .url{font-family:var(--mono);color:var(--text-2)}
+.statusbar .right{margin-left:auto;display:flex;gap:12px}
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-ticket" viewBox="0 0 16 16"><path d="M2.8 4.6h10.4v2.2a1.4 1.4 0 0 0 0 2.8v2.2H2.8V8.9a1.4 1.4 0 0 0 0-2.8z"/><path d="M8 6v4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 6.9a4 4 0 0 1 8 0c0 2.5.7 3.4 1.1 3.8H2.9C3.3 10.3 4 9.4 4 6.9z"/><path d="M6.5 12.4a1.6 1.6 0 0 0 3 0"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.4 13.4"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1.4v1.4M8 13.2v1.4M1.4 8h1.4M13.2 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/></symbol>
+</svg>
+
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><div class="mark">OPS</div><div class="bname">运维中枢</div></div>
+    <div class="search"><svg class="ic"><use href="#i-search"/></svg><input placeholder="搜索规则名、服务名、告警…" readonly/><span class="kbd">/</span></div>
+    <div class="tools"><button class="iconbtn" title="切换亮/暗色" onclick="toggleTheme()"><svg class="ic"><use href="#i-sun"/></svg></button><div class="avatar">费</div></div>
+  </header>
+
+  <div class="body">
+    <nav class="sidenav">
+      <div class="navgrp">工作台</div>
+      <div class="navitem"><svg class="ic"><use href="#i-ticket"/></svg>概览</div>
+      <div class="navgrp">运维域</div>
+      <div class="navitem"><svg class="ic"><use href="#i-ticket"/></svg>工单</div>
+      <div class="navitem"><svg class="ic"><use href="#i-bell"/></svg>告警</div>
+      <div class="navgrp">管理</div>
+      <div class="navitem active"><svg class="ic"><use href="#i-sliders"/></svg>规则与收敛配置</div>
+      <div class="navitem"><svg class="ic"><use href="#i-ticket"/></svg>配置管理</div>
+    </nav>
+
+    <main class="stage">
+      <div class="hint">规则中心 UI 原型 · ADR 0003 · 静态原型，用于确认信息架构与交互；故障树页与告警「规则」页合并为此页，<b>类别概念已删除</b></div>
+      <div class="page">
+        <div class="pagehead">
+          <div>
+            <h1>规则与收敛配置</h1>
+            <p>一条规则 = 检测语义 + 收敛语义 + 规则级因果边；DB 为准、web 直写、按版本发布（当前生效 v12）</p>
+          </div>
+          <div class="acts">
+            <span class="pill ok">生效 v12</span>
+            <button class="btn ghost">导出 YAML</button>
+            <button class="btn ghost" onclick="showTab('versions')">版本历史</button>
+            <button class="btn">发布草稿（1 条规则）</button>
+          </div>
+        </div>
+
+          <div class="draftbar">
+          <span><b>检出锁</b> · 你已检出规则「PG 连接数占用过高」（剩余 <b>11 分钟</b>，<b>保存草稿即关锁</b>）· 当前草稿 <b>rev 3</b>（张伟 13:04 保存，你在此草稿上续改）· 相对生效 v12：<b>1 处字段</b> + <b>2 条新边</b> · 别人打开此规则只读，看到草稿但显示「费皓斌 正在编辑」</span>
+          <span class="sp">
+            <button class="btn ghost sm">续期</button>
+            <button class="btn ghost sm">放弃检出（保留草稿）</button>
+            <button class="btn ghost sm">丢弃草稿</button>
+          </span>
+        </div>
+
+        <div class="tabs">
+          <button class="tab on" data-tab="rules" onclick="showTab('rules')">规则<span class="n">74</span></button>
+          <button class="tab" data-tab="graph" onclick="showTab('graph')">因果全图</button>
+          <button class="tab" data-tab="gaps" onclick="showTab('gaps')">覆盖缺口<span class="n">5</span></button>
+          <button class="tab" data-tab="versions" onclick="showTab('versions')">版本历史<span class="n">12</span></button>
+        </div>
+
+        <!-- ============ 规则 ============ -->
+        <section class="panel on" id="p-rules">
+          <div class="filters">
+            <input class="inp" placeholder="搜索规则名 / id / 表达式" />
+            <select class="sel"><option>全部团队</option><option>platform</option><option>servicedev</option><option>数据组</option></select>
+            <select class="sel"><option>全部档位</option><option>ticket（建单）</option><option>线索（evidence）</option></select>
+            <select class="sel"><option>全部数据源</option><option>VictoriaMetrics</option><option>Loki</option></select>
+            <select class="sel"><option>全部声明的下游</option><option>已声明下一站</option><option>未声明下一站</option></select>
+            <span class="sp tiny">每条规则一行，按 team 分组；<b>类别</b>不再出现</span>
+          </div>
+
+          <div class="work">
+            <!-- 规则列表 -->
+            <div class="rlist">
+              <div class="rh"><span style="font-size:12.5px;font-weight:600">规则列表</span><span class="tiny">74 条 · 草稿 1（rev 3）</span></div>
+              <div class="rgroup">platform · 12</div>
+              <div class="rrow on">
+                <div class="rn">PG 连接数占用过高 <span class="del" title="我已检出"></span></div>
+                <div class="rid">29d7d21eac82</div>
+                <div class="rtags"><span class="pill evidence">线索</span><span class="pill plain">对象级</span><span class="pill plain">越界</span><span class="pill draft">我编辑中</span></div>
+              </div>
+              <div class="rrow">
+                <div class="rn">连接池等待超时 <span class="pill draft" style="margin-left:auto;padding:0 6px;font-size:10px">他人编辑中</span></div>
+                <div class="rid">8bb98f27d13c</div>
+                <div class="rtags"><span class="pill ticket">ticket</span><span class="pill plain">对象级</span><span class="pill plain">越界</span></div>
+              </div>
+              <div class="rrow">
+                <div class="rn">PG 连接数 &gt; 0.95</div>
+                <div class="rid">7b49d16c0ccc</div>
+                <div class="rtags"><span class="pill ticket">ticket</span><span class="pill plain">对象级</span><span class="pill plain">越界</span></div>
+              </div>
+              <div class="rrow">
+                <div class="rn">PG 不可用</div>
+                <div class="rid">bb98de32244e</div>
+                <div class="rtags"><span class="pill ticket">ticket</span><span class="pill plain">实体级</span><span class="pill plain">失联</span></div>
+              </div>
+              <div class="rrow">
+                <div class="rn">主机 CPU 饱和</div>
+                <div class="rid">6a42b34fc571</div>
+                <div class="rtags"><span class="pill evidence">线索</span><span class="pill gap">无下一站</span></div>
+              </div>
+              <div class="rgroup">数据组 · 8</div>
+              <div class="rrow">
+                <div class="rn">Redis 内存 &gt; 0.85</div>
+                <div class="rid">59bf2f39f53b</div>
+                <div class="rtags"><span class="pill evidence">线索</span><span class="pill plain">对象级</span><span class="pill plain">越界</span></div>
+              </div>
+              <div class="rrow">
+                <div class="rn">Redis 命令延迟过高</div>
+                <div class="rid">155f35d6757b</div>
+                <div class="rtags"><span class="pill ticket">ticket</span><span class="pill plain">对象级</span><span class="pill plain">越界</span></div>
+              </div>
+              <div class="rgroup">platform · 续</div>
+              <div class="rrow">
+                <div class="rn">PG 读取耗时过高</div>
+                <div class="rid">ae2b20585288</div>
+                <div class="rtags"><span class="pill evidence">线索</span><span class="pill plain">对象级</span><span class="pill plain">越界</span></div>
+              </div>
+              <div class="rrow">
+                <div class="rn">P95 延迟过高</div>
+                <div class="rid">a198f00bff0d</div>
+                <div class="rtags"><span class="pill ticket">ticket</span><span class="pill plain">对象级</span><span class="pill plain">越界</span></div>
+              </div>
+              <div class="rrow">
+                <div class="rn">单服务 5xx 突增</div>
+                <div class="rid">8e993debf33d</div>
+                <div class="rtags"><span class="pill ticket">ticket</span><span class="pill plain">对象级</span><span class="pill plain">越界</span></div>
+              </div>
+            </div>
+
+            <!-- 规则编辑器 -->
+            <div class="editor">
+              <div class="ehead">
+                <div>
+                  <h2>PG 连接数占用过高 <span class="pill evidence">线索</span><span class="pill draft">我编辑中 · 剩 11 分钟</span></h2>
+                  <div class="sub"><span class="mono">29d7d21eac82</span> · 状态：启用中 · 上次发布 v12（2026-12-22 13:20） · 检出锁：费皓斌 13:52 起 · 保存草稿即关锁并续期 15 分钟 · 共享草稿 rev 3（张伟 13:04 保存）</div>
+                </div>
+                <div class="acts">
+                  <button class="btn ghost sm">放弃检出</button>
+                  <button class="btn sm">保存草稿（并关锁）</button>
+                </div>
+              </div>
+
+              <div class="ebody">
+                <!-- 检测语义 -->
+                <div class="blk">
+                  <h3>检测语义 <span class="tiny">决定「什么时候响」</span></h3>
+                  <div class="fld" style="margin-bottom:10px">
+                    <label>表达式 expr（PromQL）</label>
+                    <div class="exprrow">
+                      <textarea class="expr" rows="2">max by (instance) (pg_stat_activity_count{datname!=""} / pg_settings_max_connections) &gt; 0.8</textarea>
+                      <button class="btn try" onclick="toggleTry()" id="trybtn">试跑</button>
+                    </div>
+                    <div class="tryres" id="tryres" style="display:none">
+                      <div class="tr-h"><span class="pill ok">命中 1 条 series</span><span class="tiny">数据源 VictoriaMetrics · 耗时 142ms · 10:32:07</span></div>
+                      <table>
+                        <tr><td class="mono">{instance="pg-prod-01", job="pg-exporter"}</td><td class="val">0.87</td></tr>
+                      </table>
+                      <div class="tiny" style="margin-top:6px">阈值 0.8：当前 <b>174 / 200</b>（87%），较 30 分钟前 +12 pp</div>
+                    </div>
+                  </div>
+                  <div class="grid3">
+                    <div class="fld"><label>for（持续）</label><input class="inp mono" value="5m" /></div>
+                    <div class="fld"><label>recover（恢复）</label><input class="inp mono" value="5m" /></div>
+                    <div class="fld"><label>severity</label><select class="sel" style="width:100%"><option>S1</option><option>S2</option><option selected>S3</option></select></div>
+                    <div class="fld"><label>团队 team</label><input class="inp" value="platform" /></div>
+                    <div class="fld"><label>数据源 datasource</label><input class="inp" value="VictoriaMetrics" /></div>
+                    <div class="fld"><label>集群 cluster（空=全部）</label><input class="inp" value="" placeholder="—" /></div>
+                  </div>
+                  <div class="fld" style="margin-top:10px">
+                    <label>labels <span class="tag">进告警指纹</span> <span class="tiny">↳ 改动会使身份断开、产生新工单，保存时需二次确认</span></label>
+                    <div class="mono" style="font-size:11px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 8px">{"kind":"postgresql", "service":"pg-prod-01"}</div>
+                  </div>
+                </div>
+
+                <!-- 收敛语义 -->
+                <div class="blk">
+                  <h3>收敛语义 <span class="tiny">决定「响了怎么处理」</span></h3>
+                  <p class="bd">只有 notify 必填；scope / signal 可为空，空即「未声明」进覆盖缺口看板，不默认“不会变坏”。</p>
+                  <div class="grid2">
+                    <div class="fld">
+                      <label>响应档位 notify（必填）</label>
+                      <div class="seg" style="margin-bottom:6px">
+                        <button>建单 ticket</button>
+                        <button class="on">线索 evidence</button>
+                      </div>
+                      <div class="tiny">线索：单独响时不需要人动手；挂到宿主单做证据，没宿主就建孤儿单</div>
+                    </div>
+                    <div class="fld">
+                      <label>作用对象 scope <span class="pill draft" style="padding:0 6px">本次草稿：未声明 → 对象级</span></label>
+                      <select class="sel" style="width:100%">
+                        <option>未声明</option>
+                        <option selected>实体级 entity（宕机 / 不可用，扇出源）</option>
+                        <option>对象级 object（指标越界）</option>
+                      </select>
+                    </div>
+                    <div class="fld">
+                      <label>信号形态 signal</label>
+                      <select class="sel" style="width:100%">
+                        <option>未声明</option>
+                        <option selected>阈值越界 threshold</option>
+                        <option>点事件 point</option>
+                        <option>可用性失联 availability</option>
+                      </select>
+                    </div>
+                    <div class="fld">
+                      <label>排查手册 runbook（可空）</label>
+                      <textarea class="expr" rows="2" style="font-family:inherit">先看 pg_stat_activity 的 idle in transaction 与长事务；再看连接池各应用分布</textarea>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 规则级边 -->
+                <div class="blk">
+                  <h3>上游 / 下游（规则级边） <span class="tiny">决定「它在因果链哪里、坏下去先打到谁」</span></h3>
+                  <p class="bd">方向来自 expr 的指标语义，不来自谁先响；边随版本发布、一起回滚。本版可配 causes / suppresses / implies。</p>
+
+                  <div class="sec" style="padding:0 0 6px;border:0"><h2 style="font-size:12.5px">下游（出边，可编辑）</h2><span class="tiny">2 条草稿新增 · 1 条已生效</span></div>
+                  <table class="t">
+                    <thead><tr><th>下游规则</th><th style="width:110px">关系</th><th style="width:150px">成立条件 scope</th><th>备注</th><th style="width:70px"></th></tr></thead>
+                    <tbody>
+                      <tr>
+                        <td>PG 连接数 &gt; 0.95 <span class="mono tiny">7b49d16c0ccc</span><br/><span class="pill ticket" style="padding:0 6px;font-size:10px">ticket</span></td>
+                        <td><select class="sel"><option>causes 导致</option><option selected>implies 同源阈值</option><option>suppresses 抑制</option></select></td>
+                        <td><select class="sel"><option>global</option><option selected>same_cluster</option><option>same_node</option><option>same_service</option><option>depends_on</option></select></td>
+                        <td class="tiny">同一指标的两个阈值，归并去重</td>
+                        <td style="text-align:right"><button class="btn ghost sm">删除</button></td>
+                      </tr>
+                      <tr>
+                        <td>连接池等待超时 <span class="mono tiny">8bb98f27d13c</span><br/><span class="pill ticket" style="padding:0 6px;font-size:10px">ticket</span></td>
+                        <td><select class="sel"><option selected>causes 导致</option><option>implies 同源阈值</option><option>suppresses 抑制</option></select></td>
+                        <td><select class="sel"><option>global</option><option>same_cluster</option><option>same_node</option><option>same_service</option><option selected>depends_on</option></select></td>
+                        <td class="tiny">依赖表：服务连此 PG ✅</td>
+                        <td style="text-align:right"><button class="btn ghost sm">删除</button></td>
+                      </tr>
+                      <tr>
+                        <td>连接池排队过久 <span class="mono tiny">420256e7b075</span><br/><span class="pill evidence" style="padding:0 6px;font-size:10px">线索</span></td>
+                        <td><select class="sel"><option selected>causes 导致</option><option>implies 同源阈值</option><option>suppresses 抑制</option></select></td>
+                        <td><select class="sel"><option>global</option><option>same_cluster</option><option>same_node</option><option>same_service</option><option selected>depends_on</option></select></td>
+                        <td class="tiny">依赖表：服务连此 PG ✅</td>
+                        <td style="text-align:right"><button class="btn ghost sm">删除</button></td>
+                      </tr>
+                      <tr>
+                        <td colspan="5">
+                          <div class="tfoot">
+                            <select class="sel" style="width:220px"><option>选择下游规则…</option><option>P95 延迟过高 (a198f00bff0d)</option><option>单服务 5xx 突增 (8e993debf33d)</option></select>
+                            <select class="sel"><option>causes 导致</option><option>implies 同源阈值</option><option>suppresses 抑制</option></select>
+                            <select class="sel"><option>global</option><option>same_cluster</option><option>same_node</option><option>same_service</option><option>depends_on</option></select>
+                            <input class="inp mono" style="width:180px" placeholder="备注 / 依据" />
+                            <button class="btn ghost sm">＋ 添加下游</button>
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div class="note" style="margin-top:10px">
+                    <b>下一站</b>不单独配：从 causes 下游里取 <code>notify=ticket</code> 且条件成立的候选，运行时按余量 / ETA 排序，最前一条即下一站。
+                    <span style="color:var(--ok)">✓ 已声明：连接池等待超时（ticket）</span>
+                  </div>
+
+                  <div class="sec" style="padding:14px 0 6px;border:0"><h2 style="font-size:12.5px">上游（入边，只读）</h2><span class="tiny">点整行跳转到对端规则</span></div>
+                  <table class="t">
+                    <thead><tr><th>上游规则</th><th style="width:110px">关系</th><th style="width:150px">成立条件 scope</th><th></th></tr></thead>
+                    <tbody>
+                      <tr><td><span class="lnk">事务悬挂占连接</span> <span class="mono tiny">9a7b1d3f5e28</span></td><td>causes</td><td>same_cluster</td><td class="tiny" style="text-align:right">只读 ↗</td></tr>
+                      <tr><td><span class="lnk">PG 长事务</span> <span class="mono tiny">5e2f8a6c4b03</span></td><td>causes</td><td>same_cluster</td><td class="tiny" style="text-align:right">只读 ↗</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="note" style="margin-top:12px">
+                  发布前校验（保存草稿不拦、<b>发布</b>时拦）：id 唯一 / expr 非空 / severity 合法 / recover≠0 /
+                  notify 合法 / 边端点存在且不自环 / <b>causes 无环</b> / 抑制边必须带等值维度 / 被引用的规则不得删停。
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ 因果全图 ============ -->
+        <section class="panel" id="p-graph">
+          <div class="glay">
+            <div class="graph" style="flex:1">
+              <svg viewBox="0 0 1100 520" preserveAspectRatio="xMinYMin meet">
+                <defs>
+                  <marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="var(--text-3)"/></marker>
+                  <marker id="arw" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="var(--warn)"/></marker>
+                </defs>
+
+                <!-- edges -->
+                <path class="gedge" d="M250 62 C330 62, 380 62, 440 62" marker-end="url(#ar)"/>
+                <path class="gedge" d="M250 62 C330 200, 380 120, 440 130" marker-end="url(#ar)"/>
+                <path class="gedge" d="M250 230 C330 230, 380 230, 440 230" marker-end="url(#ar)"/>
+                <path class="gedge" d="M250 230 C330 330, 380 320, 440 320" marker-end="url(#ar)"/>
+                <path class="gedge" d="M690 130 C760 130, 800 90, 870 90" marker-end="url(#ar)"/>
+                <path class="gedge" d="M690 230 C760 230, 800 300, 870 300" marker-end="url(#ar)"/>
+                <path class="gedge" d="M690 62 C760 62, 800 90, 870 90" marker-end="url(#ar)"/>
+                <path class="gedge" d="M690 320 C760 320, 800 410, 870 410" marker-end="url(#ar)"/>
+                <path class="gedge implies" d="M1000 430 C1040 430, 1040 360, 1000 360" marker-end="url(#ar)"/>
+                <path class="gedge suppress" d="M640 112 C720 170, 790 160, 884 114" marker-end="url(#arw)"/>
+
+                <g class="glabel"><rect x="330" y="50" width="42" height="17" rx="5"/><text x="337" y="62">causes</text></g>
+                <g class="glabel"><rect x="330" y="148" width="42" height="17" rx="5"/><text x="337" y="160">causes</text></g>
+                <g class="glabel"><rect x="330" y="218" width="42" height="17" rx="5"/><text x="337" y="230">causes</text></g>
+                <g class="glabel"><rect x="330" y="280" width="42" height="17" rx="5"/><text x="337" y="292">causes</text></g>
+                <g class="glabel"><rect x="750" y="88" width="42" height="17" rx="5"/><text x="757" y="100">causes</text></g>
+                <g class="glabel"><rect x="750" y="244" width="42" height="17" rx="5"/><text x="757" y="256">causes</text></g>
+                <g class="glabel"><rect x="1012" y="386" width="46" height="17" rx="5"/><text x="1017" y="398">implies</text></g>
+                <g class="glabel"><rect x="742" y="146" width="54" height="17" rx="5"/><text x="748" y="158">suppresses</text></g>
+
+                <!-- nodes -->
+                <g class="gnode"><rect x="60" y="40" width="190" height="44" rx="9"/><text x="76" y="60">主机 CPU 饱和</text><text class="gid" x="76" y="76">6a42b34fc571</text></g>
+                <g class="gnode"><rect x="60" y="210" width="190" height="44" rx="9"/><text x="76" y="230">节点磁盘 IO 饱和</text><text class="gid" x="76" y="246">e4c7daf3e158</text></g>
+
+                <g class="gnode lead"><rect x="440" y="40" width="190" height="44" rx="9"/><text x="456" y="60">容器 CPU 被节流</text><text class="gid" x="456" y="76">3c90159c4cca · 线索</text></g>
+                <g class="gnode lead"><rect x="440" y="108" width="190" height="44" rx="9"/><text x="456" y="128">PG 读取耗时过高</text><text class="gid" x="456" y="144">ae2b20585288 · 线索</text></g>
+                <g class="gnode lead"><rect x="440" y="208" width="190" height="44" rx="9"/><text x="456" y="228">PG 写入耗时过高</text><text class="gid" x="456" y="244">e9b3328f3a7b · 线索</text></g>
+                <g class="gnode lead"><rect x="440" y="298" width="190" height="44" rx="9"/><text x="456" y="318">PG 连接数占用过高</text><text class="gid" x="456" y="334">29d7d21eac82 · 线索</text></g>
+
+                <g class="gnode"><rect x="870" y="68" width="150" height="44" rx="9"/><text x="886" y="88">P95 延迟过高</text><text class="gid" x="886" y="104">a198f00bff0d</text></g>
+                <g class="gnode"><rect x="870" y="278" width="150" height="44" rx="9"/><text x="886" y="298">连接池排队过久</text><text class="gid" x="886" y="314">420256e7b075</text></g>
+                <g class="gnode"><rect x="870" y="390" width="150" height="44" rx="9"/><text x="886" y="410">PG 连接数 &gt; 0.95</text><text class="gid" x="886" y="426">7b49d16c0ccc</text></g>
+
+                <text x="60" y="26" style="fill:var(--text-3);font-size:10.5px">上游（更靠本因）</text>
+                <text x="440" y="26" style="fill:var(--text-3);font-size:10.5px">中间（传导）</text>
+                <text x="870" y="26" style="fill:var(--text-3);font-size:10.5px">下游（症状）</text>
+              </svg>
+              <div class="legend"><span><i></i>causes 导致</span><span><i class="sup"></i>suppresses 抑制</span><span><i class="imp"></i>implies 同源阈值</span></div>
+            </div>
+            <div class="gside">
+              <h3 style="margin:0 0 4px;font-size:14px">因果全图 <span class="tiny">只读</span></h3>
+              <p class="tiny" style="margin:0 0 12px">按规则级 causes 深度排布：左=更靠本因，右=更靠症状；孤立节点（无 causes 边）聚在底部「未声明上下游」。点节点跳到对应规则。</p>
+              <div class="note" style="margin:0 0 10px">
+                <b>v12 生效快照</b>：74 条规则、38 条边<br/>
+                causes 24 · implies 9 · suppresses 5<br/>
+                环检测：通过 ✓
+              </div>
+              <div class="note warn" style="margin-bottom:10px">
+                <b>收编前的类别图已作废</b>：fault_classes / fault_edges / fault_rule_map 不再存在；类别桶在迁移时转成了 implies 簇边（低置信、待人工删改）。
+              </div>
+              <div class="note">
+                边编辑不在画布上做（拖线带不出 kind / scope / 依据）；在规则详情页「上游 / 下游」区编辑。
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ 覆盖缺口 ============ -->
+        <section class="panel" id="p-gaps">
+          <div class="kpis">
+            <div class="kpi"><div class="kv">74</div><div class="kl">规则总数（生效 v12）</div></div>
+            <div class="kpi"><div class="kv bad">31</div><div class="kl">未声明 scope（作用对象）</div></div>
+            <div class="kpi"><div class="kv warn">12</div><div class="kl">未声明 signal（信号形态）</div></div>
+            <div class="kpi"><div class="kv bad">5</div><div class="kl">线索规则无下一站（无 ticket 下游）</div></div>
+          </div>
+          <div class="card">
+            <div class="sec"><h2>未声明的规则</h2><span class="tiny">空 ≠ “不会变坏”；兜底猜测只带低置信标记进告警、不进解释</span></div>
+            <table class="t">
+              <thead><tr><th>规则</th><th style="width:90px">档位</th><th style="width:130px">缺 scope</th><th style="width:130px">缺 signal</th><th style="width:150px">下一站</th><th>处置</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>主机 CPU 饱和 <span class="mono tiny">6a42b34fc571</span></td>
+                  <td><span class="pill evidence">线索</span></td>
+                  <td><span class="pill gap">未声明</span></td>
+                  <td><span class="pill gap">未声明</span></td>
+                  <td><span class="pill gap">无 ticket 下游</span></td>
+                  <td class="tiny">打开规则补「上游 / 下游」或改档位</td>
+                </tr>
+                <tr>
+                  <td>主机内存饱和 <span class="mono tiny">ff6bfa35ac0c</span></td>
+                  <td><span class="pill evidence">线索</span></td>
+                  <td><span class="pill gap">未声明</span></td>
+                  <td><span class="pill ok">越界</span></td>
+                  <td><span class="pill gap">无 ticket 下游</span></td>
+                  <td class="tiny">打开规则补充</td>
+                </tr>
+                <tr>
+                  <td>容器 CPU 被节流 <span class="mono tiny">3c90159c4cca</span></td>
+                  <td><span class="pill evidence">线索</span></td>
+                  <td><span class="pill ok">对象级</span></td>
+                  <td><span class="pill gap">未声明</span></td>
+                  <td><span class="pill ok">P95 延迟过高</span></td>
+                  <td class="tiny">打开规则补充</td>
+                </tr>
+                <tr>
+                  <td>磁盘 inode 将耗尽 <span class="mono tiny">3b9d4c7e1a05</span></td>
+                  <td><span class="pill ticket">ticket</span></td>
+                  <td><span class="pill gap">未声明</span></td>
+                  <td><span class="pill gap">未声明</span></td>
+                  <td class="tiny">—（ticket 档不要求）</td>
+                  <td class="tiny">打开规则补充</td>
+                </tr>
+                <tr>
+                  <td>Node 磁盘 IO 饱和 <span class="mono tiny">e4c7daf3e158</span></td>
+                  <td><span class="pill evidence">线索</span></td>
+                  <td><span class="pill ok">对象级</span></td>
+                  <td><span class="pill ok">越界</span></td>
+                  <td><span class="pill ok">PG 读取耗时过高</span></td>
+                  <td class="tiny">已闭合 ✓</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- ============ 版本历史 ============ -->
+        <section class="panel" id="p-versions">
+          <div class="card">
+            <div class="sec"><h2>版本历史</h2><span class="tiny">每次发布存全量快照（规则 + 边）；回滚 = 取目标版本 payload 生成新版本（前向，只增不回拨）</span></div>
+            <div class="vrow">
+              <div class="vn">v12</div>
+              <div class="vd"><div class="vt">补 PG 连接数 → 连接池 因果边；属性补齐 2 条 <span class="pill ok" style="margin-left:6px">生效中</span></div><div class="vs">2026-12-22 13:20 · admin@ops.local · 74 规则 / 38 边</div></div>
+              <div class="va"><button class="btn ghost sm">查看快照</button><button class="btn ghost sm">导出 YAML</button></div>
+            </div>
+            <div class="vrow">
+              <div class="vn">v11</div>
+              <div class="vd"><div class="vt">回滚到 v9（rollback to v9）</div><div class="vs">2026-12-21 18:02 · admin@ops.local · 74 规则 / 36 边</div></div>
+              <div class="va"><button class="btn ghost sm">查看快照</button><button class="btn ghost sm">回滚（生成 v13）</button></div>
+            </div>
+            <div class="vrow">
+              <div class="vn">v10</div>
+              <div class="vd"><div class="vt">调整 PG 连接数阈值 0.75 → 0.8</div><div class="vs">2026-12-21 12:40 · 费皓斌 · 74 规则 / 36 边</div></div>
+              <div class="va"><button class="btn ghost sm">查看快照</button><button class="btn ghost sm">回滚（生成 v13）</button></div>
+            </div>
+            <div class="vrow">
+              <div class="vn">v9</div>
+              <div class="vd"><div class="vt">YAML 一次性导入（version 1 之后的规则库基线）；glob 桶转 implies 簇边</div><div class="vs">2026-12-20 10:00 · 迁移脚本 · 74 规则 / 36 边</div></div>
+              <div class="va"><button class="btn ghost sm">查看快照</button><button class="btn ghost sm">回滚（生成 v13）</button></div>
+            </div>
+          </div>
+          <div class="note" style="margin-top:12px">
+            回滚只影响之后的评估，已生成的工单不撤回；检出锁 15 分钟无人续期可被强制接管（<b>草稿不丢</b>，未保存的表单输入丢弃并提示）；保存草稿即关锁、草稿按规则保留为共享工作副本，下一位检出者打开看到上次保存的草稿；`alertd` 在下一个重读周期（30s）切到新版本，`/metrics` 的 <code>alert_rules_active_version</code> 可看出哪个副本落后。
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <footer class="statusbar"><span>管理员 · admin@ops.local</span><span class="url">https://ops.local/rules</span><div class="right"><span id="theme-name">亮色</span><span>生效 v12</span><span>深链可达</span></div></footer>
+</div>
+
+<script>
+  function showTab(name) {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === name));
+    ['rules', 'graph', 'gaps', 'versions'].forEach((k) => {
+      document.getElementById('p-' + k).classList.toggle('on', k === name);
+    });
+  }
+  function toggleTry() {
+    const r = document.getElementById('tryres');
+    const b = document.getElementById('trybtn');
+    const show = r.style.display === 'none';
+    r.style.display = show ? 'block' : 'none';
+    b.textContent = show ? '收起' : '试跑';
+  }
+  function toggleTheme() {
+    const root = document.documentElement;
+    const dark = root.dataset.theme === 'dark';
+    root.dataset.theme = dark ? 'light' : 'dark';
+    document.getElementById('theme-name').textContent = dark ? '亮色' : '暗色';
+  }
+  if (document.documentElement.dataset.theme === 'dark') {
+    document.getElementById('theme-name').textContent = '暗色';
+  }
+</script>
+</body>
+</html>

@@ -6,6 +6,45 @@
 
 ## 对象
 
+### 规则（rule）
+
+一条评估定义：检测语义（`expr` / `for` / `recover` / `severity` / `labels` …）+ 收敛语义（`notify` / `scope` / `signal` / `runbook`）。DB 为唯一真相源，web 直写，按版本发布（ADR 0003）。
+
+- 权威位置：`internal/core/rules/`（规则中心，规划落点）；`internal/alertengine/rules.go`（评估引擎侧的 Rule）
+- 身份字段：`id` 不可改（进 Redis for 状态键与工单 `rule_id`）；`labels` 可改但会改变告警指纹
+- 必填的收敛语义只有 `notify`；`scope` / `signal` / `runbook` 可空，空 = 未声明进缺口看板
+- 与规则的关系（上游/下游/因果）**不是规则的字段**，是独立的**规则级边**（见下）
+- 与 `fault_rule_map` 的关系：glob 匹配已废弃，分诊按规则 ID 读列
+
+### 规则级边（rule edge）
+
+规则与规则之间的有向关系，独立对象：`alert_rule_edges(from_rule, to_rule, kind, scope, note)`，随规则快照一起发布、一起回滚（ADR 0003 §3）。
+
+- 边的 `kind`：`causes`（物理传导）、`suppresses`（上游压下游）、`implies`（同一事实的两个阈值）、`explains` / `masks`（本版只留术语、不开放编辑）
+- 边的 `scope` 是**成立条件**（`global` / `same_cluster` / `same_node` / `same_service` / `depends_on`）；没有条件的边会过度归并
+- 方向来自 `expr` 的指标语义，**不来自“谁先响”**（采样偏差会得到反向结论）
+- 权威位置：`internal/core/incident/engine.go` 的 `related()` / `upstreamChain`、`internal/core/ticket/ingest.go` 的抑制检查
+- 取代：类别级 `fault_edges`（已删除）与归并键里的类别位
+
+### 下一站（next stop）
+
+规则声明的「它劣化下去会先打到哪条症状规则」。**不是列，是从规则级 `causes` 下游推导出来的**：候选是 `notify=ticket` 且边的条件成立的下游规则，运行时按余量/ETA 排序，最前面的一条就是下一站。
+
+- 没有 `causes` 出边、或下游没有 ticket 候选 = 未声明，进缺口看板，不默认“不会变坏”
+- 目标阈值运行时从目标规则读取，不在声明里抄副本
+
+### 覆盖缺口（coverage gap）
+
+规则声明的收敛语义缺失（`scope` / `signal` 为空）、或线索规则没有可用下一站时在缺口看板里的呈现口径。空不等于“不会变坏”；兜底猜测只带「低置信」标记进告警、**不进解释**。
+
+### 根因（root cause）
+
+对**一次故障**（不是一条告警）在调查之后的结论，经采纳或验证后才成立。
+
+- 不在规则上定义：规则上标的是**因果位置**（上游 / 下游），是配置期先验，同一条规则在不同故障里位置会变
+- 时间轴四段：配置期是「上游位置」→ 告警发生是「信号」→ 建实例是「当前最上游假设（锚点）」→ 调查完成是「候选根因」→ 采纳 / 验证后才是「根因」
+- 所以根因只出现在实例/工单的调查结论里，不是规则字段
+
 ### 告警（alert）
 
 一条规则在某组标签上的一次 firing。标识是 `fingerprint`，由 `alertengine.Fingerprint(labels)` 计算。
@@ -28,7 +67,7 @@
 - 权威位置：`internal/core/incident/engine.go`（`MergeKey`、`Decide`）
 - 权威决策：`docs/adr/0002-实例层职责与中间件身份.md`（Q1–Q8）
 - `merge_key` 两种形态：
-  - 集群内：`<维度名>:<值>|<故障类别>`，维度回退链写死为 `cluster → node → service → namespace`
+  - 集群内：`<维度名>:<值>|<规则 ID>`（ADR 0003 起；原为 `<维度名>:<值>|<故障类别>`，类别概念已删除），维度回退链写死为 `cluster → node → service → namespace`
   - 集群外共享资源：`dep:<kind>:<id>`（故意不带 class）
 - 分组键**不是唯一约束**：`merge_key` 只是可重算的标注值（ADR 0002 Q5，去掉 `0036` 的 `core_incidents_live_key` 唯一索引）；「同键只能有一行」的假设不再成立。
 - **不是**「一次故障的完整生命周期」——它与工单独立，正常时序是「实例 resolved + 工单 open」。
@@ -50,18 +89,24 @@
 
 ### 锚点（anchor）
 
-实例的判定层级（`anchor_level`）。「锚点只上移不回落」——根因类别到达时升级已有实例的类别，不新建实例。
+实例的判定层级（`anchor_level`）。「锚点只上移不回落」——更靠根因的规则到达时升级已有实例的锚点，不新建实例。
 
 - 权威位置：`internal/core/incident/engine.go`（文件头三条硬规则）
+- 锚点取实例内**最靠根因的那条规则**（规则级 `causes` 图的 `Depth`，越小越靠根因）；取代原来的“锚点类别”
 - 累计计数：`core_incidents.anchor_up_count`
+- `anchor_level` 仍是 `cluster` / `node` / `service` / `namespace`；`core_incidents.fault_class` 列随类别删除后由锚点规则 ID 承担
 
-### 证据（evidence）
+### 线索（lead）与证据（evidence）
 
-只能解释「为什么响」、不该单独建单的告警。有宿主单就挂上去，没有就建孤儿单。
+两个不同层级的词，不可混用：
 
-- 权威位置：`internal/alertengine/rules.go` 的规则档位 `notify: evidence`（静态，逐规则声明）
+- **线索**：建单侧的档位（内部值 `notify: evidence`），指「单独响时不需要人动手」的告警。它还没有可解释的对象——挂到宿主单之前只是一条待解释的信号。权威位置：规则的 `notify` 字段（ADR 0003）。
+- **证据**：线索挂到宿主单之后的角色，用来解释「这张单为什么响」。有宿主单就挂上去，没有就建孤儿单（孤儿单的成员 `role='evidence'`）。
+
+- 权威位置：规则档位 `notify`（ADR 0003 收敛语义列）；`core_ticket_alerts.role` 的 `evidence` 是挂单后的角色，不是档位
 - ADR 0002 Q7 删除了 `linkAlert` 里 `roleFor` 的运行时角色降级（「上游当前是否在响」不再影响 role）——「规则级档位」与「运行时角色」这两个一词两义的用法已收束为前者。
 - 与「抑制边」同一口径：判据是「**它声明的上游**在响吗」，不是「同集群有没有 infra 在响」
+- 类别概念（`fault_class`）已删除（ADR 0003 §7）：不再有「同类即相关」的兜底，规则间是否相关由规则级边显式声明
 
 ## 状态
 
