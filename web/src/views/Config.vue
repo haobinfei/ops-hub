@@ -176,11 +176,13 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
             正文写「该看什么、常见误判」。
           </span>
         </div>
-        <p class="tiny hint">
-          <b>依赖补齐</b>：手册声明 <code>depends_on</code> 的组件，且探测到该组件异常时，
-          把对应组件手册一并加载（最多 2 条）。目前支持的组件：<b>{{ components.join(' / ') || '（后端未下发）' }}</b> ——
-          写别的名字存不进去，因为运行时会静默跳过它。
-        </p>
+        <div class="card-body pb-0">
+          <p class="tiny hint">
+            <b>依赖补齐</b>：手册声明 <code>depends_on</code> 的组件，且探测到该组件异常时，
+            把对应组件手册一并加载（最多 2 条）。目前支持的组件：<b>{{ components.join(' / ') || '（后端未下发）' }}</b> ——
+            写别的名字存不进去，因为运行时会静默跳过它。
+          </p>
+        </div>
         <StateBlock v-if="loading" kind="loading" variant="card" :rows="3" />
         <table v-else>
           <thead>
@@ -212,7 +214,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
             </tr>
           </tbody>
         </table>
-        <div class="row-end">
+        <div class="card-foot">
           <button class="btn sm" @click="openPlaybook(null)">＋ 新建手册</button>
         </div>
       </div>
@@ -226,7 +228,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
           <span class="tiny">决定「两条告警算不算同一次故障」</span>
         </div>
         <StateBlock v-if="loading" kind="loading" variant="card" :rows="2" />
-        <template v-else-if="dims">
+        <div v-else-if="dims" class="card-body">
           <div class="chain">
             <template v-for="(lv, i) in dims.chain" :key="lv">
               <span :class="['lv', { weak: lv === dims.weakest }]">
@@ -248,7 +250,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
           <p v-if="dims.editable === false" class="tiny hint readonly">
             <b>只读</b>：{{ dims.editable_note }}
           </p>
-        </template>
+        </div>
       </div>
     </template>
 
@@ -260,7 +262,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
           <span class="tiny">断点续跑参数 · 运行期生效</span>
         </div>
         <StateBlock v-if="loading" kind="loading" variant="card" :rows="3" />
-        <template v-else-if="rca">
+        <div v-else-if="rca" class="card-body">
           <p class="tiny hint">
             调查过程中 rcad 被重启/发布打断时，心跳超过<b>孤儿判定阈值</b>的调查会被重新领取，
             rca-agent 从最近完成的节点接着跑；重试达到<b>重试次数上限</b>仍失败则落 failed。
@@ -299,7 +301,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
             <button class="btn ghost sm" :disabled="rcaBusy" @click="fillRcaDefaults">填入默认值</button>
             <button class="btn sm" :disabled="rcaBusy" @click="saveRca">保存</button>
           </div>
-        </template>
+        </div>
       </div>
     </template>
 
@@ -347,10 +349,21 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
 </template>
 
 <style scoped>
-.hint { margin: -6px 0 12px; line-height: 1.65; }
+/* 卡片内容区统一 18px 内边距；表头/单元格与正文左对齐 */
+.card-body { padding: 14px 18px; }
+.card-body.pb-0 { padding-bottom: 0; }
+.card-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px; }
+.card table th, .card table td { padding-left: 18px; padding-right: 18px; }
+.card table td.ta-r .btn + .btn { margin-left: 6px; }
+/* 标题行：标题不折行，右侧说明右对齐并与标题顶对齐（窄屏自然换行） */
+.sec { align-items: flex-start; gap: 16px; }
+.sec h2 { flex: 0 0 auto; line-height: 1.45; }
+.sec > .tiny { text-align: right; line-height: 1.65; }
+.hint { margin: 0 0 12px; line-height: 1.7; }
+.hint:last-child { margin-bottom: 0; }
 .hint code { font-size: 11.5px; padding: 1px 4px; border-radius: 3px; background: var(--surface-2); }
 .hint.readonly { color: var(--text-3); }
-.row-end { display: flex; justify-content: flex-end; margin-top: 10px; }
+.row-end { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .pill { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; }
 .pill.ok { background: var(--ok-bg, var(--surface-2)); color: var(--ok, var(--text)); }
 .pill.off { background: var(--surface-2); color: var(--text-3); }
