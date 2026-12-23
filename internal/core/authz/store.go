@@ -52,7 +52,7 @@ func (s *Store) BindingsFor(ctx context.Context, subjectType, subjectID string) 
 	}
 	defer rows.Close()
 
-	var out []Binding
+	out := []Binding{}
 	for rows.Next() {
 		var b Binding
 		if err := rows.Scan(&b.ID, &b.SubjectType, &b.SubjectID, &b.Role, &b.ScopeType, &b.ScopeID, &b.GrantedBy, &b.GrantedAt); err != nil {
@@ -73,7 +73,7 @@ func (s *Store) ListBindings(ctx context.Context) ([]Binding, error) {
 	}
 	defer rows.Close()
 
-	var out []Binding
+	out := []Binding{}
 	for rows.Next() {
 		var b Binding
 		if err := rows.Scan(&b.ID, &b.SubjectType, &b.SubjectID, &b.Role, &b.ScopeType, &b.ScopeID, &b.GrantedBy, &b.GrantedAt); err != nil {
@@ -144,7 +144,7 @@ func (s *Store) ListTeams(ctx context.Context) ([]*Team, error) {
 	}
 	defer rows.Close()
 
-	var out []*Team
+	out := []*Team{}
 	for rows.Next() {
 		var g Team
 		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Source, &g.Namespaces); err != nil {

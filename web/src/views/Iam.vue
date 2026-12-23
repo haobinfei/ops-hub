@@ -168,8 +168,21 @@ async function loadAccess() {
   accessLoading.value = true;
   accessErr.value = '';
   try {
-    access.value = await api.access();
-    const names = Object.keys(access.value.roles || {});
+    // 后端可能把空数组序列化成 null（Go nil slice）：这里统一归一化，
+    // 避免模板里 access.groups.length / t.members.length / t.namespaces.length 抛
+    // "Cannot read properties of null (reading 'length')"。
+    const d = (await api.access()) || {};
+    const groups = Array.isArray(d.groups) ? d.groups : [];
+    access.value = {
+      roles: d.roles && typeof d.roles === 'object' ? d.roles : {},
+      groups: groups.map((t) => ({
+        ...t,
+        members: Array.isArray(t.members) ? t.members : [],
+        namespaces: Array.isArray(t.namespaces) ? t.namespaces : [],
+      })),
+      bindings: Array.isArray(d.bindings) ? d.bindings : [],
+    };
+    const names = Object.keys(access.value.roles);
     if (!roleId.value && names.length) roleId.value = names[0];
   } catch (e) {
     accessErr.value = e.message || '加载权限失败';
@@ -370,6 +383,7 @@ onMounted(async () => {
 });
 watch(tab, async (t) => {
   if (t === 'users') await loadUsers();
+  if (t === 'teams') await loadAccess();
   if (t === 'roles') {
     await loadUsers();
     await loadAccess();
