@@ -15,6 +15,7 @@ package core
 // **接口层仍是各自判权**（前端藏按钮不是权限边界）。
 
 import (
+	"encoding/json"
 	"net/http"
 	"sort"
 	"time"
@@ -54,7 +55,7 @@ func (s *Server) handleMyIncidents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		nsTeam, err := s.namespaceTeams(r.Context())
+		scopes, err := s.loadTeamScopes(r.Context())
 		if err != nil {
 			logx.Ctx(r.Context()).Error("读取 namespace 归属失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
@@ -64,12 +65,16 @@ func (s *Server) handleMyIncidents(w http.ResponseWriter, r *http.Request) {
 		rows, err := s.db.Query(r.Context(), `
 			SELECT i.id::text, i.anchor_rule_id, i.status, i.opened_at, i.resolved_at,
 			       COALESCE(t.severity, ''),
-			       COALESCE(t.namespaces, '{}'), COALESCE(t.app_ids, '{}'), COALESCE(t.owners, '{}'),
+			       COALESCE(t.namespaces, '[]'::jsonb), COALESCE(t.app_ids, '{}'), COALESCE(t.owners, '{}'),
 			       COALESCE(t.open_tickets, '[]'::jsonb)
 			FROM core_incidents i
 			LEFT JOIN LATERAL (
 			    SELECT MIN(tk.severity) FILTER (WHERE tk.status IN ('open','in_progress')) AS severity,
-			           array_agg(DISTINCT ta.labels->>'namespace') FILTER (WHERE ta.labels->>'namespace' IS NOT NULL) AS namespaces,
+			           -- 带集群维度收集受影响对象：同名 namespace 在不同集群可能归不同团队
+			           jsonb_agg(DISTINCT jsonb_build_object(
+			               'cluster', COALESCE(ta.labels->>'cluster', ''),
+			               'namespace', ta.labels->>'namespace'))
+			             FILTER (WHERE ta.labels->>'namespace' IS NOT NULL) AS namespaces,
 			           array_agg(DISTINCT ta.app_id) FILTER (WHERE ta.app_id <> '') AS app_ids,
 			           array_agg(DISTINCT tk.app_owner) FILTER (WHERE tk.app_owner <> '') AS owners,
 			           -- 还开着的单（id/code/团队）：订阅者的"申请接手"与"看时间线"
@@ -96,20 +101,26 @@ func (s *Server) handleMyIncidents(w http.ResponseWriter, r *http.Request) {
 			var incID, class, status, severity string
 			var openedAt time.Time
 			var resolvedAt *time.Time
-			var namespaces, appIDs, owners []string
+			var nsRaw []byte
+			var appIDs, owners []string
 			var openTickets []byte
 			if err := rows.Scan(&incID, &class, &status, &openedAt, &resolvedAt,
-				&severity, &namespaces, &appIDs, &owners, &openTickets); err != nil {
+				&severity, &nsRaw, &appIDs, &owners, &openTickets); err != nil {
 				// 单行失败不整页失败 —— 但要记日志，
 				// 静默跳过会让人以为"这次故障本来就不关我的事"。
 				logx.Ctx(r.Context()).Warn("扫我的受影响故障失败，该行跳过", "err", err)
 				continue
 			}
-			// 只留下与我团队有关的
-			if IncidentScope(nsTeam, myTeams, namespaces, appIDs, owners) != ScopeMine {
+			var namespaces []clusterNS
+			if err := json.Unmarshal(nsRaw, &namespaces); err != nil {
+				logx.Ctx(r.Context()).Warn("解析受影响 namespace 失败，该行跳过", "err", err, "incident", incID)
 				continue
 			}
-			myAff := MyAffected(nsTeam, myTeams, namespaces, appIDs)
+			// 只留下与我团队有关的
+			if incidentScopeBy(scopes, myTeams, namespaces, appIDs, owners) != ScopeMine {
+				continue
+			}
+			myAff := myAffectedBy(scopes, myTeams, namespaces, appIDs)
 			tid, tcode, tteam, err := pickMyTicket(openTickets, myTeams)
 			if err != nil {
 				// 解析失败与"没我的单"在页面上长得一样（按钮都不显示），

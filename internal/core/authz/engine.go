@@ -121,9 +121,10 @@ func (e *Engine) Resolve(ctx context.Context, s Subject) ([]string, []Scope, err
 	return expand(global), out, nil
 }
 
-// Can 判定「这个主体能不能在 namespace 上做 cap 这件事」。
+// Can 判定「这个主体能不能在 (cluster, namespace) 上做 cap 这件事」。
 // namespace 为空表示全局动作（比如查看审批收件箱本身）。
-func (e *Engine) Can(ctx context.Context, s Subject, cap, namespace string) (bool, error) {
+// 资源作用域按集群划分：先精确匹配 (cluster, namespace)，没有时回退 cluster='*' 的通配行。
+func (e *Engine) Can(ctx context.Context, s Subject, cap, cluster, namespace string) (bool, error) {
 	global, scopes, err := e.Resolve(ctx, s)
 	if err != nil {
 		return false, err
@@ -131,7 +132,7 @@ func (e *Engine) Can(ctx context.Context, s Subject, cap, namespace string) (boo
 	if namespace == "" {
 		return matchScope(global, scopes, "", cap), nil
 	}
-	teamName, err := e.Store.TeamOfNamespace(ctx, namespace)
+	teamName, err := e.Store.TeamOfNamespace(ctx, cluster, namespace)
 	if err != nil {
 		return false, err
 	}

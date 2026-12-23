@@ -125,7 +125,7 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 - 权威位置：`groups` 表；`internal/core/authz/store.go`（团队、namespace 归属）、`internal/auth/teams.go`（成员）
 - 成员多对多：一个人可属多个团队，负责人是成员的一种角色（owner），不是独立字段
 - 来源（`source`）：`manual` 可手工创建并维护成员；`feishu` / `ldap` 由同步写入、界面只读（见 `docs/identity-source.md`）
-- 一个 namespace 只能属于一个团队；没有归属的 namespace 不归任何团队管
+- 资源作用域按集群划分：`(集群, namespace)` 归某个团队；同一集群的同名 namespace 只能属于一个团队，不同集群的同名 namespace 可归不同团队；`cluster='*'` 表示所有集群都生效（存量映射的默认值），精确集群优先于通配
 - 创建是严格语义：同名团队已存在时报错，不覆盖已有团队
 
 ## 调查（RCA）

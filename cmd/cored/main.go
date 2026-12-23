@@ -166,19 +166,29 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 	// 数据库/中间件（postgres/redis）归 platform —— 不该归业务管，
 	// 有专职 DBA 时再拆 data 团队。运维平台自身不在这里（独立于 IT 平台之外）。
 	// 团队负责人不写死在 seed 里，等有真人账号再挂 group_members(role='owner')。
+	//
+	// 资源作用域按 (cluster, namespace) 划分；seed 用 cluster='*'（通配所有集群），
+	// 与存量迁移一致：默认对所有集群生效，需要按集群拆分时在团队页改成具体集群。
+	scopes := func(ns ...string) []authz.TeamNamespace {
+		out := make([]authz.TeamNamespace, 0, len(ns))
+		for _, n := range ns {
+			out = append(out, authz.TeamNamespace{Cluster: "*", Namespace: n})
+		}
+		return out
+	}
 	teams := []authz.Team{
 		{Name: "platform", Description: "K8s/节点/数据库/中间件",
-			Namespaces: []string{"argocd", "ops-hub", "monitoring", "logging", "tracing",
-				"istio-ingress", "cert-manager", "postgres", "redis"}},
+			Namespaces: scopes("argocd", "ops-hub", "monitoring", "logging", "tracing",
+				"istio-ingress", "cert-manager", "postgres", "redis")},
 		{Name: "serving", Description: "serving 主/绿两侧",
-			Namespaces: []string{"serving", "serving-next"}},
+			Namespaces: scopes("serving", "serving-next")},
 	}
 	for _, t := range teams {
 		if err := as.EnsureTeam(ctx, t); err != nil {
 			return err
 		}
 		for _, ns := range t.Namespaces {
-			if err := as.AttachNamespace(ctx, t.Name, ns); err != nil {
+			if err := as.AttachNamespace(ctx, t.Name, ns.Cluster, ns.Namespace); err != nil {
 				return err
 			}
 		}

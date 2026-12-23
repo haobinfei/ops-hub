@@ -37,10 +37,15 @@ func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "查询绑定失败")
 			return
 		}
+		clusters, wildcardNS := s.scopeOptions(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
 			"roles":    s.authz.Roles.All(),
 			"groups":   groups,
 			"bindings": bindings,
+			"scope_options": map[string]any{
+				"clusters":            clusters,
+				"wildcard_namespaces": wildcardNS,
+			},
 		})
 	})(w, r)
 }
@@ -83,7 +88,20 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 }
 
 type nsReq struct {
+	Cluster   string `json:"cluster"` // 集群名；'*' 表示所有集群
 	Namespace string `json:"namespace"`
+}
+
+// validScopePart 资源作用域两段（集群名 / namespace）的轻校验：
+// 非空、无空白、不含路径分隔符（会进 URL 路径）。
+func validScopePart(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	if strings.ContainsAny(s, " \t\r\n/") {
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleAttachNamespace(w http.ResponseWriter, r *http.Request) {
@@ -93,17 +111,23 @@ func (s *Server) handleAttachNamespace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req nsReq
-		if err := readJSON(r, &req); err != nil || strings.TrimSpace(req.Namespace) == "" {
-			writeErr(w, http.StatusBadRequest, "namespace 必填")
+		if err := readJSON(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		req.Cluster = strings.TrimSpace(req.Cluster)
+		req.Namespace = strings.TrimSpace(req.Namespace)
+		if !validScopePart(req.Cluster) || !validScopePart(req.Namespace) {
+			writeErr(w, http.StatusBadRequest, "cluster 和 namespace 必填，且不能含空白或 /")
 			return
 		}
 		gid := r.PathValue("id")
-		if err := s.groups.AttachNamespace(r.Context(), gid, req.Namespace); err != nil {
+		if err := s.groups.AttachNamespace(r.Context(), gid, req.Cluster, req.Namespace); err != nil {
 			writeErr(w, http.StatusInternalServerError, "挂载失败")
 			return
 		}
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "team.attach_ns", "team", gid,
-			map[string]any{"namespace": req.Namespace})
+			map[string]any{"cluster": req.Cluster, "namespace": req.Namespace})
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})(w, r)
 }
@@ -114,13 +138,18 @@ func (s *Server) handleDetachNamespace(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "缺少能力 "+authz.IAMManage)
 			return
 		}
+		cluster := r.PathValue("cluster")
 		ns := r.PathValue("ns")
-		if err := s.groups.DetachNamespace(r.Context(), ns); err != nil {
+		if !validScopePart(cluster) || !validScopePart(ns) {
+			writeErr(w, http.StatusBadRequest, "cluster 和 namespace 非法")
+			return
+		}
+		if err := s.groups.DetachNamespace(r.Context(), cluster, ns); err != nil {
 			writeErr(w, http.StatusInternalServerError, "解除失败")
 			return
 		}
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "team.detach_ns", "team",
-			r.PathValue("id"), map[string]any{"namespace": ns})
+			r.PathValue("id"), map[string]any{"cluster": cluster, "namespace": ns})
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})(w, r)
 }

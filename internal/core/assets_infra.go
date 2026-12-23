@@ -29,6 +29,7 @@ type Middleware struct {
 	Kind      string `json:"kind"` // postgresql / mysql / redis
 	Name      string `json:"name"` // 显示名（对应到 Pod 用 pod 名，否则用抓取地址）
 	Instance  string `json:"-"`    // exporter 抓取地址（instance 标签），指标回填按它匹配
+	Cluster   string `json:"cluster"`
 	Namespace string `json:"namespace"`
 	Team      string `json:"team"`
 	Up        bool   `json:"up"`
@@ -99,17 +100,21 @@ func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
-	nsTeam, _ := s.namespaceTeams(ctx)
-	// pod 名 → namespace，用来给不带 pod 标签的 exporter 实例补归属。
+	scopes, _ := s.loadTeamScopes(ctx)
+	// pod 名 → (cluster, namespace)，用来给不带 pod 标签的 exporter 实例补归属。
 	// 不按 namespace 扫 pod 当实例清单 —— postgres ns 里还有 nats、exporter 等，
 	// 那样会把它们误当成 PG（实测踩过：nats-0 被识别成 postgresql）。
 	// 注意不能靠 kube_pod_info 的 pod_ip 反查：同一 Pod 在指标里会带多条互相冲突的
 	// pod_ip（实测 10.90.0.126 和 10.90.0.45 都指向 kube-state-metrics）。
-	podNS := map[string]string{}
-	if pods, err := s.vm.query(ctx, `count by (namespace, pod) (kube_pod_info)`); err == nil {
+	// 同名 pod 可能在不同集群各有一个，所以每个 pod 名挂一组 (cluster, namespace)。
+	type podPlace struct{ pod, cluster, namespace string }
+	podNS := map[string][]podPlace{}
+	if pods, err := s.vm.query(ctx, `count by (cluster, namespace, pod) (kube_pod_info)`); err == nil {
 		for _, x := range pods {
 			if pod := x.Metric["pod"]; pod != "" {
-				podNS[pod] = x.Metric["namespace"]
+				podNS[pod] = append(podNS[pod], podPlace{
+					pod: pod, cluster: x.Metric["cluster"], namespace: x.Metric["namespace"],
+				})
 			}
 		}
 	}
@@ -129,11 +134,13 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 			if inst == "" {
 				continue
 			}
-			key := kind + "/" + inst
+			// 不同集群可能撞出相同的实例地址，key 必须带 cluster，否则会被当成同一个实例去重
+			instCluster := strings.TrimSpace(x.Metric["cluster"])
+			key := kind + "/" + instCluster + "/" + inst
 			if _, ok := byKey[key]; ok {
 				continue
 			}
-			m := &Middleware{Kind: kind, Name: inst, Instance: inst, Up: x.Value >= 1}
+			m := &Middleware{Kind: kind, Name: inst, Instance: inst, Cluster: instCluster, Up: x.Value >= 1}
 			// 抓取目标自带的 namespace / pod 标签最可靠（VMServiceScrape/VMPodScrape
 			// 把 Pod 上的标签带到指标里）；没有 pod 标签时才退回按 instance 里的
 			// pod 名反查 kube_pod_info。
@@ -141,15 +148,30 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 				ns := strings.TrimSpace(x.Metric["namespace"])
 				m.Name = pod
 				m.Namespace = ns
-				m.Team = nsTeam[ns]
+				m.Team = scopes.TeamOf(m.Cluster, ns)
 			} else {
-				for pod, ns := range podNS {
-					if strings.Contains(inst, pod) {
-						m.Namespace = ns
-						m.Team = nsTeam[ns]
-						m.Name = pod // 显示 pod 名比 ip:port 好认
-						break
+				// 优先选同集群的 pod（跨集群同名 pod 很常见）；找不到同集群的再退到任意集群
+				var picked podPlace
+				found := false
+				for pod, places := range podNS {
+					if !strings.Contains(inst, pod) {
+						continue
 					}
+					for _, pl := range places {
+						if pl.cluster == instCluster {
+							picked, found = pl, true
+							break
+						}
+						if !found {
+							picked, found = pl, true
+						}
+					}
+				}
+				if found {
+					m.Name = picked.pod
+					m.Cluster = picked.cluster
+					m.Namespace = picked.namespace
+					m.Team = scopes.TeamOf(picked.cluster, picked.namespace)
 				}
 			}
 			byKey[key] = m

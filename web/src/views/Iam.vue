@@ -20,57 +20,33 @@ const tab = computed(() => route.params.tab || 'users');
 const origin = window.location.origin;
 
 
-// ---------- 团队（core ListTeams：成员 + namespace 归属） ----------
+// ---------- 团队（core ListTeams：成员 + (集群, namespace) 归属） ----------
 // 团队与角色共用一次 loadAccess：accessLoading / accessErr 也是两处共用
-// 每个团队一份「加成员」输入状态，避免两个团队块共用同一输入框
+// 每个团队一份「加成员 / 挂资源作用域」输入状态，避免多个团队块共用同一选择框
 const teamInputs = reactive({});
-let memberSearchTimer = null;
 
 function inputOf(team) {
   if (!teamInputs[team.id]) {
-    teamInputs[team.id] = { query: '', candidates: [], role: 'member', pickedId: '' };
+    teamInputs[team.id] = { userId: '', role: 'member', cluster: '', namespace: '' };
   }
   return teamInputs[team.id];
 }
 
-// 输入防抖搜用户（email/name），不按 uuid 找人
-function onMemberQuery(team) {
-  const inp = inputOf(team);
-  clearTimeout(memberSearchTimer);
-  const q = inp.query.trim();
-  if (!q) {
-    inp.candidates = [];
-    return;
-  }
-  const teamId = team.id;
-  memberSearchTimer = setTimeout(async () => {
-    try {
-      const d = await api.searchUsers(q);
-      if (teamInputs[teamId]) teamInputs[teamId].candidates = d.users || [];
-    } catch (e) {
-      if (teamInputs[teamId]) teamInputs[teamId].candidates = [];
-    }
-  }, 250);
-}
-
-function pickMember(team, u) {
-  const inp = inputOf(team);
-  inp.pickedId = u.id;
-  inp.query = u.email;
-  inp.candidates = [];
+// 可选成员：还没在这个团队里的人（下拉选择，不再手输搜索）
+function availableUsers(team) {
+  const ids = new Set((team.members || []).map((m) => m.user_id));
+  return (users.value || []).filter((u) => !ids.has(u.id));
 }
 
 async function submitAddMember(team) {
   const inp = inputOf(team);
-  if (!inp.pickedId) {
-    toast('先在输入框里选一个用户', 'bad');
+  if (!inp.userId) {
+    toast('先在下拉里选一个用户', 'bad');
     return;
   }
   try {
-    await api.addTeamMember(team.id, inp.pickedId, inp.role);
-    inp.pickedId = '';
-    inp.query = '';
-    inp.candidates = [];
+    await api.addTeamMember(team.id, inp.userId, inp.role);
+    inp.userId = '';
     await loadAccess();
     toast('已添加成员');
   } catch (e) {
@@ -189,12 +165,11 @@ async function resetPassword(u) {
 }
 
 // ---------- 权限（core） ----------
-const access = ref({ roles: {}, groups: [], bindings: [] });
+const access = ref({ roles: {}, groups: [], bindings: [], scopeClusters: [], wildcardNamespaces: [] });
 const accessLoading = ref(false);
 const accessErr = ref('');
 const roleId = ref('');
 const newBinding = ref(null);
-const nsDraft = reactive({});
 
 async function loadAccess() {
   accessLoading.value = true;
@@ -205,6 +180,7 @@ async function loadAccess() {
     // "Cannot read properties of null (reading 'length')"。
     const d = (await api.access()) || {};
     const groups = Array.isArray(d.groups) ? d.groups : [];
+    const clusters = Array.isArray(d.scope_options?.clusters) ? d.scope_options.clusters : [];
     access.value = {
       roles: d.roles && typeof d.roles === 'object' ? d.roles : {},
       groups: groups.map((t) => ({
@@ -213,6 +189,13 @@ async function loadAccess() {
         namespaces: Array.isArray(t.namespaces) ? t.namespaces : [],
       })),
       bindings: Array.isArray(d.bindings) ? d.bindings : [],
+      scopeClusters: clusters.map((c) => ({
+        ...c,
+        namespaces: Array.isArray(c.namespaces) ? c.namespaces : [],
+      })),
+      wildcardNamespaces: Array.isArray(d.scope_options?.wildcard_namespaces)
+        ? d.scope_options.wildcard_namespaces
+        : [],
     };
     const names = Object.keys(access.value.roles);
     if (!roleId.value && names.length) roleId.value = names[0];
@@ -220,6 +203,46 @@ async function loadAccess() {
     accessErr.value = e.message || '加载权限失败';
   } finally {
     accessLoading.value = false;
+  }
+}
+
+// 资源作用域下拉：集群 → 命名空间。
+// '*' 是所有集群（命名空间取全集群并集）；已挂载的集群/命名空间也要留在选项里
+// （指标后端不可用或 namespace 已不存在时，管理员仍能看到并解除它）。
+function clusterChoices(team) {
+  const set = new Set((access.value.scopeClusters || []).map((c) => c.cluster));
+  for (const sc of team?.namespaces || []) {
+    if (sc.cluster) set.add(sc.cluster);
+  }
+  return [...set].sort();
+}
+
+function namespaceChoices(team, cluster) {
+  if (!cluster) return [];
+  const set = new Set();
+  if (cluster === '*') {
+    for (const c of access.value.scopeClusters || []) {
+      for (const n of c.namespaces || []) set.add(n);
+    }
+    for (const n of access.value.wildcardNamespaces || []) set.add(n);
+    for (const sc of team?.namespaces || []) {
+      if (sc.cluster === '*') set.add(sc.namespace);
+    }
+  } else {
+    const hit = (access.value.scopeClusters || []).find((c) => c.cluster === cluster);
+    for (const n of hit?.namespaces || []) set.add(n);
+    for (const sc of team?.namespaces || []) {
+      if (sc.cluster === cluster) set.add(sc.namespace);
+    }
+  }
+  return [...set].sort();
+}
+
+// 切换集群时，已选 namespace 不在新集群的选项里就清空，避免提交出「集群 A + 集群 B 的 ns」
+function onClusterChange(team) {
+  const inp = inputOf(team);
+  if (!namespaceChoices(team, inp.cluster).includes(inp.namespace)) {
+    inp.namespace = '';
   }
 }
 
@@ -266,21 +289,25 @@ async function removeBinding(b) {
 }
 
 async function attachNs(team) {
-  const ns = (nsDraft[team.name] || '').trim();
-  if (!ns) return;
+  const inp = inputOf(team);
+  if (!inp.cluster || !inp.namespace) {
+    toast('先选集群和命名空间', 'bad');
+    return;
+  }
+  const { cluster, namespace } = inp;
   try {
-    await api.attachNamespace(team.name, ns);
-    nsDraft[team.name] = '';
+    await api.attachNamespace(team.name, cluster, namespace);
+    inp.namespace = '';
     await loadAccess();
-    toast(`已把 ${ns} 挂到团队 ${team.name}`);
+    toast(`已把 ${cluster} / ${namespace} 挂到团队 ${team.name}`);
   } catch (e) {
     toast(e.message || '挂载失败', 'bad');
   }
 }
 
-async function detachNs(team, ns) {
+async function detachNs(team, sc) {
   try {
-    await api.detachNamespace(team.name, ns);
+    await api.detachNamespace(team.name, sc.cluster, sc.namespace);
     await loadAccess();
   } catch (e) {
     toast(e.message || '解除失败', 'bad');
@@ -408,14 +435,20 @@ function openBinding() {
 
 onMounted(async () => {
   if (tab.value === 'users' || tab.value === 'roles') await loadUsers();
-  if (tab.value === 'teams') await loadAccess();
+  if (tab.value === 'teams') {
+    await loadUsers();
+    await loadAccess();
+  }
   if (tab.value === 'roles') await loadAccess();
   if (tab.value === 'clients') await loadClients();
   if (tab.value === 'log') await loadAudit();
 });
 watch(tab, async (t) => {
   if (t === 'users') await loadUsers();
-  if (t === 'teams') await loadAccess();
+  if (t === 'teams') {
+    await loadUsers();
+    await loadAccess();
+  }
   if (t === 'roles') {
     await loadUsers();
     await loadAccess();
@@ -569,43 +602,47 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
               <div v-if="!t.members.length" class="tiny member-none">还没有成员</div>
             </div>
 
-            <!-- 加成员：按 email/name 搜索（每个团队独立输入） -->
+            <!-- 加成员：下拉选择用户（每个团队独立选择框） -->
             <div class="team-add">
-              <div class="team-search">
-                <input v-model="inputOf(t).query" :id="'team-member-search-' + t.id"
-                       name="team-member-search" autocomplete="off" class="input team-search-input"
-                       placeholder="输入姓名或邮箱搜索用户…" @input="onMemberQuery(t)" />
-                <div v-if="inputOf(t).candidates.length" class="member-dropdown">
-                  <div v-for="u in inputOf(t).candidates" :key="u.id" class="member-option"
-                       @click="pickMember(t, u)">
-                    <span class="avatar avatar-sm">{{ (u.name || u.email).charAt(0) }}</span>
-                    <span class="fw-5">{{ u.name || u.email }}</span>
-                    <span class="mono c-3 fs-12">{{ u.email }}</span>
-                  </div>
-                </div>
-              </div>
+              <select v-model="inputOf(t).userId" :id="'team-member-select-' + t.id"
+                      name="team-member-select" aria-label="选择要添加的成员" class="sel team-select">
+                <option value="" disabled>选择成员…</option>
+                <option v-for="u in availableUsers(t)" :key="u.id" :value="u.id">
+                  {{ u.name || u.email }}（{{ u.email }}）
+                </option>
+              </select>
               <select v-model="inputOf(t).role" :id="'team-add-role-' + t.id" name="team-add-role"
                       aria-label="新成员角色" class="sel sel-add">
                 <option value="member">成员</option>
                 <option value="owner">负责人</option>
               </select>
-              <button class="btn" :disabled="!inputOf(t).pickedId"
+              <button class="btn" :disabled="!inputOf(t).userId"
                       @click="submitAddMember(t)">加成员</button>
             </div>
 
-            <!-- 资源作用域（namespace 归属） -->
+            <!-- 资源作用域（集群 + 命名空间归属） -->
             <div class="ns-block">
-              <div class="tiny mb-6">资源作用域（命名空间）</div>
+              <div class="tiny mb-6">资源作用域（集群 + 命名空间）</div>
               <div v-if="t.namespaces.length" class="ns-list">
-                <span v-for="ns in t.namespaces" :key="ns" class="capchip ns-chip"
-                      :title="'点击解除'" @click="detachNs(t, ns)">{{ ns }} ×</span>
+                <span v-for="sc in t.namespaces" :key="sc.cluster + '/' + sc.namespace"
+                      class="capchip ns-chip"
+                      :title="'点击解除'" @click="detachNs(t, sc)">{{ sc.cluster }} / {{ sc.namespace }} ×</span>
               </div>
               <div v-else class="tiny c-3">尚未挂载命名空间</div>
               <div class="ns-add">
-                <input v-model="nsDraft[t.name]" :id="'team-namespace-' + t.id" name="team-namespace"
-                       autocomplete="off" class="input ns-input" placeholder="namespace，如 serving"
-                       @keyup.enter="attachNs(t)" />
-                <button class="btn ghost sm" @click="attachNs(t)">挂载</button>
+                <select v-model="inputOf(t).cluster" :id="'team-cluster-' + t.id" name="team-cluster"
+                        aria-label="选择集群" class="sel ns-select" @change="onClusterChange(t)">
+                  <option value="" disabled>选择集群…</option>
+                  <option value="*">所有集群（*）</option>
+                  <option v-for="c in clusterChoices(t)" :key="c" :value="c">{{ c }}</option>
+                </select>
+                <select v-model="inputOf(t).namespace" :id="'team-namespace-' + t.id" name="team-namespace"
+                        aria-label="选择命名空间" class="sel ns-select" :disabled="!inputOf(t).cluster">
+                  <option value="" disabled>选择命名空间…</option>
+                  <option v-for="ns in namespaceChoices(t, inputOf(t).cluster)" :key="ns" :value="ns">{{ ns }}</option>
+                </select>
+                <button class="btn ghost sm" :disabled="!inputOf(t).cluster || !inputOf(t).namespace"
+                        @click="attachNs(t)">挂载</button>
               </div>
             </div>
           </div>
@@ -990,45 +1027,21 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
 .sel-role { width: 96px; height: 30px; font-size: 13px; }
 .sel-add { width: 96px; }
 
-.team-add { display: flex; gap: 10px; align-items: flex-start; }
-.team-search { flex: 1; position: relative; }
-.team-search-input { width: 100%; }
+.team-add { display: flex; gap: 10px; align-items: center; }
+.team-select { flex: 1; min-width: 0; }
 
 /* 资源作用域 */
 .ns-block { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border-2); }
 .ns-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .ns-chip { cursor: pointer; }
-.ns-add { display: flex; gap: 6px; margin-top: 6px; }
-.ns-input { flex: 1; }
+.ns-add { display: flex; gap: 6px; margin-top: 6px; align-items: center; }
+.ns-select { flex: 1; min-width: 0; }
 
 /* 应用接入：issuer 三行、回调地址会被长 URL 撑开 */
 .issuer { font-size: 11px; line-height: 1.95; margin-top: 8px; color: var(--text-2); }
 .redirect { font-size: 11px; word-break: break-all; max-width: 260px; }
 .scopes .capchip { margin: 0 4px 4px 0; }
 .note-pad { padding: 10px 16px; }
-
-.member-dropdown {
-  position: absolute;
-  top: 36px;
-  left: 0;
-  right: 0;
-  background: var(--bg-1, var(--surface));
-  border: 1px solid var(--border-2);
-  border-radius: var(--r-sm);
-  box-shadow: var(--sh-md);
-  z-index: 10;
-  max-height: 240px;
-  overflow-y: auto;
-}
-.member-option {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  cursor: pointer;
-  font-size: 13px;
-}
-.member-option:hover { background: var(--surface-2); }
 
 /* 无权限占位 */
 .np-title { font-size: 13px; font-weight: 500; }

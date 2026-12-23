@@ -37,6 +37,7 @@ const (
 //
 // 输入是这次故障**受影响对象的 namespace / app_id 集合**，以及
 // namespace→团队 的归属映射与 app 的 owner 值。
+// 这是不带集群维度的兼容入口（按通配逻辑查）；带集群的路径走 incidentScopeBy。
 //
 // 判定顺序有意如此：
 //  1. namespace 命中我的团队 → mine（最硬的依据，见 PRD 02 §0 #3）
@@ -48,6 +49,15 @@ const (
 // 那会让 "serving" 和 "serving-test" 互相串台 —— 研发看到别人的故障，
 // 或者看不到自己的。做成精确匹配 + 显式列出所有依据，错了能查。
 func IncidentScope(nsTeam map[string]string, myTeams []string, namespaces, appIDs, owners []string) string {
+	pairs := make([]clusterNS, 0, len(namespaces))
+	for _, ns := range namespaces {
+		pairs = append(pairs, clusterNS{Namespace: ns})
+	}
+	return incidentScopeBy(teamScopes{wild: nsTeam}, myTeams, pairs, appIDs, owners)
+}
+
+// incidentScopeBy 是带集群维度的 IncidentScope：按 (cluster, namespace) 查归属。
+func incidentScopeBy(sc teamScopes, myTeams []string, namespaces []clusterNS, appIDs, owners []string) string {
 	mine := toSet(myTeams)
 	if len(mine) == 0 {
 		// 我不属于任何团队 → 什么都看不到。
@@ -55,7 +65,7 @@ func IncidentScope(nsTeam map[string]string, myTeams []string, namespaces, appID
 		return ScopeOther
 	}
 	for _, ns := range namespaces {
-		if mine[nsTeam[ns]] {
+		if ns.Namespace != "" && mine[sc.TeamOf(ns.Cluster, ns.Namespace)] {
 			return ScopeMine
 		}
 	}
@@ -176,14 +186,23 @@ type AffectedItem struct {
 // 跑过去发现不是 —— 这正是"通知一次故障影响 10 个 app"最容易被误解的地方。
 // 按 kind → value 稳定排序，让同一个实例每次渲染顺序一致。
 func MyAffected(nsTeam map[string]string, myTeams []string, namespaces, appIDs []string) []AffectedItem {
+	pairs := make([]clusterNS, 0, len(namespaces))
+	for _, ns := range namespaces {
+		pairs = append(pairs, clusterNS{Namespace: ns})
+	}
+	return myAffectedBy(teamScopes{wild: nsTeam}, myTeams, pairs, appIDs)
+}
+
+// myAffectedBy 是带集群维度的 MyAffected。
+func myAffectedBy(sc teamScopes, myTeams []string, namespaces []clusterNS, appIDs []string) []AffectedItem {
 	mine := toSet(myTeams)
 	if len(mine) == 0 {
 		return []AffectedItem{}
 	}
 	out := make([]AffectedItem, 0, 4)
 	for _, ns := range namespaces {
-		if ns != "" && mine[nsTeam[ns]] {
-			out = append(out, AffectedItem{Kind: "namespace", Value: ns})
+		if ns.Namespace != "" && mine[sc.TeamOf(ns.Cluster, ns.Namespace)] {
+			out = append(out, AffectedItem{Kind: "namespace", Value: ns.Namespace})
 		}
 	}
 	for _, a := range appIDs {

@@ -19,15 +19,22 @@ type Binding struct {
 	GrantedAt   string `json:"granted_at"`
 }
 
+// TeamNamespace 团队的资源作用域：某个集群下的某个 namespace。
+// Cluster 为 "*" 表示通配所有集群（存量数据迁移而来，也用于跨集群统一管理的资源）。
+type TeamNamespace struct {
+	Cluster   string `json:"cluster"`
+	Namespace string `json:"namespace"`
+}
+
 // Team 团队。团队概念已消掉：团队（groups 表）是唯一身份，
-// 它既管成员（group_members）又管资源作用域（core_team_ns.team_name）。
+// 它既管成员（group_members）又管资源作用域（core_team_ns）。
 type Team struct {
-	ID          string       `json:"id"`   // groups.id 的 uuid 字符串
-	Name        string       `json:"name"` // groups.name，如 serving/platform
-	Description string       `json:"description"`
-	Source      string       `json:"source"` // manual / feishu / ldap
-	Namespaces  []string     `json:"namespaces"`
-	Members     []TeamMember `json:"members"`
+	ID          string          `json:"id"`   // groups.id 的 uuid 字符串
+	Name        string          `json:"name"` // groups.name，如 serving/platform
+	Description string          `json:"description"`
+	Source      string          `json:"source"` // manual / feishu / ldap
+	Namespaces  []TeamNamespace `json:"namespaces"`
+	Members     []TeamMember    `json:"members"`
 }
 
 // TeamMember 团队成员（负责人是 role=owner 的成员）。
@@ -133,12 +140,8 @@ func (s *Store) DeleteBinding(ctx context.Context, id string) error {
 
 func (s *Store) ListTeams(ctx context.Context) ([]*Team, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT g.id::text, g.name, g.description, coalesce(g.source,'manual'),
-		       coalesce(array_agg(n.namespace) FILTER (WHERE n.namespace IS NOT NULL), '{}')
-		FROM groups g
-		LEFT JOIN core_team_ns n ON n.team_name = g.name
-		GROUP BY g.id, g.name, g.description, g.source
-		ORDER BY g.name`)
+		SELECT id::text, name, description, coalesce(source,'manual')
+		FROM groups ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -147,10 +150,11 @@ func (s *Store) ListTeams(ctx context.Context) ([]*Team, error) {
 	out := []*Team{}
 	for rows.Next() {
 		var g Team
-		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Source, &g.Namespaces); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Source); err != nil {
 			return nil, err
 		}
 		g.Members = []TeamMember{}
+		g.Namespaces = []TeamNamespace{}
 		out = append(out, &g)
 	}
 	if err := rows.Err(); err != nil {
@@ -160,8 +164,29 @@ func (s *Store) ListTeams(ctx context.Context) ([]*Team, error) {
 		if err := s.teamMembers(ctx, t); err != nil {
 			return nil, err
 		}
+		if err := s.teamNamespaces(ctx, t); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
+}
+
+func (s *Store) teamNamespaces(ctx context.Context, t *Team) error {
+	rows, err := s.pool.Query(ctx, `
+		SELECT cluster, namespace FROM core_team_ns
+		WHERE team_name = $1 ORDER BY cluster, namespace`, t.Name)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sc TeamNamespace
+		if err := rows.Scan(&sc.Cluster, &sc.Namespace); err != nil {
+			return err
+		}
+		t.Namespaces = append(t.Namespaces, sc)
+	}
+	return rows.Err()
 }
 
 func (s *Store) teamMembers(ctx context.Context, t *Team) error {
@@ -226,39 +251,39 @@ func (s *Store) TeamByName(ctx context.Context, name string) (*Team, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT namespace FROM core_team_ns WHERE team_name = $1`, name)
-	if err != nil {
+	t.Namespaces = []TeamNamespace{}
+	if err := s.teamNamespaces(ctx, &t); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var ns string
-		if err := rows.Scan(&ns); err != nil {
-			return nil, err
-		}
-		t.Namespaces = append(t.Namespaces, ns)
-	}
-	return &t, rows.Err()
+	return &t, nil
 }
 
-// AttachNamespace 把一个 namespace 挂到团队上。
-// namespace 是主键，一个 ns 只能属于一个团队。
-func (s *Store) AttachNamespace(ctx context.Context, teamName, namespace string) error {
+// AttachNamespace 把一个 (集群, namespace) 挂到团队上。
+// (cluster, namespace) 是主键：同一集群的同名 namespace 只能属于一个团队；
+// 不同集群的同名 namespace 可以归不同团队；cluster='*' 表示通配所有集群。
+func (s *Store) AttachNamespace(ctx context.Context, teamName, cluster, namespace string) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO core_team_ns (namespace, team_name) VALUES ($1,$2)
-		ON CONFLICT (namespace) DO UPDATE SET team_name = $2`, namespace, teamName)
+		INSERT INTO core_team_ns (cluster, namespace, team_name) VALUES ($1,$2,$3)
+		ON CONFLICT (cluster, namespace) DO UPDATE SET team_name = EXCLUDED.team_name`,
+		cluster, namespace, teamName)
 	return err
 }
 
-func (s *Store) DetachNamespace(ctx context.Context, namespace string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM core_team_ns WHERE namespace = $1`, namespace)
+func (s *Store) DetachNamespace(ctx context.Context, cluster, namespace string) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM core_team_ns WHERE cluster = $1 AND namespace = $2`, cluster, namespace)
 	return err
 }
 
-// TeamOfNamespace 查一个 namespace 属于哪个团队；没有归属返回空串。
-func (s *Store) TeamOfNamespace(ctx context.Context, namespace string) (string, error) {
+// TeamOfNamespace 查一个 (集群, namespace) 属于哪个团队；没有归属返回空串。
+// 精确的 (cluster, namespace) 优先于 cluster='*' 的通配行。
+func (s *Store) TeamOfNamespace(ctx context.Context, cluster, namespace string) (string, error) {
 	var g string
-	err := s.pool.QueryRow(ctx, `SELECT team_name FROM core_team_ns WHERE namespace = $1`, namespace).Scan(&g)
+	err := s.pool.QueryRow(ctx, `
+		SELECT team_name FROM core_team_ns
+		WHERE namespace = $2 AND cluster IN ($1, '*')
+		ORDER BY (cluster = $1) DESC
+		LIMIT 1`, cluster, namespace).Scan(&g)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

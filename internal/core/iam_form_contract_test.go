@@ -22,8 +22,9 @@ func TestTeamPageFormControlsHaveIdOrName(t *testing.T) {
 	src := string(raw)
 	for _, want := range []string{
 		`name="team-member-role"`,
-		`name="team-member-search"`,
+		`name="team-member-select"`,
 		`name="team-add-role"`,
+		`name="team-cluster"`,
 		`name="team-namespace"`,
 		`id="team-name"`,
 		`name="team-name"`,
@@ -37,8 +38,9 @@ func TestTeamPageFormControlsHaveIdOrName(t *testing.T) {
 	// 每个带 class 的团队页控件同时应有动态 id
 	for _, want := range []string{
 		`:id="'team-member-role-'`,
-		`:id="'team-member-search-'`,
+		`:id="'team-member-select-'`,
 		`:id="'team-add-role-'`,
+		`:id="'team-cluster-'`,
 		`:id="'team-namespace-'`,
 	} {
 		if !strings.Contains(src, want) {
@@ -78,7 +80,8 @@ func TestTeamPageHandlesEmptyArrays(t *testing.T) {
 		"Array.isArray(t.members) ? t.members : []",
 		"Array.isArray(t.namespaces) ? t.namespaces : []",
 		"Array.isArray(d.bindings) ? d.bindings : []",
-		"if (t === 'teams') await loadAccess();",
+		"if (t === 'teams') {",
+		"await loadAccess();",
 	} {
 		if !strings.Contains(vue, want) {
 			t.Errorf("Iam.vue 缺少 %q —— 团队页仍可能在空数组/切换页签时报 null.length", want)

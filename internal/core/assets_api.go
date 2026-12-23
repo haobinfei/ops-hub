@@ -38,6 +38,8 @@ type Asset struct {
 	OpenTickets  int     `json:"open_tickets"`
 	// Cataloged 是否带 catalog 身份（没带的算「未纳管」）
 	Cataloged bool `json:"cataloged"`
+	// scopes 是内部的 (cluster, namespace) 列表，只用于查团队归属，不出 JSON
+	scopes []clusterNS
 }
 
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
@@ -104,9 +106,9 @@ func (s *Server) collectAssets(ctx context.Context) ([]Asset, error) {
 		return a
 	}
 
-	// 1) catalog 身份 + namespace 分布
+	// 1) catalog 身份 + namespace 分布（带 cluster：同名 namespace 跨集群归属可能不同）
 	// 只取打了 app-id 的 deployment：没打标签的不是"资产"，进未纳管
-	ids, err := s.vm.query(ctx, `count by (label_platform_io_app_id, label_platform_io_owner, label_platform_io_tier, namespace) (kube_deployment_labels{label_platform_io_app_id!=""})`)
+	ids, err := s.vm.query(ctx, `count by (label_platform_io_app_id, label_platform_io_owner, label_platform_io_tier, cluster, namespace) (kube_deployment_labels{label_platform_io_app_id!=""})`)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +127,7 @@ func (s *Server) collectAssets(ctx context.Context) ([]Asset, error) {
 		}
 		if ns := x.Metric["namespace"]; ns != "" {
 			a.Namespaces = appendUnique(a.Namespaces, ns)
+			a.scopes = append(a.scopes, clusterNS{Cluster: x.Metric["cluster"], Namespace: ns})
 		}
 	}
 
@@ -137,14 +140,14 @@ func (s *Server) collectAssets(ctx context.Context) ([]Asset, error) {
 		logx.Error("查询副本状态失败（降级为空）", "err", err)
 	}
 
-	// 3) 团队归属：namespace → team
-	nsTeam, err := s.namespaceTeams(ctx)
+	// 3) 团队归属：(cluster, namespace) → team
+	scopes, err := s.loadTeamScopes(ctx)
 	if err != nil {
 		logx.Error("查询 namespace 归属失败（降级为空）", "err", err)
 	} else {
 		for _, a := range byID {
-			for _, ns := range a.Namespaces {
-				if t, ok := nsTeam[ns]; ok {
+			for _, sc := range a.scopes {
+				if t := scopes.TeamOf(sc.Cluster, sc.Namespace); t != "" {
 					a.Teams = appendUnique(a.Teams, t)
 				}
 			}
@@ -194,23 +197,7 @@ func (s *Server) fillPods(ctx context.Context, byID map[string]*Asset) error {
 	return nil
 }
 
-// namespaceTeams 查 namespace → 团队名。
-func (s *Server) namespaceTeams(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.Query(ctx, `SELECT namespace, team_name FROM core_team_ns`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var ns, team string
-		if err := rows.Scan(&ns, &team); err != nil {
-			return nil, err
-		}
-		out[ns] = team
-	}
-	return out, rows.Err()
-}
+// namespaceTeams 已移到 team_scope.go 的 loadTeamScopes（按 (cluster, namespace) 查归属）。
 
 // fillCounts 补在响告警数与未关闭工单数（都按 app_id 聚合）。
 func (s *Server) fillCounts(ctx context.Context, byID map[string]*Asset) error {
