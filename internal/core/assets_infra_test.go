@@ -9,20 +9,6 @@ import (
 	"testing"
 )
 
-func TestInstanceHost(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"10.90.0.45:9121", "10.90.0.45"},
-		{"[fd00::1]:9104", "fd00::1"},
-		{"mysqld-exporter-abc", "mysqld-exporter-abc"},
-		{" 10.0.0.1 ", "10.0.0.1"},
-	}
-	for _, c := range cases {
-		if got := instanceHost(c.in); got != c.want {
-			t.Errorf("instanceHost(%q)=%q，期望 %q", c.in, got, c.want)
-		}
-	}
-}
-
 // MySQL 中间件要能被 mysql_up 发现，且数据量/连接数/上限按 instance 回填。
 func TestFillMySQLMetrics(t *testing.T) {
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

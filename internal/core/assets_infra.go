@@ -11,7 +11,6 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -101,23 +100,16 @@ func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 	nsTeam, _ := s.namespaceTeams(ctx)
-	// 抓取目标 → namespace，用来给 exporter 的实例补归属。
+	// pod 名 → namespace，用来给不带 pod 标签的 exporter 实例补归属。
 	// 不按 namespace 扫 pod 当实例清单 —— postgres ns 里还有 nats、exporter 等，
 	// 那样会把它们误当成 PG（实测踩过：nats-0 被识别成 postgresql）。
-	// 两种形态都要认：VMServiceScrape 抓的是 Pod IP:port（如 10.90.0.45:9121），
-	// 另一些 exporter 的 instance 直接就是 pod DNS/名字。
+	// 注意不能靠 kube_pod_info 的 pod_ip 反查：同一 Pod 在指标里会带多条互相冲突的
+	// pod_ip（实测 10.90.0.126 和 10.90.0.45 都指向 kube-state-metrics）。
 	podNS := map[string]string{}
-	podByIP := map[string]string{}
-	if pods, err := s.vm.query(ctx, `count by (namespace, pod, pod_ip) (kube_pod_info)`); err == nil {
+	if pods, err := s.vm.query(ctx, `count by (namespace, pod) (kube_pod_info)`); err == nil {
 		for _, x := range pods {
-			pod := x.Metric["pod"]
-			if pod == "" {
-				continue
-			}
-			ns := x.Metric["namespace"]
-			podNS[pod] = ns
-			if ip := strings.TrimSpace(x.Metric["pod_ip"]); ip != "" {
-				podByIP[ip] = pod
+			if pod := x.Metric["pod"]; pod != "" {
+				podNS[pod] = x.Metric["namespace"]
 			}
 		}
 	}
@@ -142,24 +134,23 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 				continue
 			}
 			m := &Middleware{Kind: kind, Name: inst, Instance: inst, Up: x.Value >= 1}
-			// 用 instance 里的 pod 名/IP 反查 namespace → team
-			matched := ""
-			for pod := range podNS {
-				if strings.Contains(inst, pod) {
-					matched = pod
-					break
-				}
-			}
-			if matched == "" {
-				if host := instanceHost(inst); host != "" {
-					matched = podByIP[host]
-				}
-			}
-			if matched != "" {
-				ns := podNS[matched]
+			// 抓取目标自带的 namespace / pod 标签最可靠（VMServiceScrape/VMPodScrape
+			// 把 Pod 上的标签带到指标里）；没有 pod 标签时才退回按 instance 里的
+			// pod 名反查 kube_pod_info。
+			if pod := strings.TrimSpace(x.Metric["pod"]); pod != "" {
+				ns := strings.TrimSpace(x.Metric["namespace"])
+				m.Name = pod
 				m.Namespace = ns
 				m.Team = nsTeam[ns]
-				m.Name = matched // 显示 pod 名比 ip:port 好认
+			} else {
+				for pod, ns := range podNS {
+					if strings.Contains(inst, pod) {
+						m.Namespace = ns
+						m.Team = nsTeam[ns]
+						m.Name = pod // 显示 pod 名比 ip:port 好认
+						break
+					}
+				}
 			}
 			byKey[key] = m
 		}
@@ -197,14 +188,8 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 	return out, nil
 }
 
-// instanceHost 取 instance 标签的主机部分（去掉 :port；没有端口原样返回）。
-func instanceHost(inst string) string {
-	inst = strings.TrimSpace(inst)
-	if h, _, err := net.SplitHostPort(inst); err == nil {
-		return h
-	}
-	return strings.Trim(inst, "[]")
-}
+// instanceHost 已删除：不靠 kube_pod_info 的 pod_ip 反查（多 Pod 共享同一 pod_ip
+// 时会认错），归属优先用指标自带的 namespace / pod 标签。
 
 func (s *Server) fillPGMetrics(ctx context.Context, byKey map[string]*Middleware) {
 	if v, err := s.vm.query(ctx, `sum by (instance) (pg_database_size_bytes)`); err == nil {
