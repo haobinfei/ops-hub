@@ -116,6 +116,18 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 - 与「抑制边」同一口径：判据是「**它声明的上游**在响吗」，不是「同集群有没有 infra 在响」
 - 类别概念（`fault_class`）已删除（ADR 0003 §7）：不再有「同类即相关」的兜底，规则间是否相关由规则级边显式声明
 
+## 身份与权限
+
+### 团队（team）
+
+身份的归属单元：工单、告警、权限绑定、资源作用域都按团队归属。团队名就是团队标识（如 `serving` / `platform`），建好后不可改名。
+
+- 权威位置：`groups` 表；`internal/core/authz/store.go`（团队、namespace 归属）、`internal/auth/teams.go`（成员）
+- 成员多对多：一个人可属多个团队，负责人是成员的一种角色（owner），不是独立字段
+- 来源（`source`）：`manual` 可手工创建并维护成员；`feishu` / `ldap` 由同步写入、界面只读（见 `docs/identity-source.md`）
+- 一个 namespace 只能属于一个团队；没有归属的 namespace 不归任何团队管
+- 创建是严格语义：同名团队已存在时报错，不覆盖已有团队
+
 ## 调查（RCA）
 
 ### 调查（finding）

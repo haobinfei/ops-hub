@@ -25,6 +25,10 @@ func TestTeamPageFormControlsHaveIdOrName(t *testing.T) {
 		`name="team-member-search"`,
 		`name="team-add-role"`,
 		`name="team-namespace"`,
+		`id="team-name"`,
+		`name="team-name"`,
+		`id="team-description"`,
+		`name="team-description"`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("Iam.vue 团队页签缺少 %s —— Chrome 会报 form field 无 id/name 警告", want)

@@ -69,6 +69,10 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 		if err := s.groups.CreateTeam(r.Context(), authz.Team{
 			Name: req.Name, Description: req.Description,
 		}); err != nil {
+			if errors.Is(err, authz.ErrTeamExists) {
+				writeErr(w, http.StatusConflict, "团队已存在")
+				return
+			}
 			writeErr(w, http.StatusInternalServerError, "创建失败")
 			return
 		}

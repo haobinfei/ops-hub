@@ -174,7 +174,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool, reset bool) error {
 			Namespaces: []string{"serving", "serving-next"}},
 	}
 	for _, t := range teams {
-		if err := as.CreateTeam(ctx, t); err != nil {
+		if err := as.EnsureTeam(ctx, t); err != nil {
 			return err
 		}
 		for _, ns := range t.Namespaces {

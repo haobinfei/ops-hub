@@ -99,6 +99,38 @@ async function removeMember(team, member) {
   }
 }
 
+// 新建团队弹窗：只填 name + description；成员与 namespace 建好后在团队块里加
+const newTeam = ref(null);
+const newTeamNameErr = ref('');
+const TEAM_NAME_RE = /^[a-z0-9_-]{1,64}$/;
+
+function openTeam() {
+  newTeamNameErr.value = '';
+  newTeam.value = { name: '', description: '' };
+}
+
+async function createTeam() {
+  const f = newTeam.value;
+  const name = f.name.trim();
+  if (!TEAM_NAME_RE.test(name)) {
+    newTeamNameErr.value = '只能用 1–64 位小写字母、数字和 - _';
+    return;
+  }
+  newTeamNameErr.value = '';
+  try {
+    await api.createGroup({ name, description: f.description.trim() });
+    newTeam.value = null;
+    await loadAccess();
+    toast(`已创建团队 ${name}`);
+  } catch (e) {
+    if (e.status === 409) {
+      newTeamNameErr.value = e.message || '团队已存在';
+      return;
+    }
+    toast(e.message || '创建失败', 'bad');
+  }
+}
+
 // ---------- 用户（authd） ----------
 const users = ref([]);
 const loading = ref(false);
@@ -392,8 +424,9 @@ watch(tab, async (t) => {
   if (t === 'log') await loadAudit();
 });
 
-// 四个弹窗统一 Esc 关闭（原先只能点遮罩）
+// 五个弹窗统一 Esc 关闭（原先只能点遮罩）
 useEsc(() => !!creating.value, () => { creating.value = false; });
+useEsc(() => !!newTeam.value, () => { newTeam.value = null; });
 useEsc(() => !!newClient.value, () => { newClient.value = null; });
 useEsc(() => !!issuedSecret.value, () => { issuedSecret.value = ''; });
 useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
@@ -492,7 +525,10 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
         <div class="card">
           <div class="sec">
             <h2>团队</h2>
-            <span class="tiny">成员多对多：一个人可属多个团队，负责人是成员的一种角色</span>
+            <div class="inline">
+              <span class="tiny">成员多对多：一个人可属多个团队，负责人是成员的一种角色</span>
+              <button class="btn sm" @click="openTeam">新建团队</button>
+            </div>
           </div>
           <div v-if="accessErr">
             <StateBlock kind="error" title="团队加载失败" :desc="accessErr">
@@ -503,7 +539,9 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
           <StateBlock
             v-else-if="!access.groups.length" kind="empty" title="还没有团队"
             desc="团队是唯一的身份单元：先建团队，再把人和命名空间挂上去。"
-          />
+          >
+            <button class="btn sm" @click="openTeam">新建团队</button>
+          </StateBlock>
 
           <div v-for="t in access.groups" :key="t.name" class="team-block">
             <div class="team-head">
@@ -808,6 +846,32 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
         <div class="mf">
           <button class="btn ghost sm" @click="creating = false">取消</button>
           <button class="btn sm" @click="createUser">创建</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 新建团队 -->
+    <div v-if="newTeam" class="modal-bg" @click.self="newTeam = null">
+      <div class="modal">
+        <h3>新建团队</h3>
+        <div class="mb">
+          <div class="fld">
+            <label>团队名</label>
+            <input id="team-name" name="team-name" v-model="newTeam.name" autocomplete="off"
+                   placeholder="serving" @input="newTeamNameErr = ''" />
+            <div v-if="newTeamNameErr" class="err">{{ newTeamNameErr }}</div>
+            <div v-else class="tiny mt-1">只能用 1–64 位小写字母、数字和 - _；建好后不可改名。</div>
+          </div>
+          <div class="fld">
+            <label>描述</label>
+            <input id="team-description" name="team-description" v-model="newTeam.description"
+                   autocomplete="off" placeholder="这个团队管什么" />
+          </div>
+          <p class="tiny">成员和资源作用域（namespace）建好后在这个团队块里加。</p>
+        </div>
+        <div class="mf">
+          <button class="btn ghost sm" @click="newTeam = null">取消</button>
+          <button class="btn sm" @click="createTeam">创建</button>
         </div>
       </div>
     </div>
