@@ -5,12 +5,13 @@ package core
 // 为什么单独做：platform 团队管着 postgres/redis/节点，但服务台账只认 catalog
 // 应用（platform.io/app-id 标签），这些对象在那儿完全不可见。台账要看全。
 //
-// 中间件的识别按 namespace（见 middlewareKinds）——比靠 exporter 的 instance
-// 标签猜命名空间可靠，而且新增一种中间件只要在这里加一行。
+// 中间件的识别按 exporter 指标（pg_up / mysql_up / redis_up）——按 namespace 扫 pod
+// 会把 ns 里的 nats、exporter 等误认成中间件（实测踩过）。namespace / team 只用来补归属。
 
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -20,21 +21,22 @@ import (
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
-// 中间件实例的识别以 exporter 指标（pg_up / redis_up）为权威来源，
+// 中间件实例的识别以 exporter 指标（pg_up / mysql_up / redis_up）为权威来源，
 // 不再按 namespace 扫 pod —— postgres ns 里还有 nats、pg-exporter 等，
 // 按 ns 扫会把它们误认成 PG（实测踩过）。ns 只用来补团队归属。
 
 // Middleware 一个中间件实例。
 type Middleware struct {
-	Kind      string `json:"kind"` // postgresql / redis
-	Name      string `json:"name"` // pod 名
+	Kind      string `json:"kind"` // postgresql / mysql / redis
+	Name      string `json:"name"` // 显示名（对应到 Pod 用 pod 名，否则用抓取地址）
+	Instance  string `json:"-"`    // exporter 抓取地址（instance 标签），指标回填按它匹配
 	Namespace string `json:"namespace"`
 	Team      string `json:"team"`
 	Up        bool   `json:"up"`
 	// 通用健康指标（按 kind 取值，缺的留 0）
-	SizeBytes  float64 `json:"size_bytes,omitempty"`  // PG 数据量
-	Conns      float64 `json:"conns,omitempty"`       // PG 连接数
-	MaxConns   float64 `json:"max_conns,omitempty"`   // PG 上限
+	SizeBytes  float64 `json:"size_bytes,omitempty"`  // PG / MySQL 数据量
+	Conns      float64 `json:"conns,omitempty"`       // PG / MySQL 连接数
+	MaxConns   float64 `json:"max_conns,omitempty"`   // PG / MySQL 上限
 	MemBytes   float64 `json:"mem_bytes,omitempty"`   // Redis 内存
 	Keys       float64 `json:"keys,omitempty"`        // Redis 键数
 	ReplicaLag float64 `json:"replica_lag,omitempty"` // PG 复制延迟（秒）
@@ -99,19 +101,28 @@ func (s *Server) handleListMiddleware(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 	nsTeam, _ := s.namespaceTeams(ctx)
-	// pod 名 → namespace，用来给 exporter 的实例补归属。
+	// 抓取目标 → namespace，用来给 exporter 的实例补归属。
 	// 不按 namespace 扫 pod 当实例清单 —— postgres ns 里还有 nats、exporter 等，
 	// 那样会把它们误当成 PG（实测踩过：nats-0 被识别成 postgresql）。
+	// 两种形态都要认：VMServiceScrape 抓的是 Pod IP:port（如 10.90.0.45:9121），
+	// 另一些 exporter 的 instance 直接就是 pod DNS/名字。
 	podNS := map[string]string{}
-	if pods, err := s.vm.query(ctx, `count by (namespace, pod) (kube_pod_info)`); err == nil {
+	podByIP := map[string]string{}
+	if pods, err := s.vm.query(ctx, `count by (namespace, pod, pod_ip) (kube_pod_info)`); err == nil {
 		for _, x := range pods {
-			if pod := x.Metric["pod"]; pod != "" {
-				podNS[pod] = x.Metric["namespace"]
+			pod := x.Metric["pod"]
+			if pod == "" {
+				continue
+			}
+			ns := x.Metric["namespace"]
+			podNS[pod] = ns
+			if ip := strings.TrimSpace(x.Metric["pod_ip"]); ip != "" {
+				podByIP[ip] = pod
 			}
 		}
 	}
 
-	// 实例清单以 exporter 指标为权威：pg_up / redis_up 报的才是真的中间件实例。
+	// 实例清单以 exporter 指标为权威：pg_up / mysql_up / redis_up 报的才是真的中间件实例。
 	byKey := map[string]*Middleware{}
 	collect := func(metric, kind string) error {
 		samples, err := s.vm.query(ctx, metric)
@@ -130,15 +141,25 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 			if _, ok := byKey[key]; ok {
 				continue
 			}
-			m := &Middleware{Kind: kind, Name: inst, Up: x.Value >= 1}
-			// 用 instance 里的 pod 名反查 namespace → team
-			for pod, ns := range podNS {
+			m := &Middleware{Kind: kind, Name: inst, Instance: inst, Up: x.Value >= 1}
+			// 用 instance 里的 pod 名/IP 反查 namespace → team
+			matched := ""
+			for pod := range podNS {
 				if strings.Contains(inst, pod) {
-					m.Namespace = ns
-					m.Team = nsTeam[ns]
-					m.Name = pod // 显示 pod 名比 ip:port 好认
+					matched = pod
 					break
 				}
+			}
+			if matched == "" {
+				if host := instanceHost(inst); host != "" {
+					matched = podByIP[host]
+				}
+			}
+			if matched != "" {
+				ns := podNS[matched]
+				m.Namespace = ns
+				m.Team = nsTeam[ns]
+				m.Name = matched // 显示 pod 名比 ip:port 好认
 			}
 			byKey[key] = m
 		}
@@ -146,6 +167,9 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 	}
 	if err := collect("pg_up", "postgresql"); err != nil {
 		logx.Error("查询 pg_up 失败", "err", err)
+	}
+	if err := collect("mysql_up", "mysql"); err != nil {
+		logx.Error("查询 mysql_up 失败", "err", err)
 	}
 	if err := collect("redis_up", "redis"); err != nil {
 		logx.Error("查询 redis_up 失败", "err", err)
@@ -155,8 +179,9 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 		return []Middleware{}, nil
 	}
 
-	// 关键指标（PG 按 instance 回填，Redis 同）
+	// 关键指标（按 instance 回填）
 	s.fillPGMetrics(ctx, byKey)
+	s.fillMySQLMetrics(ctx, byKey)
 	s.fillRedisMetrics(ctx, byKey)
 
 	out := make([]Middleware, 0, len(byKey))
@@ -172,11 +197,20 @@ func (s *Server) collectMiddleware(ctx context.Context) ([]Middleware, error) {
 	return out, nil
 }
 
+// instanceHost 取 instance 标签的主机部分（去掉 :port；没有端口原样返回）。
+func instanceHost(inst string) string {
+	inst = strings.TrimSpace(inst)
+	if h, _, err := net.SplitHostPort(inst); err == nil {
+		return h
+	}
+	return strings.Trim(inst, "[]")
+}
+
 func (s *Server) fillPGMetrics(ctx context.Context, byKey map[string]*Middleware) {
 	if v, err := s.vm.query(ctx, `sum by (instance) (pg_database_size_bytes)`); err == nil {
 		for _, x := range v {
 			for _, m := range byKey {
-				if m.Kind == "postgresql" && strings.Contains(x.Metric["instance"], m.Name) {
+				if m.Kind == "postgresql" && strings.Contains(x.Metric["instance"], m.Instance) {
 					m.SizeBytes = x.Value
 				}
 			}
@@ -185,7 +219,7 @@ func (s *Server) fillPGMetrics(ctx context.Context, byKey map[string]*Middleware
 	if v, err := s.vm.query(ctx, `sum by (instance) (pg_stat_activity_count)`); err == nil {
 		for _, x := range v {
 			for _, m := range byKey {
-				if m.Kind == "postgresql" && strings.Contains(x.Metric["instance"], m.Name) {
+				if m.Kind == "postgresql" && strings.Contains(x.Metric["instance"], m.Instance) {
 					m.Conns = x.Value
 				}
 			}
@@ -194,7 +228,40 @@ func (s *Server) fillPGMetrics(ctx context.Context, byKey map[string]*Middleware
 	if v, err := s.vm.query(ctx, `max by (instance) (pg_settings_max_connections)`); err == nil {
 		for _, x := range v {
 			for _, m := range byKey {
-				if m.Kind == "postgresql" && strings.Contains(x.Metric["instance"], m.Name) {
+				if m.Kind == "postgresql" && strings.Contains(x.Metric["instance"], m.Instance) {
+					m.MaxConns = x.Value
+				}
+			}
+		}
+	}
+}
+
+// fillMySQLMetrics 回填 mysqld_exporter 的关键指标。
+// 数据量取 data_length + index_length（表级指标默认关闭，exporter 需带
+// --collect.info_schema.tables；没开时 SizeBytes 留 0，不影响在线状态）。
+func (s *Server) fillMySQLMetrics(ctx context.Context, byKey map[string]*Middleware) {
+	if v, err := s.vm.query(ctx, `sum by (instance) (mysql_info_schema_table_size{component=~"data_length|index_length"})`); err == nil {
+		for _, x := range v {
+			for _, m := range byKey {
+				if m.Kind == "mysql" && strings.Contains(x.Metric["instance"], m.Instance) {
+					m.SizeBytes = x.Value
+				}
+			}
+		}
+	}
+	if v, err := s.vm.query(ctx, `sum by (instance) (mysql_global_status_threads_connected)`); err == nil {
+		for _, x := range v {
+			for _, m := range byKey {
+				if m.Kind == "mysql" && strings.Contains(x.Metric["instance"], m.Instance) {
+					m.Conns = x.Value
+				}
+			}
+		}
+	}
+	if v, err := s.vm.query(ctx, `max by (instance) (mysql_global_variables_max_connections)`); err == nil {
+		for _, x := range v {
+			for _, m := range byKey {
+				if m.Kind == "mysql" && strings.Contains(x.Metric["instance"], m.Instance) {
 					m.MaxConns = x.Value
 				}
 			}
@@ -206,7 +273,7 @@ func (s *Server) fillRedisMetrics(ctx context.Context, byKey map[string]*Middlew
 	if v, err := s.vm.query(ctx, `sum by (instance) (redis_memory_used_bytes)`); err == nil {
 		for _, x := range v {
 			for _, m := range byKey {
-				if m.Kind == "redis" && strings.Contains(x.Metric["instance"], m.Name) {
+				if m.Kind == "redis" && strings.Contains(x.Metric["instance"], m.Instance) {
 					m.MemBytes = x.Value
 				}
 			}
@@ -215,7 +282,7 @@ func (s *Server) fillRedisMetrics(ctx context.Context, byKey map[string]*Middlew
 	if v, err := s.vm.query(ctx, `sum by (instance) (redis_db_keys)`); err == nil {
 		for _, x := range v {
 			for _, m := range byKey {
-				if m.Kind == "redis" && strings.Contains(x.Metric["instance"], m.Name) {
+				if m.Kind == "redis" && strings.Contains(x.Metric["instance"], m.Instance) {
 					m.Keys = x.Value
 				}
 			}

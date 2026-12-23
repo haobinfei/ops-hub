@@ -224,6 +224,8 @@ function serverState(n) {
 
 // 字节数统一成 GB
 const gb = (b) => (b ? (b / 1024 / 1024 / 1024).toFixed(1) + ' GB' : '—');
+const KIND_LABELS = { postgresql: 'PostgreSQL', mysql: 'MySQL', redis: 'Redis' };
+const kindLabel = (k) => KIND_LABELS[k] || k;
 // 内存占用百分比
 function memPct(n) {
   if (!n.mem_bytes || !n.mem_used) return 0;
@@ -313,7 +315,7 @@ useEsc(() => !!installCmd.value, () => { installCmd.value = null; });
 
     <template v-else-if="page.k === 'middleware'">
       <div v-if="!middleware.length" class="card">
-        <StateBlock kind="empty" title="没有发现中间件实例" desc="识别依据是命名空间（postgres / redis）。" />
+        <StateBlock kind="empty" title="没有发现中间件实例" desc="识别依据是 exporter 指标（pg_up / mysql_up / redis_up）。" />
       </div>
       <div v-else class="card">
         <div class="tablewrap">
@@ -329,9 +331,9 @@ useEsc(() => !!installCmd.value, () => { installCmd.value = null; });
               </tr>
             </thead>
             <tbody>
-              <tr v-for="m in middleware" :key="m.namespace + '/' + m.name">
+              <tr v-for="m in middleware" :key="m.kind + '/' + m.name">
                 <td><div class="cell-main mono">{{ m.name }}</div></td>
-                <td class="dim">{{ m.kind === 'postgresql' ? 'PostgreSQL' : 'Redis' }}</td>
+                <td class="dim">{{ kindLabel(m.kind) }}</td>
                 <td class="dim">
                   <span v-if="m.team" class="pill idle">{{ m.team }}</span>
                   <span v-else class="tiny">未归属</span>
@@ -339,7 +341,7 @@ useEsc(() => !!installCmd.value, () => { installCmd.value = null; });
                 <td class="dim mono">{{ m.namespace }}</td>
                 <td><span class="pill" :class="m.up ? 'ok' : 'bad'">{{ m.up ? '在线' : '不可用' }}</span></td>
                 <td class="dim">
-                  <template v-if="m.kind === 'postgresql'">
+                  <template v-if="m.kind === 'postgresql' || m.kind === 'mysql'">
                     数据量 {{ gb(m.size_bytes) }}
                     <template v-if="m.max_conns"> · 连接 {{ m.conns }}/{{ m.max_conns }}</template>
                     <template v-else-if="m.conns"> · 连接 {{ m.conns }}</template>
@@ -355,8 +357,9 @@ useEsc(() => !!installCmd.value, () => { installCmd.value = null; });
         </div>
       </div>
       <p class="tiny mt-3">
-        中间件按命名空间识别（<span class="mono">postgres</span> / <span class="mono">redis</span>），
-        状态与指标来自各自的 exporter（pg_up / redis_up）。
+        中间件按 exporter 指标识别（<span class="mono">pg_up</span> /
+        <span class="mono">mysql_up</span> / <span class="mono">redis_up</span>），
+        状态与指标来自各自的 exporter；命名空间与团队按抓取目标对应的 Pod 归属。
       </p>
     </template>
 
