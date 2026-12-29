@@ -22,7 +22,10 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /cored ./cmd/cored
 FROM ${BIN_FROM} AS src
 
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates && adduser -D -u 10001 opshub
+# git + openssh-client：发布域的 gitops 读取/写入与版本发现（git ls-remote）在 cored 进程内
+# 调 git 二进制；SSH 传输还需要 ssh。2026-12-29：镜像里只有 ca-certificates 时
+# 「连接仓库」报 exec: git executable file not found，repo-files 502。
+RUN apk add --no-cache ca-certificates git openssh-client && adduser -D -u 10001 opshub
 WORKDIR /app
 COPY --from=src /cored /app/cored
 RUN mkdir -p /app/.keys && chown -R opshub /app

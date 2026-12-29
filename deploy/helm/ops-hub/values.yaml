@@ -83,7 +83,7 @@ opsHub:
     agentInternalURL: ""
     # 改这个值会让 core 滚动重启。改了 Secret（如 AGENT_TOKEN）后必须 +1，
     # 否则进程里还是旧的环境变量。
-    configVersion: "3"
+    configVersion: "4"
     # agent 自更新总开关。默认关：打开后所有 agent 观察到 sha256 变化就自己换掉
     # 自己，一旦新版本有问题就是全集群级别，所以要先小范围验证再开。
     agentAutoUpdate: true
