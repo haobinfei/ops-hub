@@ -26,6 +26,10 @@ func New(pool *pgxpool.Pool) *Recorder { return &Recorder{pool: pool} }
 
 // Record 写一条审计。失败只返回错误，不 panic —— 调用方决定是否因此拒绝请求。
 func (r *Recorder) Record(ctx context.Context, actor, actorID, action, object, objectID string, detail map[string]any) error {
+	if r == nil || r.pool == nil {
+		// 测试里 Server 用 nil 连接池构造；没有库就不写审计，不让业务路径因审计不可用而失败。
+		return nil
+	}
 	if detail == nil {
 		detail = map[string]any{}
 	}

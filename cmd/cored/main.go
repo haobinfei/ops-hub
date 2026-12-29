@@ -99,6 +99,18 @@ func main() {
 		SMTPStartTLS:        os.Getenv("SMTP_STARTTLS") == "true",
 		NotifyLogOnly:       os.Getenv("NOTIFY_LOG_ONLY") == "true",
 		NotifyBaseURL:       os.Getenv("OPS_HUB_BASE_URL"),
+		// 发布域（ADR 0006）：仓库凭据加密主密钥（32 字节 base64，openssl rand -base64 32）
+		ReleaseSecretKey:        os.Getenv("RELEASE_SECRET_KEY"),
+		ReleaseSecretKeyVersion: envInt("RELEASE_SECRET_KEY_VERSION", 1),
+		// 发布域：Argo CD 只读 token + 仅 sync 的写 token；committer 身份
+		ArgoCDURL:            os.Getenv("ARGOCD_URL"),
+		ArgoCDToken:          os.Getenv("ARGOCD_TOKEN"),
+		ArgoCDSyncToken:      os.Getenv("ARGOCD_SYNC_TOKEN"),
+		GitOpsCommitter:      os.Getenv("RELEASE_GITOPS_COMMITTER"),
+		HelmRepoURL:          os.Getenv("RELEASE_HELM_REPO_URL"),
+		ReleaseGitHubToken:   os.Getenv("RELEASE_GITHUB_TOKEN"),
+		ReleaseRegistryToken: os.Getenv("RELEASE_REGISTRY_TOKEN"),
+		ReleaseScanInterval:  envDuration("RELEASE_SCAN_INTERVAL", 5*time.Minute),
 	}, pool)
 	if err != nil {
 		logx.Fatalf("初始化 core 失败: %v", err)
@@ -219,6 +231,15 @@ func envInt(key string, def int) int {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			return n
+		}
+	}
+	return def
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
 		}
 	}
 	return def

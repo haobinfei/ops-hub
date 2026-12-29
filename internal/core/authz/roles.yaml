@@ -36,6 +36,9 @@ roles:
       - job:read
       - release:read
       - release:create
+      # 发布域（PRD v0.13）：发布工程师可审批放行升 main 与回滚；发布应用登记（release:admin）不给
+      - release:approve
+      - release:rollback
       - asset:read
       - ticket:read
       # 订阅者档（US-302）：能评论 / 申请接手，但**不能改状态**。

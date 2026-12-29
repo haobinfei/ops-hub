@@ -5,7 +5,7 @@ export const SITES = {
   home:    { name: '概览', path: '/home', cap: null },
   alert:   { name: '告警', path: '/alert', cap: 'alert:read' },
   job:     { name: '作业', path: '/job', cap: 'job:read' },
-  release: { name: '效能', path: '/release', cap: 'release:read' },
+  release: { name: '发布', path: '/release', cap: 'release:read' },
   asset:   { name: '资产', path: '/asset', cap: 'asset:read' },
   iam:     { name: '用户与权限', path: '/iam', cap: 'iam:manage' },
 };
@@ -19,9 +19,12 @@ export const DOMAINS = [
     { c: 'job:read', d: '查看模板与执行记录' },
     { c: 'job:execute', d: '发起作业' },
   ]},
-  { key: 'release', name: '效能', caps: [
+  { key: 'release', name: '发布', caps: [
     { c: 'release:read', d: '查看发布单与灰度' },
     { c: 'release:create', d: '创建发布单' },
+    { c: 'release:approve', d: '审批与放行升主侧' },
+    { c: 'release:rollback', d: '回滚' },
+    { c: 'release:admin', d: '登记发布应用' },
   ]},
   { key: 'asset', name: '资产', caps: [
     { c: 'asset:read', d: '查看台账与依赖' },
@@ -99,21 +102,9 @@ export const PAGES = {
   ],
   release: [
     { k: 'list', n: '发布单', done: true },
-    { k: 'canary', n: '灰度看板', d: [
-      '5xx 比例、p99、样本数三条曲线，和阈值画在同一张图上',
-      '观察窗剩余时间、当前流量比例',
-      '判据不达标时的自动回滚入口',
-    ]},
-    { k: 'history', n: '版本历史', d: [
-      '版本时间线：谁发的、关联哪条 MR、合入了哪些 commit',
-      '每个版本在各环境的当前状态',
-      '回滚到任意历史版本的操作入口',
-    ]},
-    { k: 'matrix', n: '应用矩阵', d: [
-      '应用 × 环境 的网格，格子里是当前版本 + 健康度',
-      '一眼看出哪个环境落后了几个版本',
-      '跨环境差异对比（配置、镜像、副本）',
-    ]},
+    { k: 'versions', n: '版本', done: true },
+    { k: 'sides', n: '版本对照', done: true },
+    { k: 'apps', n: '管理应用', done: true },
   ],
   // 服务域 = 业务应用（有负责人、有等级、有上下游依赖的那一层）
   service: [
@@ -250,8 +241,8 @@ export const INDEX = [
   { d: '作业', cap: 'job:read', t: 'PG 表 VACUUM', s: '模板 · pg-ha · 低风险', go: '/job/library' },
   { d: '作业', cap: 'job:read', t: '#1024 PG 表 VACUUM', s: '成功 · 费皓斌 · 1m 12s', go: '/job/runs/1024' },
   { d: '作业', cap: 'job:read', t: '滚动重启', s: '模板 · 高风险', go: '/job/library' },
-  { d: '效能', cap: 'release:read', t: 'v1.8.3 serving-next', s: '灰度 10% 观察中', go: '/release/list' },
-  { d: '效能', cap: 'release:read', t: 'v1.9.0 home-edge', s: '待发布 · 王锐', go: '/release/list' },
+  { d: '发布', cap: 'release:read', t: 'v1.8.3 serving-next', s: '灰度 10% 观察中', go: '/release/list' },
+  { d: '发布', cap: 'release:read', t: 'v1.9.0 home-edge', s: '待发布 · 王锐', go: '/release/list' },
   { d: '资产', cap: 'asset:read', t: 'serving', s: '服务 · k8s-test · owner 费皓斌', go: '/asset/list' },
   { d: '资产', cap: 'asset:read', t: 'pg-ha', s: '中间件 · 本地集群 · owner 李维', go: '/asset/list' },
   { d: '资产', cap: 'asset:read', t: 'redis-0', s: '中间件 · 本地集群 · owner 李维', go: '/asset/list' },

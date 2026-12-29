@@ -28,6 +28,7 @@ import (
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/incident"
 	"github.com/haobinfei/ops-hub/internal/core/notify"
+	"github.com/haobinfei/ops-hub/internal/core/release"
 	"github.com/haobinfei/ops-hub/internal/core/rules"
 	"github.com/haobinfei/ops-hub/internal/core/ticket"
 	"github.com/haobinfei/ops-hub/internal/iac"
@@ -75,6 +76,24 @@ type Config struct {
 	NotifyLogOnly bool
 	// NotifyOncall 是一线值班的 IM 群地址（研发升级走 FeishuWebhook 之外的群）。
 	NotifyBaseURL string // 拼故障实例链接用，如 https://ops.example.com
+
+	// 发布域（PRD 07 v0.13 / ADR 0006）：仓库凭据的加密主密钥（32 字节 base64）
+	// 与版本号。主密钥只从 env 注入（ops-hub-secret），**不进库、不进页面**；
+	// 为空时不阻断启动，只禁用「明文加密入库」路径（只能填环境变量引用）。
+	ReleaseSecretKey        string
+	ReleaseSecretKeyVersion int
+	// Argo CD：读 token（状态轮询）+ 写 token（仅 sync）；URL 为空时相关动作返回「未配置」。
+	ArgoCDURL       string
+	ArgoCDToken     string
+	ArgoCDSyncToken string
+	// GitOpsCommitter 是 git commit 的 committer 身份，形如 "ops-hub <release-bot@ss-vip.cn>"。
+	GitOpsCommitter string
+	// HelmRepoURL 是版本发现器读的 helm 仓库地址（Nexus，匿名；为空时 refresh 返回 503）。
+	HelmRepoURL string
+	// 版本发现器的 git / image 源凭据（可选，空则匿名）与周期（默认 5m）。
+	ReleaseGitHubToken   string
+	ReleaseRegistryToken string
+	ReleaseScanInterval  time.Duration
 }
 
 type Server struct {
@@ -110,6 +129,22 @@ type Server struct {
 	// agentNonces 防重放。进程内状态 —— 多副本时要换成共享存储，
 	// 否则请求落到另一个副本就查不到重复。
 	agentNonces *nonceCache
+	// 发布域：存储接口（测试注入 fake）、主密钥、单号生成器（测试注入确定性单号）、仓库读取。
+	relStore            releaseStore
+	relKey              *release.MasterKey
+	nextOrderID         func() string
+	repoSource          release.RepoSource
+	helmFetcher         release.HelmIndexFetcher
+	gitTagFetcher       release.GitTagFetcher
+	imageTagFetcher     release.ImageTagFetcher
+	releaseScanInterval time.Duration
+	// 执行器依赖（测试注入 fake）与时序（测试调小；正常值见 release_exec.go 默认）
+	gitWriter              release.GitWriter
+	argoClient             release.ArgoClient
+	argoPoll               time.Duration
+	releaseConvergeTimeout time.Duration
+	releaseObserveWindow   time.Duration
+	now                    func() time.Time
 }
 
 func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
@@ -151,13 +186,36 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		// 模型建议：生成器不可用时（HOLMES_URL 空）传 nil，
 		// Service.CanGenerate() 为 false，页面把生成按钮置灰并说明原因。
 		// **列表与采纳不受影响** —— 已生成的建议还等着人看。
-		model:       model.New(pool, newModelGenerator()),
-		iac:         iac.NewStore(pool),
-		artifacts:   openArtifacts(),
-		mux:         http.NewServeMux(),
-		db:          pool,
-		cache:       newIdentityCache(30 * time.Second),
-		agentNonces: newNonceCache(),
+		model:               model.New(pool, newModelGenerator()),
+		iac:                 iac.NewStore(pool),
+		artifacts:           openArtifacts(),
+		mux:                 http.NewServeMux(),
+		db:                  pool,
+		cache:               newIdentityCache(30 * time.Second),
+		agentNonces:         newNonceCache(),
+		relStore:            release.NewStore(pool),
+		nextOrderID:         defaultOrderID,
+		repoSource:          &release.GitRepoSource{},
+		helmFetcher:         &release.HTTPHelmIndexFetcher{},
+		gitTagFetcher:       &release.GitCLITagFetcher{Token: cfg.ReleaseGitHubToken},
+		imageTagFetcher:     &release.HTTPRegistryTagFetcher{Token: cfg.ReleaseRegistryToken},
+		releaseScanInterval: cfg.ReleaseScanInterval,
+		now:                 time.Now,
+	}
+	cname, cemail := parseCommitter(cfg.GitOpsCommitter)
+	s.gitWriter = &release.GitCLIWriter{CommitterName: cname, CommitterEmail: cemail}
+	if cfg.ArgoCDURL != "" {
+		s.argoClient = &release.HTTPArgoClient{
+			BaseURL:   cfg.ArgoCDURL,
+			ReadToken: cfg.ArgoCDToken,
+			SyncToken: cfg.ArgoCDSyncToken,
+		}
+	}
+	// 发布域主密钥：缺失/格式不对都不阻断启动（v0.10 降级），只是「明文加密入库」不可用。
+	if mk, err := release.ParseMasterKey(cfg.ReleaseSecretKey, cfg.ReleaseSecretKeyVersion); err == nil {
+		s.relKey = mk
+	} else if !errors.Is(err, release.ErrMasterKeyMissing) {
+		logx.Error("RELEASE_SECRET_KEY 格式不对：凭据加密入库不可用（只能填环境变量引用）", "err", err)
 	}
 	// 依赖证据门：用 core 自己的查询能力实现 —— 依赖表在 core 库里。
 	s.incidents.WithGate(depLookup{s})
@@ -211,6 +269,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startQualityAlertSweep(ctx)
 	s.startRemediationNotifySweep(ctx)
 	s.startOrphanAbsorb(ctx)
+	s.startReleaseScan(ctx)
 }
 
 func (s *Server) routes() {
@@ -391,6 +450,35 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/iac/inventory/catalog", s.handleIACInventoryCatalog)
 	s.mux.HandleFunc("GET /api/v1/iac/topology", s.handleIACTopology)
 	s.mux.HandleFunc("PATCH /api/v1/iac/accounts/{id}", s.handleIACPatchAccount)
+
+	// 发布域（PRD 07 v0.13 / ADR 0006-0007）。slice 2：发布应用 CRUD + 凭据 + 发布单读写/跃迁。
+	s.mux.HandleFunc("GET /api/v1/release-apps", s.handleListReleaseApps)
+	s.mux.HandleFunc("POST /api/v1/release-apps", s.handleCreateReleaseApp)
+	s.mux.HandleFunc("GET /api/v1/release-apps/{id}", s.handleGetReleaseApp)
+	s.mux.HandleFunc("PUT /api/v1/release-apps/{id}", s.handleUpdateReleaseApp)
+	s.mux.HandleFunc("DELETE /api/v1/release-apps/{id}", s.handleArchiveReleaseApp)
+	s.mux.HandleFunc("PUT /api/v1/release-apps/{id}/credential", s.handlePutReleaseCredential)
+	s.mux.HandleFunc("GET /api/v1/releases", s.handleListReleases)
+	s.mux.HandleFunc("POST /api/v1/releases", s.handleCreateRelease)
+	s.mux.HandleFunc("GET /api/v1/releases/{id}", s.handleGetRelease)
+	s.mux.HandleFunc("GET /api/v1/releases/{id}/events", s.handleReleaseEvents)
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/submit", s.handleReleaseAction(release.ActionSubmit))
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/approve", s.handleReleaseAction(release.ActionApprove))
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/reject", s.handleReleaseAction(release.ActionReject))
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/cancel", s.handleReleaseAction(release.ActionCancel))
+	// slice 3：连接仓库（repo-files）/ 读组件（scan）/ 落地检查（check）/ 可用版本（delivery/versions）
+	s.mux.HandleFunc("POST /api/v1/release-apps/repo-files", s.handleReleaseRepoFiles)
+	s.mux.HandleFunc("POST /api/v1/release-apps/scan", s.handleReleaseScan)
+	s.mux.HandleFunc("POST /api/v1/release-apps/check", s.handleCheckReleaseApp)
+	s.mux.HandleFunc("GET /api/v1/delivery/versions", s.handleListDeliveryVersions)
+	s.mux.HandleFunc("GET /api/v1/delivery/sides", s.handleDeliverySides)
+	s.mux.HandleFunc("POST /api/v1/delivery/versions/refresh", s.handleRefreshDeliveryVersions)
+	// slice 4b：执行器动作（一次 commit 写两侧 key + 两次 sync、回滚、重试、重判）
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/start", s.handleReleaseStart)
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/release", s.handleReleaseRelease)
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/rollback", s.handleReleaseRollback)
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/retry", s.handleReleaseRetry)
+	s.mux.HandleFunc("POST /api/v1/releases/{id}/judge", s.handleReleaseJudge)
 }
 
 // openArtifacts 打开日志/plan 存储。cored 只读它，写由 tfrun 负责。
