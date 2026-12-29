@@ -40,6 +40,11 @@ const stateCls = computed(() => STATE_CLS[state.value] || 'idle');
 const commit7 = computed(() => (order.value.commitSha || '').slice(0, 7));
 const rollback7 = computed(() => (order.value.rollbackCommit || '').slice(0, 7));
 const verTxt = computed(() => order.value.versionLabel || '—');
+const obsTime = computed(() => {
+  const t = order.value.observingUntil || '';
+  const m = t.match(/(\d{2}:\d{2})$/);
+  return m ? m[1] : (t || '—');
+});
 const stepText = computed(() => {
   const s = state.value;
   if (['succeeded', 'failed', 'rolled_back'].includes(s)) return '第 4 / 4 步';
@@ -232,8 +237,8 @@ function doAct(name, payload) {
             <div class="ch-arrow">→</div>
             <div class="ch-node" :class="nodeCls(3)">
               <div class="ch-k">3 · 观察窗</div>
-              <div class="ch-v">{{ order.observingUntil || '—' }}</div>
-              <div class="ch-d">≥ 30 分钟 · 到点后可放行<br /><span class="tiny">判据：{{ order.verdict || '未判' }}</span></div>
+              <div class="ch-v">{{ obsTime }}</div>
+              <div class="ch-d">≥ 30 分钟 · 到点后可放行<br /><span class="tiny">截止 {{ order.observingUntil || '—' }} · 判据：{{ order.verdict || '未判' }}</span></div>
               <div class="ch-b"><span class="pill" :class="n3Pill[0]">{{ n3Pill[1] }}</span></div>
             </div>
             <div class="ch-arrow">→</div>

@@ -59,6 +59,7 @@ func TestReleaseWizardCallsAndCredentialSemantics(t *testing.T) {
 	for _, want := range []string{
 		"api.releaseRepoFiles(", "api.releaseScan(", "api.createReleaseApp(", "api.updateReleaseApp(",
 		"留空 = 不改", "连接仓库", "从仓库读取组件", "生效文件",
+		"落地检查", "releaseApps 配置", "wside", "cfgText",
 	} {
 		if !strings.Contains(vue, want) {
 			t.Errorf("ReleaseAppWizard.vue 缺 %q", want)

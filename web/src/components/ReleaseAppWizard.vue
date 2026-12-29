@@ -221,6 +221,21 @@ const checks = computed(() => {
 });
 const canSave = computed(() => Object.entries(checks.value).every(([k, v]) => k === 'owner' || v === 'ok'));
 
+const cfgText = computed(() => {
+  const a = form.repo.auth;
+  const src = a.envRef
+    ? 'env'
+    : (a.secret ? 'db' : (editing.value && props.app?.hasCredential ? (props.app?.repo?.auth?.source || 'db') : 'platform'));
+  const authLine = `{ mode: ${a.mode || 'ssh'}, username: ${a.username ? JSON.stringify(a.username) : '""'}, source: ${src}${a.envRef ? `, envRef: ${a.envRef}` : ''} }`;
+  const comps = form.components
+    .map((c) => `      - { id: ${c.id || '<id>'}, chart: ${c.versionSource.chart || '<chart>'}, constraint: ${JSON.stringify(c.versionSource.constraint || '')} }`)
+    .join('\n');
+  const sides = form.versionMode === 'independent'
+    ? `    componentSides:\n${form.componentSides.map((cs) => `      - { component: ${cs.component}, next: ${cs.next.key || '<next.key>'}, main: ${cs.main.key || '<main.key>'} }`).join('\n')}`
+    : `    sides:\n      next: { key: ${form.sides.next.key || '<next.key>'}, argoApp: ${form.sides.next.argoApp || '<next-app>'} }\n      main: { key: ${form.sides.main.key || '<main.key>'}, argoApp: ${form.sides.main.argoApp || '<main-app>'} }`;
+  return `releaseApps:\n  - id: ${form.id || '<app-id>'}\n    name: ${form.name || '<name>'}\n    owner: ${form.owner || ''}\n    versionMode: ${form.versionMode}\n    gitops:\n      repoURL: ${form.repo.url || '<repoURL>'}\n      branch: ${form.repo.branch || 'master'}\n      file: ${form.repo.file || '<从仓库文件列表选>'}\n      auth: ${authLine}\n    components:\n${comps || '      []'}\n${sides}`;
+});
+
 const CHECK_LABELS = {
   repo: 'gitops 仓库', conn: '仓库可访问', file: '生效文件（来自仓库文件列表）', auth: '仓库凭据',
   id: '应用 id', comps: '组件', argo: 'Argo CD 应用', keys: '两侧生效 key', owner: '归属团队',
@@ -260,6 +275,8 @@ async function save() {
     </div>
 
     <div style="padding: 14px 16px">
+      <div class="wiz">
+      <div class="wmain">
       <!-- 第 1 步：基本信息 + 仓库连接 + 生效文件 -->
       <template v-if="step === 0">
         <div class="row2">
@@ -401,9 +418,8 @@ async function save() {
 
       <!-- 第 4 步：落地检查 -->
       <template v-else>
-        <div v-for="(label, key) in CHECK_LABELS" :key="key" class="tiny" style="padding: 3px 0" :data-check="key">
-          <span class="pill" :class="checks[key] === 'ok' ? 'ok' : checks[key] === 'warn' ? 'warn' : 'bad'">{{ checks[key] }}</span>
-          {{ label }}
+        <div class="tiny" style="margin-top: 2px">
+          右侧「落地检查」9 项全部通过（除归属团队为 warn 外）才能保存；点「保存」后写入 release_apps。
         </div>
         <div class="tiny" style="margin-top: 10px">
           保存只写 <code class="mono">release_apps</code>（同事务写凭据密文）；不改 gitops、不改 Argo CD。
@@ -417,6 +433,35 @@ async function save() {
         <button v-if="step < 3" class="btn sm" @click="step++">下一步</button>
         <button v-if="step === 3" class="btn sm" :disabled="busy || !canSave" @click="save">保存</button>
       </div>
+      </div><!-- /wmain -->
+
+      <div class="wside">
+        <div class="card">
+          <div class="sec"><h2>落地检查</h2><span class="tiny">保存前自动核对</span></div>
+          <div style="padding: 4px 14px 12px">
+            <div v-for="(label, key) in CHECK_LABELS" :key="key" class="tiny" style="padding: 3px 0" :data-check="key">
+              <span class="pill" :class="checks[key] === 'ok' ? 'ok' : checks[key] === 'warn' ? 'warn' : 'bad'">{{ checks[key] }}</span>
+              {{ label }}
+            </div>
+          </div>
+        </div>
+        <div class="card" style="margin-top: 12px">
+          <div class="sec"><h2>releaseApps 配置</h2><span class="tiny">保存后生成（只读预览）</span></div>
+          <div style="padding: 10px 14px 12px"><pre class="cfg">{{ cfgText }}</pre></div>
+        </div>
+        <div class="tiny" style="margin-top: 8px">
+          保存只写 <code class="mono">release_apps</code>（带明文时同事务写凭据密文）；不改 gitops、不改 Argo CD。
+          凭据留空默认用平台固定 SSH key；保存不改 gitops。
+        </div>
+      </div>
+      </div><!-- /wiz -->
     </div>
   </div>
 </template>
+
+<style scoped>
+.wiz { display: flex; gap: 14px; align-items: flex-start; }
+.wiz .wmain { flex: 1; min-width: 0; }
+.wiz .wside { width: 300px; flex: 0 0 300px; }
+.cfg { font: 10.5px/1.55 var(--mono); background: var(--surface-2); border-radius: var(--r-sm); padding: 8px 10px; white-space: pre; max-height: 320px; overflow: auto; margin: 0; }
+</style>
