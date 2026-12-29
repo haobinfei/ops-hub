@@ -66,11 +66,12 @@ func (s *Server) releaseRepoSecret(ctx context.Context, appID string, auth relea
 		}
 	}
 	// 平台固定 key 兜底（v0.14）：应用没填凭据时用平台级一把 key（SSH 默认）。
+	// ⚠️ 不能 TrimSpace 返回值：OpenSSH 私钥末尾换行被去掉会 error in libcrypto（2026-12-29 踩过）。
 	if auth.Mode == release.AuthModeSSH || auth.Mode == "" {
-		if k := strings.TrimSpace(s.cfg.ReleaseGitopsSSHKey); k != "" {
+		if k := s.cfg.ReleaseGitopsSSHKey; strings.TrimSpace(k) != "" {
 			return k, 0, ""
 		}
-	} else if tok := strings.TrimSpace(s.cfg.ReleaseGitopsToken); tok != "" {
+	} else if tok := s.cfg.ReleaseGitopsToken; strings.TrimSpace(tok) != "" {
 		return tok, 0, ""
 	}
 	return "", http.StatusBadRequest, "缺少仓库凭据：填明文，或使用平台固定 key（RELEASE_GITOPS_SSH_KEY）"
