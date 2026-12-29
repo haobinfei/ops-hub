@@ -193,6 +193,45 @@ func (s *Store) RemoveMember(ctx context.Context, teamID, userID string) error {
 	return nil
 }
 
+// ErrTeamExists 团队已存在（CreateTeam 的严格创建语义：重名不覆盖）。
+var ErrTeamExists = errors.New("团队已存在")
+
+// validTeamName 团队名的唯一规则：1–64 位小写字母、数字、-、_。
+// 团队名同时是工单/告警/权限里的归属值（如 serving/platform），建好后不可改名；
+// 与 core 侧 validID、前端 TEAM_NAME_RE 同口径，规则只此一份，改就三处一起改。
+func validTeamName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// CreateTeam 建团队（严格创建：重名返回 ErrTeamExists，不覆盖已有团队）。
+// groups 表是团队的唯一身份（authd 拿它产 OIDC groups claim），所以创建入口
+// 统一在 authd；core 只转发并记审计。source 固定 manual（feishu/ldap 由同步写入）。
+func (s *Store) CreateTeam(ctx context.Context, name, description string) (*Team, error) {
+	var t Team
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO groups (name, description, source) VALUES ($1, $2, 'manual')
+		RETURNING id::text, name, coalesce(source,'manual')`,
+		name, description).
+		Scan(&t.ID, &t.Name, &t.Source)
+	if err != nil {
+		var pgErr interface{ SQLState() string }
+		if errors.As(err, &pgErr) && pgErr.SQLState() == "23505" {
+			return nil, ErrTeamExists
+		}
+		return nil, err
+	}
+	t.Members = []Member{}
+	return &t, nil
+}
+
 // ---------- handlers ----------
 
 type teamDTO struct {
@@ -309,4 +348,34 @@ func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type createTeamReq struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// handleCreateTeam 建团队（严格创建）。core 的 POST /api/v1/teams 转发到这里；
+// 直接调 authd 的调用方也走同一入口，校验与重名语义只有这一份。
+func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
+	var req createTeamReq
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if !validTeamName(name) {
+		writeErr(w, http.StatusBadRequest, "团队名只能用 1–64 位小写字母、数字和 - _")
+		return
+	}
+	t, err := s.store.CreateTeam(r.Context(), name, strings.TrimSpace(req.Description))
+	if err != nil {
+		if errors.Is(err, ErrTeamExists) {
+			writeErr(w, http.StatusConflict, "团队已存在")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "创建失败")
+		return
+	}
+	writeJSON(w, http.StatusCreated, teamToDTO(t))
 }

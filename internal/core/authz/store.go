@@ -210,29 +210,10 @@ func (s *Store) teamMembers(ctx context.Context, t *Team) error {
 	return rows.Err()
 }
 
-// ErrTeamExists 团队已存在（CreateTeam 的严格创建语义：重名不覆盖）。
-var ErrTeamExists = errors.New("团队已存在")
-
-// CreateTeam 建团队。团队是唯一身份，直接写 groups 表。
-// name 就是团队的标识（serving/platform），也是工单/告警/权限里的归属值。
-//
-// 严格创建：重名返回 ErrTeamExists（不覆盖已有团队，也不改它的描述）。
-// 需要「没有就建、有就更新描述」的幂等语义请用 EnsureTeam（seed 用）。
-func (s *Store) CreateTeam(ctx context.Context, t Team) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO groups (name, description) VALUES ($1, $2)`,
-		t.Name, t.Description)
-	if err != nil {
-		var pgErr interface{ SQLState() string }
-		if errors.As(err, &pgErr) && pgErr.SQLState() == "23505" {
-			return ErrTeamExists
-		}
-		return err
-	}
-	return nil
-}
-
 // EnsureTeam 幂等确保团队存在（seed 用）：同名已存在时只更新 description。
+// 注意：core 已不再提供「建团队」的直写入口——HTTP 建团队统一转发 authd
+// （groups 表是 OIDC groups claim 的身份源，见 teams_proxy.go），
+// 这里的 EnsureTeam 只服务 cored 启动期的 seed，不走 HTTP。
 func (s *Store) EnsureTeam(ctx context.Context, t Team) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO groups (name, description) VALUES ($1, $2)

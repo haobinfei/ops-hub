@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -71,19 +72,25 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "团队名只能用字母数字和 - _")
 			return
 		}
-		if err := s.groups.CreateTeam(r.Context(), authz.Team{
-			Name: req.Name, Description: req.Description,
-		}); err != nil {
-			if errors.Is(err, authz.ErrTeamExists) {
-				writeErr(w, http.StatusConflict, "团队已存在")
-				return
-			}
-			writeErr(w, http.StatusInternalServerError, "创建失败")
+		// 建团队的写入口统一在 authd（groups 表是 OIDC groups claim 的唯一身份源，
+		// core 不直写）：core 只做能力检查，写入转发 authd 的 POST /api/v1/groups。
+		// 校验与重名语义在 authd 侧也有一份，两边同口径。
+		payload, _ := json.Marshal(map[string]string{
+			"name": req.Name, "description": req.Description,
+		})
+		code, body, ok := s.forwardToAuth(w, r, http.MethodPost, "/api/v1/groups", payload)
+		if !ok {
 			return
 		}
-		_ = s.audit.Record(r.Context(), id.Email, id.ID, "team.create", "team", req.Name,
-			map[string]any{"description": req.Description})
-		writeJSON(w, http.StatusCreated, map[string]string{"name": req.Name})
+		// authd 无审计设施，team.create 的审计留在 core：转发成功（201）才记，
+		// 409/4xx 原样透传给前端（团队页 409 内联展示依赖 error 消息原文）。
+		if code == http.StatusCreated {
+			_ = s.audit.Record(r.Context(), id.Email, id.ID, "team.create", "team", req.Name,
+				map[string]any{"description": req.Description})
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(code)
+		_, _ = w.Write(body)
 	})(w, r)
 }
 

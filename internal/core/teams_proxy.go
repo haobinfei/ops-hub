@@ -8,6 +8,7 @@ package core
 // 前端只访问 core，core 带着浏览器的会话 cookie 转发到 authd。
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 )
@@ -44,6 +45,31 @@ func (s *Server) proxyToAuth(w http.ResponseWriter, r *http.Request, corePath, a
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(body)
+}
+
+// forwardToAuth 把一个已构造好的 JSON 请求体发到 authd，返回上游状态码与响应体，
+// 交给调用方决定怎么回写。给「core 要看上游结果才能做事」的场景用：
+// 建团队成功（201）后 core 要写自己的审计（core_audit），不能纯透传。
+// 纯透传场景用上面的 proxyToAuth。
+func (s *Server) forwardToAuth(w http.ResponseWriter, r *http.Request, method, authPath string, body []byte) (int, []byte, bool) {
+	req, err := http.NewRequestWithContext(r.Context(), method, s.cfg.AuthURL+authPath, bytes.NewReader(body))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "转发失败")
+		return 0, nil, false
+	}
+	if cookie, _ := r.Cookie("opshub_sid"); cookie != nil {
+		req.AddCookie(cookie)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "认证服务不可用")
+		return 0, nil, false
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, respBody, true
 }
 
 // handleListTeams 列团队（含成员）。

@@ -122,7 +122,8 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 
 身份的归属单元：工单、告警、权限绑定、资源作用域都按团队归属。团队名就是团队标识（如 `serving` / `platform`），建好后不可改名。
 
-- 权威位置：`groups` 表；`internal/core/authz/store.go`（团队、namespace 归属）、`internal/auth/teams.go`（成员）
+- 权威位置：`groups` 表；`internal/auth/teams.go`（团队与成员的唯一写入口：建团队、加/移成员），`internal/core/authz/store.go`（资源作用域、启动期 seed 的 EnsureTeam）、`internal/core/teams_proxy.go`（core → authd 转发）
+- 写入口统一：建团队经 core 转发 authd `POST /api/v1/groups`，core 不直写 groups 表；core 转发成功（201）后记 `team.create` 审计
 - 成员多对多：一个人可属多个团队，负责人是成员的一种角色（owner），不是独立字段
 - 来源（`source`）：`manual` 可手工创建并维护成员；`feishu` / `ldap` 由同步写入、界面只读（见 `docs/identity-source.md`）
 - 资源作用域按集群划分：`(集群, namespace)` 归某个团队；同一集群的同名 namespace 只能属于一个团队，不同集群的同名 namespace 可归不同团队；`cluster='*'` 表示所有集群都生效（存量映射的默认值），精确集群优先于通配
