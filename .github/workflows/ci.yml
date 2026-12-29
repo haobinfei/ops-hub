@@ -212,6 +212,13 @@ jobs:
           name: go-binaries
           path: dist-go
 
+      # 可执行位：upload-artifact / download-artifact **不保留 Unix 文件权限**，
+      # 下载出来的二进制是 0644；COPY 进镜像后 ENTRYPOINT 直接报
+      # "exec: /app/cored: permission denied"（2026-12-29 run 52541018668：core/alertd/auth/rcad/tfrun
+      # 全 CrashLoop，web 不受影响）。这里把该镜像对应的产物（含 tfrun 的 terraform）补回 +x。
+      - if: matrix.bin
+        run: chmod +x dist-go/${{ matrix.bin }}/*
+
       # 只有 web 镜像需要 agent 二进制（web/public/agent/ → dist/agent/）
       - if: matrix.name == 'web'
         uses: actions/download-artifact@v4
