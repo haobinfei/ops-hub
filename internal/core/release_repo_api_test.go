@@ -245,7 +245,7 @@ func TestDeliveryVersions(t *testing.T) {
 // 平台固定 key（RELEASE_GITOPS_SSH_KEY）：向导不填凭据 → 用平台 key 兜底（source=platform）。
 func TestPlatformFixedKeyFallback(t *testing.T) {
 	s, f := newRelServer(t, []string{authz.ReleaseRead, authz.ReleaseAdmin, authz.ReleaseCreate}, nil)
-	s.cfg.ReleaseGitopsSSHKey = "PLATFORM-KEY"
+	s.cfg.ReleaseGitopsSSHKey = "PLATFORM-KEY\n"
 	src := &fakeRepoSource{files: map[string]string{"values.yaml": chartValues}}
 	s.repoSource = src
 
@@ -273,8 +273,8 @@ func TestPlatformFixedKeyFallback(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("平台 key 连接仓库应 200：%d %s", rec.Code, rec.Body.String())
 	}
-	if src.lastRepo.Auth.Secret != "PLATFORM-KEY" {
-		t.Fatalf("应把平台 key 传给 repoSource：%q", src.lastRepo.Auth.Secret)
+	if src.lastRepo.Auth.Secret != "PLATFORM-KEY\n" {
+		t.Fatalf("应把平台 key 原样（含末尾换行）传给 repoSource：%q", src.lastRepo.Auth.Secret)
 	}
 
 	// 未配置平台 key 且不填凭据 → 仍 400

@@ -166,7 +166,13 @@ func gitAuth(repo Repo, dir string) (args []string, env []string, err error) {
 	switch repo.Auth.Mode {
 	case AuthModeSSH:
 		keyPath := filepath.Join(dir, "id_key")
-		if err = os.WriteFile(keyPath, []byte(repo.Auth.Secret), 0o600); err != nil {
+		// 私钥末尾必须有换行：少了会 "Load key: error in libcrypto" → GitHub 报 Permission denied
+		// （env 注入或页面粘贴都可能丢末尾换行，这里统一补齐）。
+		key := repo.Auth.Secret
+		if key != "" && !strings.HasSuffix(key, "\n") {
+			key += "\n"
+		}
+		if err = os.WriteFile(keyPath, []byte(key), 0o600); err != nil {
 			return nil, nil, err
 		}
 		sshCmd := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=%s",
