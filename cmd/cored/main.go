@@ -111,6 +111,8 @@ func main() {
 		ReleaseGitHubToken:   os.Getenv("RELEASE_GITHUB_TOKEN"),
 		ReleaseRegistryToken: os.Getenv("RELEASE_REGISTRY_TOKEN"),
 		ReleaseScanInterval:  envDuration("RELEASE_SCAN_INTERVAL", 5*time.Minute),
+		ReleaseGitopsSSHKey:  os.Getenv("RELEASE_GITOPS_SSH_KEY"),
+		ReleaseGitopsToken:   os.Getenv("RELEASE_GITOPS_TOKEN"),
 	}, pool)
 	if err != nil {
 		logx.Fatalf("初始化 core 失败: %v", err)

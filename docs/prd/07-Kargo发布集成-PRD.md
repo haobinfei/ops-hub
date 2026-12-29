@@ -475,6 +475,7 @@ draft ──submit──▶ pending_approval ──approve──▶ approved
 | `RELEASE_SECRET_KEY` | **主密钥**（32 字节 base64）：应用仓库凭据的 AES-256-GCM 密钥；env 注入，**不进库**；为空时不阻止启动，只禁用「明文加密入库」路径（只能 env 引用）；已有密文则报 503「凭据不可解密」 | 生产必填（`openssl rand -base64 32`） |
 | `RELEASE_SECRET_KEY_VERSION` | 主密钥版本号（写进 `release_app_credentials.key_version`，供轮换） | `1` |
 | `RELEASE_GITOPS_TOKEN` | **可选兜底**：应用未配 `repo.auth` 时用的平台级 git 凭据（保留给「只有一个仓库」的简单场景）；配了应用级凭据就以应用级为准 | Secret 注入，可空 |
+| `RELEASE_GITOPS_SSH_KEY` | **可选兜底（v0.14）**：平台固定 SSH 私钥（gitops 仓写 deploy key）；向导不填凭据时用它（`auth.source=platform`）；与 `RELEASE_GITOPS_TOKEN` 二选一按 `auth.mode` 取 | Secret 注入（gitops 复用 `kargoServingCd.gitSshPrivateKey`） |
 | `RELEASE_GITOPS_REPOS` | **可选**：可作为向导下拉候选 / 权限白名单的仓库列表（每个 `{url, defaultBranch}`）；**不是应用的仓库来源**——应用仓库在 `release_apps.repo` 里 | 例 `[{url: github.com/haobinfei/gitops, defaultBranch: master}, {url: github.com/haobinfei/gitops-billing, defaultBranch: main}]` |
 | `RELEASE_GITOPS_ALLOWED_HOSTS` | 允许向导填的 gitops 域名白名单（防 SSRF / 写错地址） | `github.com,gitlab.ss-vip.cn` |
 | `RELEASE_GITOPS_USER` | HTTPS basic 用户名（现有 `runGit` 约定） | `oauth2` / `x-access-token` |

@@ -529,7 +529,7 @@ onMounted(async () => { await loadApps(); await loadPage(); });
                   <div class="tiny dim">认证 {{ a.repo?.auth?.mode }}{{ a.repo?.auth?.envRef ? ` · env ${a.repo.auth.envRef}` : '' }}</div>
                 </td>
                 <td>
-                  <span class="pill" :class="a.hasCredential ? 'ok' : 'idle'">{{ a.hasCredential ? '已加密保存' : '未保存' }}</span>
+                  <span class="pill" :class="(a.hasCredential || a.repo?.auth?.source === 'platform') ? 'ok' : 'idle'">{{ a.hasCredential ? '已加密保存' : (a.repo?.auth?.source === 'platform' ? '平台固定 key' : '未保存') }}</span>
                 </td>
                 <td class="tiny">
                   <template v-if="a.versionMode === 'independent' && a.componentSides && a.componentSides.length">

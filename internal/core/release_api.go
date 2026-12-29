@@ -168,9 +168,23 @@ func (s *Server) buildReleaseApp(in releaseAppBody, existing *release.ReleaseApp
 	}
 	secret := auth.Secret
 	auth.Secret = "" // 明文永远不往后传、不落库、不回显
-	if strings.TrimSpace(auth.EnvRef) != "" {
+	envRef := strings.TrimSpace(auth.EnvRef)
+	hasExistingCred := existing != nil && existing.HasCredential
+	platformOK := s.platformCredAvailable(auth.Mode)
+	switch {
+	case secret != "":
+		auth.Source = release.CredSourceDB
+	case envRef != "":
 		auth.Source = release.CredSourceEnv
-	} else {
+	case hasExistingCred:
+		auth.Source = existing.Repo.Auth.Source
+		if auth.Source == "" {
+			auth.Source = release.CredSourceDB
+		}
+	case platformOK:
+		// v0.14：不填凭据 → 走平台固定 key（RELEASE_GITOPS_SSH_KEY 兜底），向导不用填环境变量引用
+		auth.Source = release.CredSourcePlatform
+	default:
 		auth.Source = release.CredSourceDB
 	}
 
@@ -185,13 +199,21 @@ func (s *Server) buildReleaseApp(in releaseAppBody, existing *release.ReleaseApp
 		}
 		cred = &release.CredentialWrite{Mode: auth.Mode, Cipher: ct, Nonce: nonce, KeyVersion: s.relKey.Version}
 	case existing == nil:
-		// 新建：没有明文就必须有环境变量引用
-		if auth.Source != release.CredSourceEnv || auth.EnvRef == "" {
-			return app, nil, http.StatusBadRequest, "缺少仓库凭据：填明文（保存时加密入库）或填环境变量引用"
+		// 新建：没有明文就必须有环境变量引用或平台固定 key
+		if envRef == "" && !platformOK {
+			return app, nil, http.StatusBadRequest, "缺少仓库凭据：填明文（保存时加密入库），或使用平台固定 key（未配置 RELEASE_GITOPS_SSH_KEY）"
 		}
 	}
 	// 编辑时 secret 为空 → cred == nil（明文留空 = 不改凭据，不是删除）
 	return app, cred, 0, ""
+}
+
+// platformCredAvailable 报告平台固定 key 是否可兜底该认证方式。
+func (s *Server) platformCredAvailable(mode string) bool {
+	if mode == release.AuthModeSSH || mode == "" {
+		return strings.TrimSpace(s.cfg.ReleaseGitopsSSHKey) != ""
+	}
+	return strings.TrimSpace(s.cfg.ReleaseGitopsToken) != ""
 }
 
 func (s *Server) handleListReleaseApps(w http.ResponseWriter, r *http.Request) {
