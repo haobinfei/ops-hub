@@ -89,3 +89,23 @@ func TestReleaseFormsControlsHaveIdOrName(t *testing.T) {
 		}
 	}
 }
+
+// 样式类必须是 styles.css 里真实存在的（2026-12-29：向导/发布页误用了不存在的
+// .field / .note，线上表单塌成一行内联）。锁住：表单字段用 .fld，不用 .field / .note。
+func TestReleaseFormsUseRealStyleClasses(t *testing.T) {
+	for _, rel := range []string{"web/src/views/Release.vue", "web/src/components/ReleaseAppWizard.vue"} {
+		src := readRelFile(t, rel)
+		if strings.Contains(src, `class="field"`) {
+			t.Errorf("%s 用了不存在的 .field 样式类（项目里是 .fld）", rel)
+		}
+		if strings.Contains(src, `class="note"`) {
+			t.Errorf("%s 用了不存在的 .note 样式类", rel)
+		}
+	}
+	css := readRelFile(t, "web/src/styles.css")
+	for _, want := range []string{".fld{", ".row2{"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css 应包含 %s（发布域页面依赖它）", want)
+		}
+	}
+}
