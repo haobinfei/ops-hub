@@ -103,7 +103,10 @@ jobs:
           fi
           # --download-only 拿到的是那一刻完整闭合的依赖集，dpkg 一次装齐；
           # 万一配置顺序问题失败，apt-get -f 兜底补依赖。
+          # chown 是必须的：root 下载的 deb 归 runner 用户所有，否则 post 阶段
+          # actions/cache 打 tar 保存会失败（2026-12-29 run 52484735288 实测）。
           sudo dpkg -i ~/apt-debs/*.deb || sudo apt-get install -f -y -qq
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-debs
       - name: 编译
         working-directory: agent
         run: |

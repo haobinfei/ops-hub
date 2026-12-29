@@ -14,7 +14,11 @@ RUN go env -w GOPROXY=https://goproxy.cn,direct GOTOOLCHAIN=local
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/tfrun ./cmd/tfrun
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tfrun ./cmd/tfrun
+
+# --from 不支持变量展开（buildkit 报 variable expansion is not supported），
+# 官方绕法就是这一层：FROM 里用 ARG 是支持的。
+FROM ${BIN_FROM} AS src
 
 FROM alpine:3.20
 
@@ -33,7 +37,7 @@ RUN apk add --no-cache ca-certificates git unzip \
  && mkdir -p /var/lib/ops-hub/tf /tmp/opshub-tf \
  && chown -R opshub /var/lib/ops-hub /tmp/opshub-tf
 
-COPY --from=${BIN_FROM} /tfrun /app/tfrun
+COPY --from=src /tfrun /app/tfrun
 
 USER opshub
 WORKDIR /app
