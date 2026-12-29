@@ -16,28 +16,34 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tfrun ./cmd/tfrun
 
+# 本地/compose 源码构建路径才执行（CI 经命名上下文 bin，build 阶段整个被跳过，
+# terraform 由 go job 预先放进产物目录）。版本与 ci.yml 的 cache key 保持一致。
+ARG TARGETARCH=amd64
+RUN apk add --no-cache unzip \
+ && wget -q -O /tmp/tf.zip \
+      "https://releases.hashicorp.com/terraform/1.10.5/terraform_1.10.5_linux_${TARGETARCH}.zip" \
+ && unzip -q /tmp/tf.zip -d / \
+ && rm -f /tmp/tf.zip \
+ && chmod +x /terraform
+
 # --from 不支持变量展开（buildkit 报 variable expansion is not supported），
 # 官方绕法就是这一层：FROM 里用 ARG 是支持的。
 FROM ${BIN_FROM} AS src
 
 FROM alpine:3.20
 
-# 版本必须钉死：同一份代码在不同 terraform 版本下可能产出不同 plan，
-# 而差异只在日志的一行里。升级走一次有意识的 PR。
-ARG TF_VERSION=1.10.5
-ARG TARGETARCH=amd64
+# terraform 不再镜像内下载（CI 缓存未命中时实测拖 208s）：二进制随 go job 的
+# 预编译产物走命名上下文 src 进来（本地路径则由 build 阶段下载）。版本钉在
+# ci.yml 的 cache key / 下载 URL，升级走一次有意识的 PR——同一份代码在不同
+# terraform 版本下可能产出不同 plan，而差异只在日志的一行里。
 
 RUN apk add --no-cache ca-certificates git unzip \
- && wget -q -O /tmp/tf.zip \
-      "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_${TARGETARCH}.zip" \
- && unzip -q /tmp/tf.zip -d /usr/local/bin \
- && rm -f /tmp/tf.zip \
- && chmod +x /usr/local/bin/terraform \
  && adduser -D -u 10001 opshub \
  && mkdir -p /var/lib/ops-hub/tf /tmp/opshub-tf \
  && chown -R opshub /var/lib/ops-hub /tmp/opshub-tf
 
 COPY --from=src /tfrun /app/tfrun
+COPY --from=src /terraform /usr/local/bin/terraform
 
 USER opshub
 WORKDIR /app

@@ -47,6 +47,25 @@ jobs:
             mkdir -p dist-go/$t
             CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist-go/$t/$t ./cmd/$t
           done
+      # terraform 也走预编译产物：镜像里 wget hashicorp 的层缓存未命中时实测拖
+      # 208s（2026-12-29 run 52485748896 tfrun 252s）。版本钉死在这里，升级 =
+      # 改 key 与 URL（Dockerfile 里不再下载）。平台升 arm64 时这里要跟着改。
+      - name: 缓存并放入 terraform 二进制
+        uses: actions/cache@v4
+        with:
+          path: ~/tf-download
+          key: terraform-1.10.5-linux-amd64
+      - run: |
+          set -eu
+          mkdir -p ~/tf-download
+          if [ ! -f ~/tf-download/terraform ]; then
+            curl -fsSL -o ~/tf-download/tf.zip \
+              "https://releases.hashicorp.com/terraform/1.10.5/terraform_1.10.5_linux_amd64.zip"
+            unzip -q ~/tf-download/tf.zip -d ~/tf-download
+            rm -f ~/tf-download/tf.zip
+          fi
+          cp ~/tf-download/terraform dist-go/tfrun/terraform
+          chmod +x dist-go/tfrun/terraform
       - if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
