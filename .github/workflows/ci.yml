@@ -135,50 +135,50 @@ jobs:
       pushed: ${{ steps.guard.outputs.ready }}
     strategy:
       fail-fast: false
-    matrix:
-      # bin：该镜像对应的预编译二进制（go job 产物）；web / rca-agent 不是 Go 服务，
-      # 没有 bin，镜像内自己构建。Go 镜像经命名上下文 bin 喂二进制，不再 docker 内重编。
-      include:
-        - name: auth
-          context: .
-          file: ./Dockerfile.auth
-          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
-          scope: auth
-          bin: authd
-        - name: alertd
-          context: .
-          file: ./Dockerfile.alertd
-          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd
-          scope: alertd
-          bin: alertd
-        - name: core
-          context: .
-          file: ./Dockerfile.core
-          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core
-          scope: core
-          bin: cored
-        - name: tfrun
-          context: .
-          file: ./Dockerfile.tfrun
-          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun
-          scope: tfrun
-          bin: tfrun
-        - name: rcad
-          context: .
-          file: ./Dockerfile.rcad
-          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad
-          scope: rcad
-          bin: rcad
-        - name: rca-agent
-          context: ./rca-agent
-          file: ./rca-agent/Dockerfile
-          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rca-agent
-          scope: rca-agent
-        - name: web
-          context: ./web
-          file: ./web/Dockerfile
-          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
-          scope: web
+      matrix:
+        # bin：该镜像对应的预编译二进制（go job 产物）；web / rca-agent 不是 Go 服务，
+        # 没有 bin，镜像内自己构建。Go 镜像经命名上下文 bin 喂二进制，不再 docker 内重编。
+        include:
+          - name: auth
+            context: .
+            file: ./Dockerfile.auth
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
+            scope: auth
+            bin: authd
+          - name: alertd
+            context: .
+            file: ./Dockerfile.alertd
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd
+            scope: alertd
+            bin: alertd
+          - name: core
+            context: .
+            file: ./Dockerfile.core
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core
+            scope: core
+            bin: cored
+          - name: tfrun
+            context: .
+            file: ./Dockerfile.tfrun
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun
+            scope: tfrun
+            bin: tfrun
+          - name: rcad
+            context: .
+            file: ./Dockerfile.rcad
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad
+            scope: rcad
+            bin: rcad
+          - name: rca-agent
+            context: ./rca-agent
+            file: ./rca-agent/Dockerfile
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rca-agent
+            scope: rca-agent
+          - name: web
+            context: ./web
+            file: ./web/Dockerfile
+            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
+            scope: web
     steps:
       - uses: actions/checkout@v7
 
@@ -230,7 +230,7 @@ jobs:
 
       # --provenance=false --sbom=false 是硬要求：ACR 拒 OCI 空层 manifest
       # 各镜像独立 matrix 并行构建，cache scope 与之前保持一致（已有缓存还能命中）
-      # Go 镜像：contexts 把预编译二进制目录挂成命名上下文 bin，Dockerfile 里
+      # Go 镜像：build-contexts 把预编译二进制目录挂成命名上下文 bin，Dockerfile 里
       # BIN_FROM=bin 让最终 COPY 从 bin 取（build 阶段整个被跳过，不再重编）。
       # web / rca-agent 无 bin，表达式求值为空串，build-push-action 会过滤空输入。
       - if: steps.guard.outputs.ready == 'true'
@@ -245,7 +245,7 @@ jobs:
           tags: ${{ matrix.image }}:${{ steps.ver.outputs.ver }}
           cache-from: type=gha,scope=${{ matrix.scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
-          contexts: ${{ matrix.bin && format('{0}/dist-go/{1}', github.workspace, matrix.bin) || '' }}
+          build-contexts: ${{ matrix.bin && format('{0}/dist-go/{1}', github.workspace, matrix.bin) || '' }}
           build-args: ${{ matrix.bin && 'BIN_FROM=bin' || '' }}
 
       - if: steps.guard.outputs.ready == 'true'
