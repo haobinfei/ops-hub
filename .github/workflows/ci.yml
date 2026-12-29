@@ -245,7 +245,7 @@ jobs:
           tags: ${{ matrix.image }}:${{ steps.ver.outputs.ver }}
           cache-from: type=gha,scope=${{ matrix.scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
-          build-contexts: ${{ matrix.bin && format('{0}/dist-go/{1}', github.workspace, matrix.bin) || '' }}
+          build-contexts: ${{ matrix.bin && format('bin={0}/dist-go/{1}', github.workspace, matrix.bin) || '' }}
           build-args: ${{ matrix.bin && 'BIN_FROM=bin' || '' }}
 
       - if: steps.guard.outputs.ready == 'true'
