@@ -234,7 +234,7 @@ onMounted(async () => { await loadApps(); await loadPage(); });
     <PageHead title="发布" sub="一次提交（两侧 key 同写）· 两次 sync（先小流量侧、放行后主侧）· Argo CD 只读判收敛">
       <template v-if="page.k !== 'apps' && apps.length">
         <label class="tiny" for="rel-app-picker">应用</label>
-        <select id="rel-app-picker" :value="curApp" @change="pickApp($event.target.value)">
+        <select id="rel-app-picker" class="sel" style="min-width: 220px" :value="curApp" @change="pickApp($event.target.value)">
           <option v-for="a in apps" :key="a.id" :value="a.id">{{ a.id }} · {{ a.name }}</option>
         </select>
       </template>
