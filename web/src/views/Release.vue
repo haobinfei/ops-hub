@@ -82,16 +82,49 @@ const stateFilter = ref('');
 const orderErr = ref('');
 const detail = ref(null);
 const detailSides = ref(null);
+const listSides = ref(null);
 const orderBusy = ref(false);
+const RUNNING_STATES = new Set(['promoting_next', 'observing', 'promoting_main', 'rolling_back']);
 
 async function loadOrders() {
-  if (!curApp.value) { orders.value = []; return; }
+  if (!curApp.value) { orders.value = []; listSides.value = null; return; }
   orderErr.value = '';
+  const appId = curApp.value;
   try {
-    const d = await api.releaseOrders(curApp.value, stateFilter.value);
+    const d = await api.releaseOrders(appId, stateFilter.value);
+    if (appId !== curApp.value) return;
     orders.value = d.orders || [];
   } catch (e) {
     orderErr.value = e.message || '加载失败';
+  }
+  // KPI 的主侧/小流量侧当前版本：读 Argo CD 已同步版本
+  api.deliverySides(appId).then((d) => { if (appId === curApp.value) listSides.value = d; }).catch(() => {});
+}
+const kpiRunning = computed(() => orders.value.filter((o) => RUNNING_STATES.has(o.state)).length);
+const kpiPending = computed(() => orders.value.filter((o) => o.state === 'pending_approval').length);
+function sideVersion(which) {
+  const cs = listSides.value?.components || [];
+  if (!cs.length) return '—';
+  const vs = [...new Set(cs.map((c) => c[which].synced || c[which].target || '—'))];
+  return cs.length > 1 ? `${vs.length} 套 · ${vs.join(' / ')}` : vs[0];
+}
+const kpiMainVer = computed(() => sideVersion('main'));
+const kpiNextVer = computed(() => sideVersion('next'));
+// 「当前卡在」：一步看懂这张单停在哪
+function stuckAt(o) {
+  switch (o.state) {
+    case 'draft': return '草稿（待提交审批）';
+    case 'pending_approval': return '待审批';
+    case 'approved': return '待开始（可 start → 一次 commit + sync 小流量侧）';
+    case 'promoting_next': return 'sync 小流量侧 / 等 Argo CD 收敛';
+    case 'observing': return `观察窗（判据 ${o.verdict || '未判'}）`;
+    case 'promoting_main': return '放行后等主侧 sync 收敛';
+    case 'succeeded': return '—';
+    case 'failed': return `失败（${o.currentLeg === 'main' ? '主侧' : '小流量侧'}）· 可重试或回滚`;
+    case 'rolling_back': return '回滚中 / 等收敛';
+    case 'rolled_back': return '—';
+    case 'cancelled': return '—';
+    default: return '—';
   }
 }
 async function openOrder(id) {
@@ -246,6 +279,7 @@ onMounted(async () => { await loadApps(); await loadPage(); });
           <option v-for="a in apps" :key="a.id" :value="a.id">{{ a.id }} · {{ a.name }}</option>
         </select>
       </template>
+      <span v-if="page.k === 'list' && listSides && !detail" class="pill idle">权重 90/10</span>
       <button v-if="page.k === 'list' && canCreate" class="btn sm" :disabled="!curApp" @click="openNewOrder">＋ 新建发布单</button>
       <button v-if="page.k === 'apps' && canAdmin" class="btn sm" @click="openWizard(null)">＋ 新建发布应用</button>
     </PageHead>
@@ -272,6 +306,30 @@ onMounted(async () => { await loadApps(); await loadPage(); });
       </div>
 
       <template v-else>
+        <!-- KPI：进行中 / 待审批 / 两侧当前版本（对齐原型） -->
+        <div class="stats">
+          <div class="card stat">
+            <div class="k">进行中的发布单</div>
+            <div class="v">{{ kpiRunning }}</div>
+            <div class="d">promoting_next / observing / promoting_main / rolling_back</div>
+          </div>
+          <div class="card stat">
+            <div class="k">待审批</div>
+            <div class="v">{{ kpiPending }}</div>
+            <div class="d">pending_approval（当前应用）</div>
+          </div>
+          <div class="card stat">
+            <div class="k">主侧当前版本</div>
+            <div class="v">{{ kpiMainVer }}</div>
+            <div class="d">Argo CD 已同步版本（sync.revision）</div>
+          </div>
+          <div class="card stat">
+            <div class="k">小流量侧当前版本</div>
+            <div class="v">{{ kpiNextVer }}</div>
+            <div class="d">Argo CD 已同步版本（sync.revision）</div>
+          </div>
+        </div>
+
         <div class="filterbar">
           <label class="tiny" for="rel-state">状态</label>
           <select id="rel-state" v-model="stateFilter">
@@ -292,22 +350,24 @@ onMounted(async () => { await loadApps(); await loadPage(); });
               <thead>
                 <tr>
                   <th style="width: 90px">单号</th><th style="width: 120px">版本</th><th style="width: 110px">状态</th>
-                  <th>组件</th><th style="width: 120px">commit</th><th style="width: 110px">判据</th>
-                  <th style="width: 130px">建单人</th><th style="width: 150px">创建时间</th><th style="width: 70px"></th>
+                  <th>当前卡在</th><th style="width: 100px">commit</th>
+                  <th style="width: 130px">建单人</th><th style="width: 150px">更新时间</th><th style="width: 70px"></th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="o in orders" :key="o.id">
                   <td class="mono">{{ o.id }}</td>
-                  <td class="mono">{{ o.versionLabel }}</td>
-                  <td><span class="pill" :class="STATE_CLS[o.state] || 'idle'">{{ STATE_TXT[o.state] || o.state }}</span></td>
-                  <td>
-                    <span v-for="c in o.components" :key="c.component" class="tag">{{ c.component }} {{ c.version }}</span>
+                  <td class="mono">
+                    {{ o.versionLabel }}
+                    <div v-if="o.components && o.components.length > 1" class="tiny dim">
+                      <span v-for="c in o.components" :key="c.component" class="tag" style="margin-right: 2px">{{ c.component }} {{ c.version }}</span>
+                    </div>
                   </td>
+                  <td><span class="pill" :class="STATE_CLS[o.state] || 'idle'">{{ STATE_TXT[o.state] || o.state }}</span></td>
+                  <td class="tiny">{{ stuckAt(o) }}</td>
                   <td class="mono dim">{{ o.commitSha ? o.commitSha.slice(0, 7) : '—' }}</td>
-                  <td class="tiny">{{ o.verdict || '—' }}</td>
                   <td class="tiny">{{ o.createdBy }}</td>
-                  <td class="mono dim tiny">{{ o.createdAt }}</td>
+                  <td class="mono dim tiny">{{ o.updatedAt || o.createdAt }}</td>
                   <td><button class="btn ghost sm" @click="openOrder(o.id)">详情</button></td>
                 </tr>
               </tbody>
