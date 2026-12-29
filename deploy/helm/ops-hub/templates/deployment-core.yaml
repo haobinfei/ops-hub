@@ -208,6 +208,51 @@ spec:
                   key: TF_BACKEND_SECRET_KEY
             {{- end }}
             {{- end }}
+            # ---- 发布域（PRD 07 v0.13 / ADR 0006-0007 / issue #5）----
+            # 凭据加密主密钥走 ops-hub-secret（不进库、不进页面）；缺失时 cored 仍启动，
+            # 只禁用「明文加密入库」路径（v0.10 降级），此时只能填环境变量引用。
+            - name: RELEASE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: RELEASE_SECRET_KEY
+                  optional: true
+            - name: RELEASE_SECRET_KEY_VERSION
+              value: {{ .Values.opsHub.core.releaseSecretKeyVersion | default "1" | quote }}
+            # Argo CD：只读 token（状态轮询）+ 仅 sync 的写 token（业务两侧 get+sync）
+            - name: ARGOCD_URL
+              value: {{ .Values.opsHub.core.argocdURL | default "http://argocd-server.argocd" | quote }}
+            - name: ARGOCD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: ARGOCD_TOKEN
+                  optional: true
+            - name: ARGOCD_SYNC_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: ARGOCD_SYNC_TOKEN
+                  optional: true
+            # 版本发现器：Nexus helm 索引（匿名读）+ 可选 registry / github 凭据
+            - name: RELEASE_HELM_REPO_URL
+              value: {{ .Values.opsHub.core.helmRepoURL | default "http://nexus-nexus-repository-manager.nexus.svc:8081/repository/helm" | quote }}
+            - name: RELEASE_GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: RELEASE_GITHUB_TOKEN
+                  optional: true
+            - name: RELEASE_REGISTRY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: RELEASE_REGISTRY_TOKEN
+                  optional: true
+            - name: RELEASE_SCAN_INTERVAL
+              value: {{ .Values.opsHub.core.releaseScanInterval | default "5m" | quote }}
+            - name: RELEASE_GITOPS_COMMITTER
+              value: {{ .Values.opsHub.core.releaseGitopsCommitter | default "ops-hub <release-bot@ss-vip.cn>" | quote }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 2
@@ -224,3 +269,10 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            # 发布域会往 /tmp 写：git 浅克隆工作目录、SSH 临时私钥（0600）与 known_hosts。
+            # readOnlyRootFilesystem=true 时根文件系统只读，不给 emptyDir 会 "read-only file system"。
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
