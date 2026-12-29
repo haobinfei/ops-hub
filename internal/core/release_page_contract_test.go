@@ -109,3 +109,26 @@ func TestReleaseFormsUseRealStyleClasses(t *testing.T) {
 		}
 	}
 }
+
+// 发布单详情页对齐原型（docs/prd/design/release-preview.html）：左列 4 步进度链/判据/事件/执行记录，
+// 右列 操作/两侧当前/审批记录；Release.vue 在点详情时切到该组件（不是塞在列表下方的内联卡片）。
+func TestReleaseOrderDetailPageContract(t *testing.T) {
+	detail := readRelFile(t, "web/src/components/ReleaseOrderDetail.vue")
+	for _, want := range []string{
+		"发布进度", "准出判据（L4）", "事件", "执行记录", "操作", "两侧当前", "审批记录",
+		"放行升主侧", "回滚本次发布", "一次 commit", "调 sync 主侧",
+	} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("ReleaseOrderDetail.vue 缺 %q", want)
+		}
+	}
+	if strings.Contains(detail, `class="field"`) {
+		t.Error("ReleaseOrderDetail.vue 不应使用不存在的 .field 类")
+	}
+	view := readRelFile(t, "web/src/views/Release.vue")
+	for _, want := range []string{"ReleaseOrderDetail", `@back="closeDetail"`, `@act="act"`} {
+		if !strings.Contains(view, want) {
+			t.Errorf("Release.vue 未接入详情组件：缺 %q", want)
+		}
+	}
+}
