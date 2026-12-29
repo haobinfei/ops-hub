@@ -251,10 +251,11 @@ jobs:
           fi
 
       # --provenance=false --sbom=false 是硬要求：ACR 拒 OCI 空层 manifest
-      # 各镜像独立 matrix 并行构建，cache scope 与之前保持一致（已有缓存还能命中）
-      # Go 镜像：build-contexts 把预编译二进制目录挂成命名上下文 bin，Dockerfile 里
-      # BIN_FROM=bin 让最终 COPY 从 bin 取（build 阶段整个被跳过，不再重编）。
-      # web / rca-agent 无 bin，表达式求值为空串，build-push-action 会过滤空输入。
+      # 各镜像独立 matrix 并行构建。
+      # cache-from/to 只留给 web / rca-agent：Go 镜像已变成 COPY-only（无层可复用），
+      # 反而要在 build 开头全量下载历史胖层（docker 内编译时代导出的），实测
+      # rcad/core 各拖 200s+（run 52487424465）。表达式为空时 build-push-action
+      # 会过滤掉该输入。
       - if: steps.guard.outputs.ready == 'true'
         uses: docker/build-push-action@v6
         with:
@@ -265,8 +266,8 @@ jobs:
           provenance: false
           sbom: false
           tags: ${{ matrix.image }}:${{ steps.ver.outputs.ver }}
-          cache-from: type=gha,scope=${{ matrix.scope }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+          cache-from: ${{ matrix.bin && '' || format('type=gha,scope={0}', matrix.scope) }}
+          cache-to: ${{ matrix.bin && '' || format('type=gha,mode=max,scope={0}', matrix.scope) }}
           build-contexts: ${{ matrix.bin && format('bin={0}/dist-go/{1}', github.workspace, matrix.bin) || '' }}
           build-args: ${{ matrix.bin && 'BIN_FROM=bin' || '' }}
 
