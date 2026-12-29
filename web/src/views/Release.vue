@@ -19,6 +19,7 @@ import PageHead from '../components/PageHead.vue';
 import SubNav from '../components/SubNav.vue';
 import StateBlock from '../components/StateBlock.vue';
 import ReleaseAppWizard from '../components/ReleaseAppWizard.vue';
+import ReleaseOrderDetail from '../components/ReleaseOrderDetail.vue';
 import { api } from '../lib/api';
 import { can, toast } from '../lib/store';
 import { byKey, pageOf } from '../domains';
@@ -80,6 +81,7 @@ const orders = ref([]);
 const stateFilter = ref('');
 const orderErr = ref('');
 const detail = ref(null);
+const detailSides = ref(null);
 const orderBusy = ref(false);
 
 async function loadOrders() {
@@ -95,11 +97,17 @@ async function loadOrders() {
 async function openOrder(id) {
   try {
     detail.value = await api.releaseOrder(id);
+    // 两侧当前（主侧/小流量侧 的已同步版本）：详情页右栏用
+    const appId = detail.value?.app?.id || detail.value?.order?.appId || curApp.value;
+    detailSides.value = null;
+    api.deliverySides(appId).then((d) => {
+      if (detail.value && detail.value.order.id === id) detailSides.value = d;
+    }).catch(() => {});
   } catch (e) {
     toast(e.message || '读取发布单失败');
   }
 }
-function closeDetail() { detail.value = null; }
+function closeDetail() { detail.value = null; detailSides.value = null; }
 
 const OK_MSG = {
   submit: '已提交审批', approve: '已批准', reject: '已驳回', cancel: '已取消',
@@ -247,7 +255,17 @@ onMounted(async () => { await loadApps(); await loadPage(); });
 
     <!-- ============ 发布单 ============ -->
     <template v-if="page.k === 'list'">
-      <div v-if="!loading && !err && !apps.length" class="card">
+      <!-- 详情页（对齐原型：进度链 / 判据 / 事件 / 右栏操作） -->
+      <ReleaseOrderDetail
+        v-if="detail"
+        :detail="detail"
+        :sides="detailSides"
+        :caps="{ create: canCreate, approve: canApprove, rollback: canRollback }"
+        :busy="orderBusy"
+        @back="closeDetail"
+        @act="act"
+      />
+      <div v-else-if="!loading && !err && !apps.length" class="card">
         <StateBlock kind="empty" title="还没有可见的发布应用" desc="先到「管理应用」新建发布应用；或找管理员确认归属团队。">
           <button v-if="canAdmin" class="btn sm" @click="router.push({ path: '/release/apps' })">去管理应用</button>
         </StateBlock>
@@ -324,97 +342,6 @@ onMounted(async () => { await loadApps(); await loadPage(); });
           </div>
         </div>
 
-        <!-- 发布单详情 -->
-        <div v-if="detail" class="card mb-4">
-          <div class="sec">
-            <h2>发布单 {{ detail.order.id }}</h2>
-            <span class="tiny">
-              <span class="pill" :class="STATE_CLS[detail.order.state] || 'idle'">{{ STATE_TXT[detail.order.state] || detail.order.state }}</span>
-              · {{ detail.order.versionLabel }} · {{ detail.app?.id }}
-              <template v-if="detail.order.commitSha"> · commit <code class="mono">{{ detail.order.commitSha.slice(0, 7) }}</code></template>
-            </span>
-            <button class="btn ghost sm" @click="closeDetail">收起</button>
-          </div>
-          <div style="padding: 12px 16px">
-            <div class="tiny" style="margin-bottom: 8px">
-              判据：<b>{{ detail.order.verdict || '未判' }}</b>
-              · 建单 {{ detail.order.createdBy }} @ {{ detail.order.createdAt }}
-              <template v-if="detail.order.approvedBy"> · 批准 {{ detail.order.approvedBy }}</template>
-              <template v-if="detail.order.observingUntil"> · 观察窗到 {{ detail.order.observingUntil }}</template>
-              <template v-if="detail.order.rollbackCommit"> · 回滚 commit <code class="mono">{{ detail.order.rollbackCommit.slice(0, 7) }}</code></template>
-            </div>
-
-            <div class="tablewrap" style="margin-bottom: 10px">
-              <table>
-                <thead><tr><th>组件</th><th>目标版本</th><th>digest</th><th>状态</th></tr></thead>
-                <tbody>
-                  <tr v-for="c in detail.order.components" :key="c.component">
-                    <td class="mono">{{ c.component }}</td>
-                    <td class="mono">{{ c.version }}</td>
-                    <td class="mono tiny dim">{{ c.digest || '—' }}</td>
-                    <td><span class="pill" :class="STATE_CLS[c.state] || 'idle'">{{ STATE_TXT[c.state] || c.state || '—' }}</span></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px">
-              <template v-if="detail.order.state === 'draft'">
-                <button v-if="canCreate" class="btn sm" :disabled="orderBusy" @click="act('submit')">提交审批</button>
-                <button v-if="canCreate" class="btn ghost sm" :disabled="orderBusy" @click="act('cancel')">取消</button>
-              </template>
-              <template v-else-if="detail.order.state === 'pending_approval'">
-                <button v-if="canApprove" class="btn sm" :disabled="orderBusy" @click="act('approve')">批准</button>
-                <button v-if="canApprove" class="btn ghost sm" :disabled="orderBusy" @click="act('reject')">驳回</button>
-                <button v-if="canCreate" class="btn ghost sm" :disabled="orderBusy" @click="act('cancel')">取消</button>
-              </template>
-              <template v-else-if="detail.order.state === 'approved'">
-                <button v-if="canCreate" class="btn sm" :disabled="orderBusy" @click="act('start')">开始（一次 commit 写两侧 key + sync 小流量侧）</button>
-                <button v-if="canCreate" class="btn ghost sm" :disabled="orderBusy" @click="act('cancel')">取消</button>
-              </template>
-              <template v-else-if="detail.order.state === 'observing'">
-                <button v-if="canApprove" class="btn sm" :disabled="orderBusy || detail.order.verdict !== 'PASS'" @click="act('release')">放行升主侧（只 sync 主侧）</button>
-                <button v-if="canApprove" class="btn ghost sm" :disabled="orderBusy" @click="act('judge', { verdict: 'PASS' })">判据 PASS</button>
-                <button v-if="canApprove" class="btn ghost sm" :disabled="orderBusy" @click="act('judge', { verdict: 'INCONCLUSIVE' })">判据 INCONCLUSIVE</button>
-                <button v-if="canApprove" class="btn ghost sm" :disabled="orderBusy" @click="act('judge', { verdict: 'FAIL' })">判据 FAIL</button>
-                <button v-if="canRollback" class="btn danger sm" :disabled="orderBusy" @click="act('rollback')">回滚小流量侧</button>
-              </template>
-              <template v-else-if="detail.order.state === 'failed'">
-                <button v-if="canCreate" class="btn sm" :disabled="orderBusy" @click="act('retry')">重试（不重写 git，重新 sync）</button>
-                <button v-if="canRollback" class="btn danger sm" :disabled="orderBusy" @click="act('rollback')">回滚</button>
-              </template>
-              <template v-else-if="detail.order.state === 'promoting_main' || detail.order.state === 'succeeded'">
-                <button v-if="canRollback" class="btn danger sm" :disabled="orderBusy" @click="act('rollback')">回滚本次发布（两侧都退）</button>
-              </template>
-            </div>
-
-            <div v-if="detail.executions && detail.executions.length" class="tablewrap" style="margin-bottom: 10px">
-              <table>
-                <thead><tr><th>action</th><th>状态</th><th>commit</th><th>Argo CD 应用</th><th>revision</th><th>health</th><th>message</th></tr></thead>
-                <tbody>
-                  <tr v-for="x in detail.executions" :key="x.id">
-                    <td class="mono">{{ x.action }}</td>
-                    <td><span class="pill" :class="x.status === 'succeeded' ? 'ok' : x.status === 'failed' ? 'bad' : 'run'">{{ x.status }}</span></td>
-                    <td class="mono dim">{{ x.commitSha ? x.commitSha.slice(0, 7) : '—' }}</td>
-                    <td class="mono tiny">{{ x.argoApp }}</td>
-                    <td class="mono tiny">{{ x.argoRevision || '—' }}</td>
-                    <td class="tiny">{{ x.argoHealth || '—' }}</td>
-                    <td class="tiny">{{ x.message || '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="sec" style="padding: 6px 0"><h2 style="font-size: 13px">事件流</h2></div>
-            <div v-if="detail.events && detail.events.length" class="tiny">
-              <div v-for="e in detail.events" :key="e.id" style="padding: 3px 0">
-                <b class="mono">{{ e.action }}</b> · {{ e.actor }} <span class="dim">@ {{ e.at }}</span>
-                <template v-if="e.comment"> · {{ e.comment }}</template>
-              </div>
-            </div>
-            <div v-else class="tiny dim">暂无事件</div>
-          </div>
-        </div>
       </template>
     </template>
 
