@@ -253,6 +253,19 @@ spec:
               value: {{ .Values.opsHub.core.releaseScanInterval | default "5m" | quote }}
             - name: RELEASE_GITOPS_COMMITTER
               value: {{ .Values.opsHub.core.releaseGitopsCommitter | default "ops-hub <release-bot@ss-vip.cn>" | quote }}
+            # 平台固定 key（v0.14）：应用没填凭据时兜底；SSH 默认（gitops 仓写 deploy key）
+            - name: RELEASE_GITOPS_SSH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: RELEASE_GITOPS_SSH_KEY
+                  optional: true
+            - name: RELEASE_GITOPS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: RELEASE_GITOPS_TOKEN
+                  optional: true
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 2

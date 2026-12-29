@@ -94,6 +94,10 @@ type Config struct {
 	ReleaseGitHubToken   string
 	ReleaseRegistryToken string
 	ReleaseScanInterval  time.Duration
+	// 发布域平台固定 key（v0.14）：应用未填凭据时的兜底，等价 PRD 的「平台级 git 凭据」。
+	// SSH 用 RELEASE_GITOPS_SSH_KEY（gitops 仓写 deploy key）；HTTPS 用 RELEASE_GITOPS_TOKEN。
+	ReleaseGitopsSSHKey string
+	ReleaseGitopsToken  string
 }
 
 type Server struct {

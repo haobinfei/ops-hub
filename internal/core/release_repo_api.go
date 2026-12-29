@@ -65,7 +65,15 @@ func (s *Server) releaseRepoSecret(ctx context.Context, appID string, auth relea
 			return "", http.StatusInternalServerError, "读取凭据失败"
 		}
 	}
-	return "", http.StatusBadRequest, "缺少仓库凭据：填明文（保存时加密入库）或填环境变量引用"
+	// 平台固定 key 兜底（v0.14）：应用没填凭据时用平台级一把 key（SSH 默认）。
+	if auth.Mode == release.AuthModeSSH || auth.Mode == "" {
+		if k := strings.TrimSpace(s.cfg.ReleaseGitopsSSHKey); k != "" {
+			return k, 0, ""
+		}
+	} else if tok := strings.TrimSpace(s.cfg.ReleaseGitopsToken); tok != "" {
+		return tok, 0, ""
+	}
+	return "", http.StatusBadRequest, "缺少仓库凭据：填明文，或使用平台固定 key（RELEASE_GITOPS_SSH_KEY）"
 }
 
 // classifyRepoErr 把 git 报错归成 reason 词表（PRD §5.1 repo-files）。

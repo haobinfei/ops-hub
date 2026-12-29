@@ -198,7 +198,8 @@ const checks = computed(() => {
   c.conn = connected.value ? 'ok' : 'bad';
   c.file = form.repo.file && repoFiles.value.includes(form.repo.file) ? 'ok' : 'bad';
   const a = form.repo.auth;
-  c.auth = editing.value && props.app?.hasCredential ? 'ok' : (a.secret || a.envRef ? 'ok' : 'bad');
+  const platformOk = a.mode === 'ssh' || a.mode === '';
+  c.auth = editing.value && props.app?.hasCredential ? 'ok' : (a.secret || a.envRef || platformOk ? 'ok' : 'bad');
   c.id = /^[a-z0-9-]+$/.test(form.id) && form.id.length <= 32 && !form.id.startsWith('-') && !form.id.endsWith('-') ? 'ok' : 'bad';
   c.comps = form.components.length > 0 && form.components.every((x) => x.id) ? 'ok' : 'bad';
   let argoOk = true, keysOk = true;
@@ -304,20 +305,15 @@ async function save() {
             </select>
           </div>
           <div class="fld">
-            <label for="rw-auth-envref">环境变量引用（可选）</label>
-            <input id="rw-auth-envref" v-model="form.repo.auth.envRef" placeholder="RELEASE_GITOPS_TOKEN" @input="onAuthInput('envRef', $event.target.value)" />
-          </div>
-        </div>
-        <div class="row2">
-          <div class="fld">
             <label for="rw-auth-user">用户名（token/basic）</label>
             <input id="rw-auth-user" v-model="form.repo.auth.username" @input="onAuthInput('username', $event.target.value)" />
           </div>
-          <div class="fld">
-            <label for="rw-auth-secret">{{ editing ? '凭据明文（留空 = 不改）' : '凭据明文（保存时加密入库）' }}</label>
-            <input id="rw-auth-secret" type="password" :value="form.repo.auth.secret" autocomplete="new-password"
-                   placeholder="一次性提交，不回显" @input="onAuthInput('secret', $event.target.value)" />
-          </div>
+        </div>
+        <div class="fld">
+          <label for="rw-auth-secret">{{ editing ? '凭据明文（可选，留空 = 不改）' : '凭据明文（可选，留空 = 用平台固定 SSH key）' }}</label>
+          <input id="rw-auth-secret" type="password" :value="form.repo.auth.secret" autocomplete="new-password"
+                 placeholder="留空用平台固定 key；填了保存时加密入库、不回显" @input="onAuthInput('secret', $event.target.value)" />
+          <div class="tiny">默认用平台固定 SSH key（ops-hub-secret 的 RELEASE_GITOPS_SSH_KEY，一套 key 所有发布应用共用）；要专用 key 就粘一次明文，保存时加密进 release_app_credentials。</div>
         </div>
         <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px">
           <button class="btn sm" :disabled="busy" @click="connect">连接仓库</button>

@@ -25,10 +25,12 @@ const (
 	AuthModeBasic = "basic"
 )
 
-// 凭据来源：db = 加密入库（release_app_credentials）；env = out-of-band 环境变量引用。
+// 凭据来源：db = 加密入库（release_app_credentials）；env = out-of-band 环境变量引用；
+// platform = 平台固定 key（RELEASE_GITOPS_SSH_KEY / RELEASE_GITOPS_TOKEN 兜底，v0.14）。
 const (
-	CredSourceDB  = "db"
-	CredSourceEnv = "env"
+	CredSourceDB       = "db"
+	CredSourceEnv      = "env"
+	CredSourcePlatform = "platform"
 )
 
 // L4 准出判据结论。

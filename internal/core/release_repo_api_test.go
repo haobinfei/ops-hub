@@ -241,3 +241,45 @@ func TestDeliveryVersions(t *testing.T) {
 		t.Fatalf("空态应 200：%d", rec.Code)
 	}
 }
+
+// 平台固定 key（RELEASE_GITOPS_SSH_KEY）：向导不填凭据 → 用平台 key 兜底（source=platform）。
+func TestPlatformFixedKeyFallback(t *testing.T) {
+	s, f := newRelServer(t, []string{authz.ReleaseRead, authz.ReleaseAdmin, authz.ReleaseCreate}, nil)
+	s.cfg.ReleaseGitopsSSHKey = "PLATFORM-KEY"
+	src := &fakeRepoSource{files: map[string]string{"values.yaml": chartValues}}
+	s.repoSource = src
+
+	// 新建应用不填 secret/envRef → 允许保存，source=platform，不写 release_app_credentials
+	body := `{"id":"billing","name":"计费","versionMode":"locked",
+		"repo":{"url":"github.com/haobinfei/gitops","branch":"master","file":"values.yaml","auth":{"mode":"ssh"}},
+		"components":[{"id":"billing","versionSource":{"type":"helm","chart":"billing"}}],
+		"sides":{"next":{"key":"billing.chartVersion.next","argoApp":"billing-next"},"main":{"key":"billing.chartVersion.main","argoApp":"billing"}}}`
+	rec := relReq(t, s, "POST", "/api/v1/release-apps", body)
+	if rec.Code != 201 {
+		t.Fatalf("平台固定 key 兜底应能保存：%d %s", rec.Code, rec.Body.String())
+	}
+	resp := decodeBody(t, rec)
+	authObj := resp["repo"].(map[string]any)["auth"].(map[string]any)
+	if authObj["source"] != "platform" {
+		t.Fatalf("source 应为 platform：%v", authObj)
+	}
+	if _, ok := f.creds["billing"]; ok {
+		t.Fatal("平台固定 key 不应写 release_app_credentials")
+	}
+
+	// 连接仓库：不传明文 / appId 也能用平台 key
+	rec = relReq(t, s, "POST", "/api/v1/release-apps/repo-files",
+		`{"repo":{"url":"github.com/haobinfei/gitops","branch":"master","auth":{"mode":"ssh"}}}`)
+	if rec.Code != 200 {
+		t.Fatalf("平台 key 连接仓库应 200：%d %s", rec.Code, rec.Body.String())
+	}
+	if src.lastRepo.Auth.Secret != "PLATFORM-KEY" {
+		t.Fatalf("应把平台 key 传给 repoSource：%q", src.lastRepo.Auth.Secret)
+	}
+
+	// 未配置平台 key 且不填凭据 → 仍 400
+	s2, _ := newRelServer(t, []string{authz.ReleaseAdmin}, nil)
+	if rec := relReq(t, s2, "POST", "/api/v1/release-apps", body); rec.Code != 400 {
+		t.Fatalf("无平台 key 又无凭据应 400，得到 %d", rec.Code)
+	}
+}
