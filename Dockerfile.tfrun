@@ -3,6 +3,10 @@
 # 为什么单独一个镜像而不是塞进 core：这个容器里放着三家云的临时凭证，
 # 它要能出公网、要能跑别人的代码，绝不能和对外提供 HTTP 的 cored 共用镜像
 # 和 ServiceAccount（详见 docs/terraform.md §7）。
+#
+# 二进制两条来源，BIN_FROM 选 COPY 来源：CI 经命名上下文 bin 喂预编译产物
+# （BIN_FROM=bin，build 阶段被跳过）；本地/compose 源码构建走默认 build 阶段。
+ARG BIN_FROM=build
 
 FROM golang:1.26-alpine AS build
 WORKDIR /src
@@ -29,7 +33,7 @@ RUN apk add --no-cache ca-certificates git unzip \
  && mkdir -p /var/lib/ops-hub/tf /tmp/opshub-tf \
  && chown -R opshub /var/lib/ops-hub /tmp/opshub-tf
 
-COPY --from=build /out/tfrun /app/tfrun
+COPY --from=${BIN_FROM} /tfrun /app/tfrun
 
 USER opshub
 WORKDIR /app

@@ -35,8 +35,24 @@ jobs:
           cache: true
       - run: go vet ./...
       - run: go test ./...
-      - run: go build -o /tmp/authd ./cmd/authd
-      - run: go build -o /tmp/rcad ./cmd/rcad
+      # 预编译 5 个服务二进制，经命名上下文喂给 image job：镜像阶段不再在 docker
+      # 里现场重编。之前 COPY . . 一变、buildkit 层缓存就失效，冷 GOCACHE 全量编译
+      # 还可能撞上 runner 访问 goproxy.cn 慢，core/rcad 镜像实测拖到 7 分钟
+      # （2026-12-23 run 51287625662：core 437s / rcad 382s）。
+      # setup-go 的模块缓存让这 5 个编译只花几十秒；编译参数与各 Dockerfile 的
+      # build 阶段保持一致（CGO_ENABLED=0 -trimpath -s -w）。
+      - run: |
+          set -eu
+          for t in authd alertd cored rcad tfrun; do
+            mkdir -p dist-go/$t
+            CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist-go/$t/$t ./cmd/$t
+          done
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-binaries
+          path: dist-go/
+          retention-days: 1
 
   web:
     name: web · build
@@ -68,10 +84,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: agent
+      # apt 源慢的时候这步能拖 3~4 分钟（2026-12-29 run 52480371991 实测 224s，
+      # 12-23 同一步只要 11s）：deb 包缓存进 ~/apt-debs，命中就完全不走网络，
+      # dpkg 本地装，稳定十几秒。要升工具链版本就 bump key 里的 v1。
+      - name: 缓存交叉编译工具链 deb 包
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-debs
+          key: apt-cross-toolchain-v1
       - name: 装交叉编译工具链
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq musl-tools gcc-aarch64-linux-gnu
+          mkdir -p ~/apt-debs/partial
+          if ! ls ~/apt-debs/*.deb >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --download-only \
+              -o Dir::Cache::archives="$HOME/apt-debs" \
+              musl-tools gcc-aarch64-linux-gnu
+          fi
+          # --download-only 拿到的是那一刻完整闭合的依赖集，dpkg 一次装齐；
+          # 万一配置顺序问题失败，apt-get -f 兜底补依赖。
+          sudo dpkg -i ~/apt-debs/*.deb || sudo apt-get install -f -y -qq
       - name: 编译
         working-directory: agent
         run: |
@@ -103,45 +135,60 @@ jobs:
       pushed: ${{ steps.guard.outputs.ready }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: auth
-            context: .
-            file: ./Dockerfile.auth
-            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
-            scope: auth
-          - name: alertd
-            context: .
-            file: ./Dockerfile.alertd
-            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd
-            scope: alertd
-          - name: core
-            context: .
-            file: ./Dockerfile.core
-            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core
-            scope: core
-          - name: tfrun
-            context: .
-            file: ./Dockerfile.tfrun
-            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun
-            scope: tfrun
-          - name: rcad
-            context: .
-            file: ./Dockerfile.rcad
-            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad
-            scope: rcad
-          - name: rca-agent
-            context: ./rca-agent
-            file: ./rca-agent/Dockerfile
-            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rca-agent
-            scope: rca-agent
-          - name: web
-            context: ./web
-            file: ./web/Dockerfile
-            image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
-            scope: web
+    matrix:
+      # bin：该镜像对应的预编译二进制（go job 产物）；web / rca-agent 不是 Go 服务，
+      # 没有 bin，镜像内自己构建。Go 镜像经命名上下文 bin 喂二进制，不再 docker 内重编。
+      include:
+        - name: auth
+          context: .
+          file: ./Dockerfile.auth
+          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth
+          scope: auth
+          bin: authd
+        - name: alertd
+          context: .
+          file: ./Dockerfile.alertd
+          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd
+          scope: alertd
+          bin: alertd
+        - name: core
+          context: .
+          file: ./Dockerfile.core
+          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core
+          scope: core
+          bin: cored
+        - name: tfrun
+          context: .
+          file: ./Dockerfile.tfrun
+          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun
+          scope: tfrun
+          bin: tfrun
+        - name: rcad
+          context: .
+          file: ./Dockerfile.rcad
+          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad
+          scope: rcad
+          bin: rcad
+        - name: rca-agent
+          context: ./rca-agent
+          file: ./rca-agent/Dockerfile
+          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rca-agent
+          scope: rca-agent
+        - name: web
+          context: ./web
+          file: ./web/Dockerfile
+          image: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web
+          scope: web
     steps:
       - uses: actions/checkout@v7
+
+      # Go 镜像要的预编译二进制（整体 5 个加起来几十 MB，下载比重编快得多）。
+      # 注意用真值判断：web/rca-agent 的 matrix.bin 未定义（null），与 '' 比较不为假。
+      - if: matrix.bin
+        uses: actions/download-artifact@v4
+        with:
+          name: go-binaries
+          path: dist-go
 
       # 只有 web 镜像需要 agent 二进制（web/public/agent/ → dist/agent/）
       - if: matrix.name == 'web'
@@ -183,6 +230,9 @@ jobs:
 
       # --provenance=false --sbom=false 是硬要求：ACR 拒 OCI 空层 manifest
       # 各镜像独立 matrix 并行构建，cache scope 与之前保持一致（已有缓存还能命中）
+      # Go 镜像：contexts 把预编译二进制目录挂成命名上下文 bin，Dockerfile 里
+      # BIN_FROM=bin 让最终 COPY 从 bin 取（build 阶段整个被跳过，不再重编）。
+      # web / rca-agent 无 bin，表达式求值为空串，build-push-action 会过滤空输入。
       - if: steps.guard.outputs.ready == 'true'
         uses: docker/build-push-action@v6
         with:
@@ -195,6 +245,8 @@ jobs:
           tags: ${{ matrix.image }}:${{ steps.ver.outputs.ver }}
           cache-from: type=gha,scope=${{ matrix.scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+          contexts: ${{ matrix.bin && format('{0}/dist-go/{1}', github.workspace, matrix.bin) || '' }}
+          build-args: ${{ matrix.bin && 'BIN_FROM=bin' || '' }}
 
       - if: steps.guard.outputs.ready == 'true'
         run: echo "已推送 ${{ matrix.image }}:${{ steps.ver.outputs.ver }}"

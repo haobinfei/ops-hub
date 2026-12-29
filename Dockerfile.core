@@ -1,5 +1,12 @@
 # 业务服务镜像（core）：只有 cored 二进制。
 # 与 authd 同一个 Go module、不同的 cmd；分开打镜像是因为发布节奏不同。
+#
+# 二进制两条来源，BIN_FROM 选 COPY 来源：
+#   - CI：go job 预编译好二进制，经命名上下文 bin 喂进来（BIN_FROM=bin），
+#     build 阶段整个被跳过，不再在 docker 里现场重编（冷 GOCACHE + goproxy.cn
+#     曾把构建拖到 7 分钟，见 ci.yml go job 注释）。
+#   - 本地 / docker compose 源码构建：不传 bin 上下文，走默认 build 阶段现场编译。
+ARG BIN_FROM=build
 
 FROM golang:1.26-alpine AS build
 WORKDIR /src
@@ -12,7 +19,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/cored ./cmd/cored
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates && adduser -D -u 10001 opshub
 WORKDIR /app
-COPY --from=build /out/cored /app/cored
+COPY --from=${BIN_FROM} /cored /app/cored
 RUN mkdir -p /app/.keys && chown -R opshub /app
 USER opshub
 EXPOSE 8080
