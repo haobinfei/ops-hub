@@ -262,21 +262,21 @@ async function save() {
       <!-- 第 1 步：基本信息 + 仓库连接 + 生效文件 -->
       <template v-if="step === 0">
         <div class="row2">
-          <div class="field">
+          <div class="fld">
             <label for="rw-id">应用 id *</label>
             <input id="rw-id" v-model="form.id" :readonly="editing" placeholder="serving / zhulong" />
           </div>
-          <div class="field">
+          <div class="fld">
             <label for="rw-name">显示名 *</label>
             <input id="rw-name" v-model="form.name" placeholder="社区主站" />
           </div>
         </div>
         <div class="row2">
-          <div class="field">
+          <div class="fld">
             <label for="rw-owner">归属团队</label>
             <input id="rw-owner" v-model="form.owner" placeholder="serving-team" />
           </div>
-          <div class="field">
+          <div class="fld">
             <label for="rw-mode">versionMode *</label>
             <select id="rw-mode" v-model="form.versionMode" @change="onVersionModeChange">
               <option value="locked">locked（一组版本锁在一张单）</option>
@@ -285,17 +285,17 @@ async function save() {
           </div>
         </div>
         <div class="row2">
-          <div class="field">
+          <div class="fld">
             <label for="rw-repo-url">gitops 仓库（repoURL） *</label>
             <input id="rw-repo-url" v-model="form.repo.url" placeholder="github.com/haobinfei/gitops" @input="onRepoInput" />
           </div>
-          <div class="field">
+          <div class="fld">
             <label for="rw-branch">分支 *</label>
             <input id="rw-branch" v-model="form.repo.branch" placeholder="master" @input="onRepoInput" />
           </div>
         </div>
         <div class="row2">
-          <div class="field">
+          <div class="fld">
             <label for="rw-auth-mode">认证方式</label>
             <select id="rw-auth-mode" v-model="form.repo.auth.mode" @change="resetConn('凭据改了')">
               <option value="ssh">SSH 私钥（deploy key，默认）</option>
@@ -303,35 +303,35 @@ async function save() {
               <option value="basic">HTTPS 用户名 + 密码</option>
             </select>
           </div>
-          <div class="field">
+          <div class="fld">
             <label for="rw-auth-envref">环境变量引用（可选）</label>
             <input id="rw-auth-envref" v-model="form.repo.auth.envRef" placeholder="RELEASE_GITOPS_TOKEN" @input="onAuthInput('envRef', $event.target.value)" />
           </div>
         </div>
         <div class="row2">
-          <div class="field">
+          <div class="fld">
             <label for="rw-auth-user">用户名（token/basic）</label>
             <input id="rw-auth-user" v-model="form.repo.auth.username" @input="onAuthInput('username', $event.target.value)" />
           </div>
-          <div class="field">
+          <div class="fld">
             <label for="rw-auth-secret">{{ editing ? '凭据明文（留空 = 不改）' : '凭据明文（保存时加密入库）' }}</label>
             <input id="rw-auth-secret" type="password" :value="form.repo.auth.secret" autocomplete="new-password"
                    placeholder="一次性提交，不回显" @input="onAuthInput('secret', $event.target.value)" />
           </div>
         </div>
-        <div class="row2" style="align-items: center">
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px">
           <button class="btn sm" :disabled="busy" @click="connect">连接仓库</button>
           <span class="tiny">{{ connMsg }}</span>
         </div>
         <div v-if="connected" class="row2" style="margin-top: 10px">
-          <div class="field">
+          <div class="fld">
             <label for="rw-file">生效文件（来自仓库文件列表） *</label>
             <select id="rw-file" v-model="form.repo.file" @change="onFileChange">
               <option value="">— 选择仓库里的 values 文件 —</option>
               <option v-for="f in repoFiles" :key="f" :value="f">{{ f }}</option>
             </select>
           </div>
-          <div class="field">
+          <div class="fld">
             <label>下一步</label>
             <div style="display: flex; gap: 8px; align-items: center">
               <button class="btn ghost sm" :disabled="busy || !form.repo.file" @click="scan">从仓库读取组件</button>
@@ -348,17 +348,17 @@ async function save() {
       <template v-else-if="step === 1">
         <div v-if="!form.components.length" class="tiny">还没有组件：回第 1 步连接仓库 → 选生效文件 → 从仓库读取组件。</div>
         <div v-for="(c, i) in form.components" :key="i" class="row2" style="margin-bottom: 6px">
-          <div class="field"><label :for="`rw-comp-id-${i}`">组件 id *</label>
+          <div class="fld"><label :for="`rw-comp-id-${i}`">组件 id *</label>
             <input :id="`rw-comp-id-${i}`" v-model="c.id" placeholder="api / serving" /></div>
-          <div class="field"><label :for="`rw-comp-type-${i}`">版本源类型</label>
+          <div class="fld"><label :for="`rw-comp-type-${i}`">版本源类型</label>
             <select :id="`rw-comp-type-${i}`" v-model="c.versionSource.type">
               <option value="helm">helm（Nexus chart）</option>
               <option value="image">image（镜像 tag）</option>
               <option value="git">git（仓库 tag）</option>
             </select></div>
-          <div class="field"><label :for="`rw-comp-chart-${i}`">chart / repo *</label>
+          <div class="fld"><label :for="`rw-comp-chart-${i}`">chart / repo *</label>
             <input :id="`rw-comp-chart-${i}`" v-model="c.versionSource.chart" placeholder="serving" /></div>
-          <div class="field"><label :for="`rw-comp-cons-${i}`">semver 约束</label>
+          <div class="fld"><label :for="`rw-comp-cons-${i}`">semver 约束</label>
             <input :id="`rw-comp-cons-${i}`" v-model="c.versionSource.constraint" placeholder=">=0.7.0" /></div>
           <button class="btn ghost sm" :disabled="form.components.length <= 1" @click="removeComponent(i)">移除</button>
         </div>
@@ -371,30 +371,30 @@ async function save() {
           <div v-for="(cs, i) in form.componentSides" :key="cs.component" class="card" style="padding: 10px 12px; margin-bottom: 8px">
             <div class="tiny"><b>组件 {{ cs.component }}</b></div>
             <div class="row2">
-              <div class="field"><label :for="`rw-ind-nkey-${i}`">next key</label>
+              <div class="fld"><label :for="`rw-ind-nkey-${i}`">next key</label>
                 <input :id="`rw-ind-nkey-${i}`" v-model="cs.next.key" /></div>
-              <div class="field"><label :for="`rw-ind-napp-${i}`">next Argo CD 应用</label>
+              <div class="fld"><label :for="`rw-ind-napp-${i}`">next Argo CD 应用</label>
                 <input :id="`rw-ind-napp-${i}`" v-model="cs.next.argoApp" /></div>
             </div>
             <div class="row2">
-              <div class="field"><label :for="`rw-ind-mkey-${i}`">main key</label>
+              <div class="fld"><label :for="`rw-ind-mkey-${i}`">main key</label>
                 <input :id="`rw-ind-mkey-${i}`" v-model="cs.main.key" /></div>
-              <div class="field"><label :for="`rw-ind-mapp-${i}`">main Argo CD 应用</label>
+              <div class="fld"><label :for="`rw-ind-mapp-${i}`">main Argo CD 应用</label>
                 <input :id="`rw-ind-mapp-${i}`" v-model="cs.main.argoApp" /></div>
             </div>
           </div>
         </template>
         <template v-else>
           <div class="row2">
-            <div class="field"><label for="rw-next-key">小流量侧（next）key *</label>
+            <div class="fld"><label for="rw-next-key">小流量侧（next）key *</label>
               <input id="rw-next-key" v-model="form.sides.next.key" placeholder="serving.chartVersion.next" /></div>
-            <div class="field"><label for="rw-next-app">next Argo CD 应用 *</label>
+            <div class="fld"><label for="rw-next-app">next Argo CD 应用 *</label>
               <input id="rw-next-app" v-model="form.sides.next.argoApp" placeholder="test-serving-next" /></div>
           </div>
           <div class="row2">
-            <div class="field"><label for="rw-main-key">主侧（main）key *</label>
+            <div class="fld"><label for="rw-main-key">主侧（main）key *</label>
               <input id="rw-main-key" v-model="form.sides.main.key" placeholder="serving.chartVersion.main" /></div>
-            <div class="field"><label for="rw-main-app">main Argo CD 应用 *</label>
+            <div class="fld"><label for="rw-main-app">main Argo CD 应用 *</label>
               <input id="rw-main-app" v-model="form.sides.main.argoApp" placeholder="test-serving" /></div>
           </div>
           <div v-if="form.components.length > 1" class="tiny">
@@ -409,11 +409,11 @@ async function save() {
           <span class="pill" :class="checks[key] === 'ok' ? 'ok' : checks[key] === 'warn' ? 'warn' : 'bad'">{{ checks[key] }}</span>
           {{ label }}
         </div>
-        <div class="note" style="margin-top: 10px">
+        <div class="tiny" style="margin-top: 10px">
           保存只写 <code class="mono">release_apps</code>（同事务写凭据密文）；不改 gitops、不改 Argo CD。
           凭据明文只在保存请求里提交一次，编辑时留空 = 不改。
         </div>
-        <div v-if="saveErr" class="note bad" style="margin-top: 8px">{{ saveErr }}</div>
+        <div v-if="saveErr" class="tiny" style="margin-top: 8px; color: var(--danger)">{{ saveErr }}</div>
       </template>
 
       <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px">

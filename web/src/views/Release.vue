@@ -305,7 +305,7 @@ onMounted(async () => { await loadApps(); await loadPage(); });
           </div>
           <div style="padding: 12px 16px">
             <div v-for="(c, i) in newComps" :key="c.component" class="row2" style="margin-bottom: 6px">
-              <div class="field">
+              <div class="fld">
                 <label :for="`rel-new-comp-${i}`">组件 {{ c.component }} 版本</label>
                 <input :id="`rel-new-comp-${i}`" v-model="c.version" list="rel-version-list" placeholder="0.8.0" />
               </div>
@@ -313,7 +313,7 @@ onMounted(async () => { await loadApps(); await loadPage(); });
             <datalist id="rel-version-list">
               <option v-for="v in versions" :key="v.component + '|' + v.version" :value="v.version">{{ v.component }}</option>
             </datalist>
-            <div class="field">
+            <div class="fld">
               <label for="rel-new-comment">备注</label>
               <input id="rel-new-comment" v-model="newComment" placeholder="如：修复订单超时" />
             </div>
@@ -491,7 +491,7 @@ onMounted(async () => { await loadApps(); await loadPage(); });
               </tbody>
             </table>
           </div>
-          <div class="note" style="margin: 10px 16px">
+          <div class="tiny" style="margin: 10px 16px">
             目标版本读 git key；已同步版本读 Argo CD <code class="mono">status.sync.revision</code>。观察期主侧「目标 0.8.0 / 已同步 0.7.0」是正常的（目标已写进 git，但还没放行 sync）。
           </div>
         </div>
@@ -550,7 +550,7 @@ onMounted(async () => { await loadApps(); await loadPage(); });
           </table>
         </div>
       </div>
-      <div v-if="!canAdmin" class="note" style="margin: 10px 0">
+      <div v-if="!canAdmin" class="tiny" style="margin: 10px 0">
         只有具备 <code class="mono">release:admin</code> 的身份可以新建 / 编辑 / 归档发布应用。
       </div>
     </template>
