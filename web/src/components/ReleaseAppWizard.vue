@@ -1,0 +1,426 @@
+<script setup>
+/**
+ * 新建 / 编辑发布应用向导（PRD 07 §2A.3 / v0.10–v0.13）。
+ *
+ * 第 1 步 基本信息与 gitops 仓库（连接仓库 → 从仓库文件列表选生效文件 → 从仓库读取组件）
+ * 第 2 步 组件与版本模式（versionMode）
+ * 第 3 步 两侧落点（key + Argo CD 应用；locked 多组件为 <component> 模板；independent 每组件一对）
+ * 第 4 步 确认与落地检查（9 项，保存前必须除 owner 外全 ok）
+ *
+ * 约定：凭据明文只在保存请求里提交一次；编辑时留空 = 不改（服务端不会删凭据）。
+ */
+import { computed, onMounted, reactive, ref } from 'vue';
+import { api } from '../lib/api';
+import { toast } from '../lib/store';
+
+const props = defineProps({ app: { type: Object, default: null } });
+const emit = defineEmits(['close', 'saved']);
+
+const editing = computed(() => !!(props.app && props.app.id));
+const step = ref(0);
+const STEPS = ['仓库连接与生效文件', '组件与版本模式', '两侧落点', '确认与落地检查'];
+
+const form = reactive({
+  id: '',
+  name: '',
+  owner: '',
+  versionMode: 'locked',
+  repo: { url: '', branch: 'master', file: '', auth: { mode: 'ssh', username: '', source: 'db', envRef: '', secret: '' } },
+  components: [],
+  sides: { next: { key: '', argoApp: '' }, main: { key: '', argoApp: '' } },
+  componentSides: [],
+});
+
+const connected = ref(false);
+const repoFiles = ref([]);
+const skipped = ref([]);
+const scanned = ref(false);
+const connMsg = ref('');
+const scanMsg = ref('');
+const busy = ref(false);
+const saveErr = ref('');
+
+onMounted(() => {
+  const src = props.app;
+  if (!src) return;
+  form.id = src.id || '';
+  form.name = src.name || '';
+  form.owner = src.owner || '';
+  form.versionMode = src.versionMode || 'locked';
+  form.repo = {
+    url: src.repo?.url || '',
+    branch: src.repo?.branch || '',
+    file: src.repo?.file || '',
+    auth: {
+      mode: src.repo?.auth?.mode || 'ssh',
+      username: src.repo?.auth?.username || '',
+      source: src.repo?.auth?.source || 'db',
+      envRef: src.repo?.auth?.envRef || '',
+      secret: '',
+    },
+  };
+  form.components = JSON.parse(JSON.stringify(src.components || []));
+  form.sides = JSON.parse(JSON.stringify(src.sides || { next: { key: '', argoApp: '' }, main: { key: '', argoApp: '' } }));
+  form.componentSides = JSON.parse(JSON.stringify(src.componentSides || []));
+  // 编辑已有：视为已连接（文件列表含当前生效文件），但组件仍需重新读取才可信
+  connected.value = true;
+  repoFiles.value = src.repo?.file ? [src.repo.file] : [];
+  connMsg.value = '已连通（按已保存配置回填；改仓库/分支/凭据后需重连）';
+  scanned.value = form.components.length > 0;
+  if (scanned.value) scanMsg.value = `已保存 ${form.components.length} 个组件`;
+});
+
+function resetConn(why) {
+  connected.value = false;
+  repoFiles.value = [];
+  skipped.value = [];
+  scanned.value = false;
+  form.repo.file = '';
+  connMsg.value = why ? `${why} —— 需重新连接仓库` : '';
+  scanMsg.value = '';
+}
+
+function onRepoInput() { resetConn('仓库/分支改了'); }
+function onAuthInput(key, v) {
+  form.repo.auth[key] = v;
+  if (key === 'envRef' && v) form.repo.auth.source = 'env';
+  if (key === 'secret' && v) form.repo.auth.source = 'db';
+  resetConn('凭据改了');
+}
+function onFileChange() {
+  scanned.value = false;
+  scanMsg.value = form.repo.file ? '生效文件改了 —— 需重新读取组件' : '';
+}
+
+function repoPayload() {
+  const a = form.repo.auth;
+  const auth = { mode: a.mode || 'ssh' };
+  if (a.username) auth.username = a.username;
+  if (a.envRef) { auth.envRef = a.envRef; auth.source = 'env'; } else { auth.source = 'db'; }
+  if (a.secret) auth.secret = a.secret;
+  return {
+    appId: editing.value ? form.id : undefined,
+    repo: { url: form.repo.url, branch: form.repo.branch, file: form.repo.file, auth },
+  };
+}
+
+async function connect() {
+  if (!form.repo.url || !form.repo.branch) { toast('请先填 gitops 仓库地址与分支'); return; }
+  busy.value = true;
+  try {
+    const d = await api.releaseRepoFiles(repoPayload());
+    connected.value = true;
+    repoFiles.value = d.files || [];
+    skipped.value = d.skipped || [];
+    connMsg.value = `已连通 ${form.repo.url}@${form.repo.branch}，读到 ${repoFiles.value.length} 个候选生效文件`;
+    if (form.repo.file && !repoFiles.value.includes(form.repo.file)) form.repo.file = '';
+    scanned.value = false;
+  } catch (e) {
+    connected.value = false;
+    repoFiles.value = [];
+    const reason = (e.data && e.data.reason) || e.message || '连接失败';
+    connMsg.value = `连接失败：${reason}`;
+    toast(connMsg.value);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function scan() {
+  if (!connected.value) { toast('还没连上仓库：先点「连接仓库」'); return; }
+  if (!form.repo.file) { toast('先从仓库文件列表里选生效文件'); return; }
+  busy.value = true;
+  try {
+    const d = await api.releaseScan({ ...repoPayload(), file: form.repo.file });
+    const comps = d.components || [];
+    form.components = comps.map((c) => ({ id: c.id, versionSource: { type: 'helm', chart: c.id, constraint: '' } }));
+    const hint = d.versionModeHint || 'locked';
+    form.versionMode = hint;
+    if (hint === 'independent') {
+      form.componentSides = comps.map((c) => ({
+        component: c.id,
+        next: { key: c.nextKey, argoApp: `${form.id || c.id}-${c.id}-next` },
+        main: { key: c.mainKey, argoApp: `${form.id || c.id}-${c.id}` },
+      }));
+      form.sides = { next: { key: '', argoApp: '' }, main: { key: '', argoApp: '' } };
+    } else if (comps.length > 1) {
+      const first = comps[0];
+      const tpl = (k, cid) => (k && k.endsWith('.' + cid) ? k.slice(0, -cid.length) + '<component>' : k);
+      form.sides = {
+        next: { key: tpl(first.nextKey, first.id), argoApp: `${form.id || 'app'}-next` },
+        main: { key: tpl(first.mainKey, first.id), argoApp: `${form.id || 'app'}` },
+      };
+      form.componentSides = [];
+    } else if (comps.length === 1) {
+      form.sides = {
+        next: { key: comps[0].nextKey, argoApp: `${form.id || comps[0].id}-next` },
+        main: { key: comps[0].mainKey, argoApp: `${form.id || comps[0].id}` },
+      };
+      form.componentSides = [];
+    }
+    scanned.value = true;
+    scanMsg.value = `已读取 ${comps.length} 个组件（${hint}）`;
+  } catch (e) {
+    scanMsg.value = `读取组件失败：${e.message}`;
+    toast(scanMsg.value);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function addComponent() {
+  form.components.push({ id: '', versionSource: { type: 'helm', chart: '', constraint: '' } });
+}
+function removeComponent(i) {
+  if (form.components.length <= 1) return;
+  const cid = form.components[i].id;
+  form.components.splice(i, 1);
+  if (form.versionMode === 'independent') {
+    form.componentSides = form.componentSides.filter((cs) => cs.component !== cid);
+  }
+}
+function onVersionModeChange() {
+  if (form.versionMode === 'independent') {
+    form.componentSides = form.components.map((c) => {
+      const hit = form.componentSides.find((cs) => cs.component === c.id);
+      return hit || {
+        component: c.id,
+        next: { key: `${form.id || 'app'}.${c.id}.chartVersion.next`, argoApp: `${form.id || 'app'}-${c.id}-next` },
+        main: { key: `${form.id || 'app'}.${c.id}.chartVersion.main`, argoApp: `${form.id || 'app'}-${c.id}` },
+      };
+    });
+  }
+}
+
+const checks = computed(() => {
+  const c = {};
+  c.repo = form.repo.url && form.repo.branch ? 'ok' : 'bad';
+  c.conn = connected.value ? 'ok' : 'bad';
+  c.file = form.repo.file && repoFiles.value.includes(form.repo.file) ? 'ok' : 'bad';
+  const a = form.repo.auth;
+  c.auth = editing.value && props.app?.hasCredential ? 'ok' : (a.secret || a.envRef ? 'ok' : 'bad');
+  c.id = /^[a-z0-9-]+$/.test(form.id) && form.id.length <= 32 && !form.id.startsWith('-') && !form.id.endsWith('-') ? 'ok' : 'bad';
+  c.comps = form.components.length > 0 && form.components.every((x) => x.id) ? 'ok' : 'bad';
+  let argoOk = true, keysOk = true;
+  if (form.versionMode === 'independent') {
+    for (const comp of form.components) {
+      const cs = form.componentSides.find((x) => x.component === comp.id);
+      if (!cs || !cs.next.argoApp || !cs.main.argoApp) argoOk = false;
+      if (!cs || !cs.next.key || !cs.main.key) keysOk = false;
+    }
+  } else {
+    if (!form.sides.next.argoApp || !form.sides.main.argoApp) argoOk = false;
+    if (!form.sides.next.key || !form.sides.main.key) keysOk = false;
+    if (form.components.length > 1 && (!form.sides.next.key.includes('<component>') || !form.sides.main.key.includes('<component>'))) keysOk = false;
+  }
+  c.argo = argoOk ? 'ok' : 'bad';
+  c.keys = keysOk ? 'ok' : 'bad';
+  c.owner = form.owner ? 'ok' : 'warn';
+  return c;
+});
+const canSave = computed(() => Object.entries(checks.value).every(([k, v]) => k === 'owner' || v === 'ok'));
+
+const CHECK_LABELS = {
+  repo: 'gitops 仓库', conn: '仓库可访问', file: '生效文件（来自仓库文件列表）', auth: '仓库凭据',
+  id: '应用 id', comps: '组件', argo: 'Argo CD 应用', keys: '两侧生效 key', owner: '归属团队',
+};
+
+async function save() {
+  if (!canSave.value) { toast('落地检查未通过，不能保存'); return; }
+  busy.value = true;
+  saveErr.value = '';
+  const payload = {
+    id: form.id, name: form.name, owner: form.owner, versionMode: form.versionMode,
+    repo: form.repo, components: form.components, sides: form.sides, componentSides: form.componentSides,
+  };
+  try {
+    if (editing.value) await api.updateReleaseApp(form.id, payload);
+    else await api.createReleaseApp(payload);
+    toast('已保存发布应用');
+    emit('saved');
+    emit('close');
+  } catch (e) {
+    saveErr.value = e.message || '保存失败';
+    toast(saveErr.value);
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <div class="card mb-4">
+    <div class="sec">
+      <h2>{{ editing ? `编辑发布应用 · ${form.id}` : '新建发布应用' }}</h2>
+      <button class="btn ghost sm" @click="emit('close')">关闭</button>
+    </div>
+    <div class="filterbar">
+      <span v-for="(s, i) in STEPS" :key="s" class="tiny" :class="{ 'c-ok': i === step }">{{ i + 1 }}. {{ s }}</span>
+    </div>
+
+    <div style="padding: 14px 16px">
+      <!-- 第 1 步：基本信息 + 仓库连接 + 生效文件 -->
+      <template v-if="step === 0">
+        <div class="row2">
+          <div class="field">
+            <label for="rw-id">应用 id *</label>
+            <input id="rw-id" v-model="form.id" :readonly="editing" placeholder="serving / zhulong" />
+          </div>
+          <div class="field">
+            <label for="rw-name">显示名 *</label>
+            <input id="rw-name" v-model="form.name" placeholder="社区主站" />
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label for="rw-owner">归属团队</label>
+            <input id="rw-owner" v-model="form.owner" placeholder="serving-team" />
+          </div>
+          <div class="field">
+            <label for="rw-mode">versionMode *</label>
+            <select id="rw-mode" v-model="form.versionMode" @change="onVersionModeChange">
+              <option value="locked">locked（一组版本锁在一张单）</option>
+              <option value="independent">independent（每组件独立 key）</option>
+            </select>
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label for="rw-repo-url">gitops 仓库（repoURL） *</label>
+            <input id="rw-repo-url" v-model="form.repo.url" placeholder="github.com/haobinfei/gitops" @input="onRepoInput" />
+          </div>
+          <div class="field">
+            <label for="rw-branch">分支 *</label>
+            <input id="rw-branch" v-model="form.repo.branch" placeholder="master" @input="onRepoInput" />
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label for="rw-auth-mode">认证方式</label>
+            <select id="rw-auth-mode" v-model="form.repo.auth.mode" @change="resetConn('凭据改了')">
+              <option value="ssh">SSH 私钥（deploy key，默认）</option>
+              <option value="token">HTTPS Token</option>
+              <option value="basic">HTTPS 用户名 + 密码</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rw-auth-envref">环境变量引用（可选）</label>
+            <input id="rw-auth-envref" v-model="form.repo.auth.envRef" placeholder="RELEASE_GITOPS_TOKEN" @input="onAuthInput('envRef', $event.target.value)" />
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label for="rw-auth-user">用户名（token/basic）</label>
+            <input id="rw-auth-user" v-model="form.repo.auth.username" @input="onAuthInput('username', $event.target.value)" />
+          </div>
+          <div class="field">
+            <label for="rw-auth-secret">{{ editing ? '凭据明文（留空 = 不改）' : '凭据明文（保存时加密入库）' }}</label>
+            <input id="rw-auth-secret" type="password" :value="form.repo.auth.secret" autocomplete="new-password"
+                   placeholder="一次性提交，不回显" @input="onAuthInput('secret', $event.target.value)" />
+          </div>
+        </div>
+        <div class="row2" style="align-items: center">
+          <button class="btn sm" :disabled="busy" @click="connect">连接仓库</button>
+          <span class="tiny">{{ connMsg }}</span>
+        </div>
+        <div v-if="connected" class="row2" style="margin-top: 10px">
+          <div class="field">
+            <label for="rw-file">生效文件（来自仓库文件列表） *</label>
+            <select id="rw-file" v-model="form.repo.file" @change="onFileChange">
+              <option value="">— 选择仓库里的 values 文件 —</option>
+              <option v-for="f in repoFiles" :key="f" :value="f">{{ f }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>下一步</label>
+            <div style="display: flex; gap: 8px; align-items: center">
+              <button class="btn ghost sm" :disabled="busy || !form.repo.file" @click="scan">从仓库读取组件</button>
+              <span class="tiny">{{ scanMsg }}</span>
+            </div>
+          </div>
+        </div>
+        <div v-if="skipped.length" class="tiny" style="margin-top: 6px">
+          跳过 {{ skipped.length }} 个文件：{{ skipped.slice(0, 3).map((s) => `${s.path}（${s.reason}）`).join('、') }}
+        </div>
+      </template>
+
+      <!-- 第 2 步：组件 -->
+      <template v-else-if="step === 1">
+        <div v-if="!form.components.length" class="tiny">还没有组件：回第 1 步连接仓库 → 选生效文件 → 从仓库读取组件。</div>
+        <div v-for="(c, i) in form.components" :key="i" class="row2" style="margin-bottom: 6px">
+          <div class="field"><label :for="`rw-comp-id-${i}`">组件 id *</label>
+            <input :id="`rw-comp-id-${i}`" v-model="c.id" placeholder="api / serving" /></div>
+          <div class="field"><label :for="`rw-comp-type-${i}`">版本源类型</label>
+            <select :id="`rw-comp-type-${i}`" v-model="c.versionSource.type">
+              <option value="helm">helm（Nexus chart）</option>
+              <option value="image">image（镜像 tag）</option>
+              <option value="git">git（仓库 tag）</option>
+            </select></div>
+          <div class="field"><label :for="`rw-comp-chart-${i}`">chart / repo *</label>
+            <input :id="`rw-comp-chart-${i}`" v-model="c.versionSource.chart" placeholder="serving" /></div>
+          <div class="field"><label :for="`rw-comp-cons-${i}`">semver 约束</label>
+            <input :id="`rw-comp-cons-${i}`" v-model="c.versionSource.constraint" placeholder=">=0.7.0" /></div>
+          <button class="btn ghost sm" :disabled="form.components.length <= 1" @click="removeComponent(i)">移除</button>
+        </div>
+        <button class="btn ghost sm" @click="addComponent">＋ 添加组件</button>
+      </template>
+
+      <!-- 第 3 步：两侧落点 -->
+      <template v-else-if="step === 2">
+        <template v-if="form.versionMode === 'independent'">
+          <div v-for="(cs, i) in form.componentSides" :key="cs.component" class="card" style="padding: 10px 12px; margin-bottom: 8px">
+            <div class="tiny"><b>组件 {{ cs.component }}</b></div>
+            <div class="row2">
+              <div class="field"><label :for="`rw-ind-nkey-${i}`">next key</label>
+                <input :id="`rw-ind-nkey-${i}`" v-model="cs.next.key" /></div>
+              <div class="field"><label :for="`rw-ind-napp-${i}`">next Argo CD 应用</label>
+                <input :id="`rw-ind-napp-${i}`" v-model="cs.next.argoApp" /></div>
+            </div>
+            <div class="row2">
+              <div class="field"><label :for="`rw-ind-mkey-${i}`">main key</label>
+                <input :id="`rw-ind-mkey-${i}`" v-model="cs.main.key" /></div>
+              <div class="field"><label :for="`rw-ind-mapp-${i}`">main Argo CD 应用</label>
+                <input :id="`rw-ind-mapp-${i}`" v-model="cs.main.argoApp" /></div>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <div class="row2">
+            <div class="field"><label for="rw-next-key">小流量侧（next）key *</label>
+              <input id="rw-next-key" v-model="form.sides.next.key" placeholder="serving.chartVersion.next" /></div>
+            <div class="field"><label for="rw-next-app">next Argo CD 应用 *</label>
+              <input id="rw-next-app" v-model="form.sides.next.argoApp" placeholder="test-serving-next" /></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label for="rw-main-key">主侧（main）key *</label>
+              <input id="rw-main-key" v-model="form.sides.main.key" placeholder="serving.chartVersion.main" /></div>
+            <div class="field"><label for="rw-main-app">main Argo CD 应用 *</label>
+              <input id="rw-main-app" v-model="form.sides.main.argoApp" placeholder="test-serving" /></div>
+          </div>
+          <div v-if="form.components.length > 1" class="tiny">
+            多组件 locked：key 用 &lt;component&gt; 占位符模板（如 zhulong.chartVersion.next.&lt;component&gt;），执行器按组件展开。
+          </div>
+        </template>
+      </template>
+
+      <!-- 第 4 步：落地检查 -->
+      <template v-else>
+        <div v-for="(label, key) in CHECK_LABELS" :key="key" class="tiny" style="padding: 3px 0" :data-check="key">
+          <span class="pill" :class="checks[key] === 'ok' ? 'ok' : checks[key] === 'warn' ? 'warn' : 'bad'">{{ checks[key] }}</span>
+          {{ label }}
+        </div>
+        <div class="note" style="margin-top: 10px">
+          保存只写 <code class="mono">release_apps</code>（同事务写凭据密文）；不改 gitops、不改 Argo CD。
+          凭据明文只在保存请求里提交一次，编辑时留空 = 不改。
+        </div>
+        <div v-if="saveErr" class="note bad" style="margin-top: 8px">{{ saveErr }}</div>
+      </template>
+
+      <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px">
+        <button v-if="step > 0" class="btn ghost sm" @click="step--">上一步</button>
+        <button v-if="step < 3" class="btn sm" @click="step++">下一步</button>
+        <button v-if="step === 3" class="btn sm" :disabled="busy || !canSave" @click="save">保存</button>
+      </div>
+    </div>
+  </div>
+</template>

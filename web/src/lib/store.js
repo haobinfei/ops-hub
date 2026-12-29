@@ -67,7 +67,7 @@ export async function logout() {
 
 const CAP_DOMAIN = [
   ['job:', 'job', '作业'],
-  ['release:', 'release', '效能'],
+  ['release:', 'release', '发布'],
   ['asset:', 'asset', '资产'],
 ];
 

@@ -253,3 +253,40 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 | 抖动冷却 | 15 分钟 | 已解决单是否重开 | 代码常量，页面只读 | `ticket/flap.go` `FlapCooldown` |
 | 实例超时收尾 | 4 小时 | 无活动实例退场 | 代码常量 | `incident_expire.go` `incidentExpireAfter` |
 | 升级时长 | S1 5m / S2 15m / S3 0 | 未确认 → 升研发 | **页面可配** | `notify/dispatcher.go` `DefaultPolicies` |
+
+## 发布域（release）
+
+### 发布应用（release app）
+
+发布域的一等对象：一套「自己的 gitops 仓库（repoURL + branch + 生效文件）+ 两侧生效 key 与 Argo CD 应用 + 一组组件」的登记。不是代码仓库，也不是 Argo CD Application，而是平台库 `release_apps` 表里一条记录；页面向导新建/编辑，不再手改 `releaseApps` 配置（配置只是初始种子）。
+
+- 权威位置：`docs/prd/07-Kargo发布集成-PRD.md` §2A.3、`release_apps` 表（迁移待建）
+- 两个版本模式：`locked`（一组版本锁在一张单里，单组件是其退化）/ `independent`（每组件独立 key、独立进度）
+- 组件从仓库配置读：所选生效文件里的 `chartVersion` 结构 + Argo CD `platform.io/*` 注解
+
+### 生效文件（effective file）
+
+发布应用在 gitops 分支里改的那一个 yaml（`release_apps.repo.file`）。**不手填**：先连接仓库（连通探测）→ 从仓库返回的 yaml 文件列表里选 → 再读组件；改仓库/分支/凭据后连接作废、已选文件清空。候选列表只列「含 `chartVersion` 键、路径不含 secret/credential、不在 `.git/` `templates/` `charts/` 下」的 yaml（上限 200）；列表不对就重连刷新，没有手填逃生口。
+
+### 发布仓库凭据（release repo credential）
+
+应用级 gitops 仓库的访问凭据（PAT / 用户名+密码 / SSH deploy key），与「发布应用」一一对应（`app_id` 为键）。
+
+- 不是 K8s Secret：凭据明文只在保存请求里传一次，**用主密钥加密（AES-256-GCM）后存平台库独立表 `release_app_credentials`**；`release_apps.repo.auth` 只存 `{mode, username, source}`，**永不回显**（只回 `hasCredential`）
+- 默认传输 `ssh`（集群到 github 只通 22）；`token`/`basic` 留给内网 https 仓。编辑时明文框留空 = 不改，改凭据走 `PUT /api/v1/release-apps/{id}/credential`（不存在「留空 = 删除」）
+- 权威决策：`docs/adr/0006-发布仓库凭据加密入库.md`（为什么不是 K8s Secret、不是纯引用；v0.10 补充 SSH 默认 / 留空语义 / 主密钥降级）
+
+### 主密钥（master key / KEK）
+
+加密「发布仓库凭据」的那把密钥（`RELEASE_SECRET_KEY`，32 字节）。走 out-of-band：helm values → `ops-hub-secret` → env，**不进数据库、不进页面**；丢失 = 所有密文解不开、需要重填凭据。`key_version` 记在凭据行里用于轮换。
+
+### 一次提交、两次同步（one commit, two syncs）
+
+发布单的一次发布只产生 **一个 git commit**（同时把 `next` 与 `main` 两侧生效 key 写成目标版本）+ **两次 Argo CD sync**：先 sync 小流量侧 Application，观察通过并人工放行后再 sync 主侧 Application。业务 Application 的 `syncPolicy.automated` 已关闭（ADR 0007），`succeeded` 后才「两次 commit + 自动同步」的老模型作废。
+
+- git key 是**目标版本**，Argo CD `status.sync.revision` 是**已同步版本**；`observing` 期间主侧两者不同（目标 0.8.0 / 已同步 0.7.0）——页面与判据都按「已同步版本」。
+- 权威位置：`docs/prd/07-Kargo发布集成-PRD.md` §2 / §5.2、`docs/adr/0007-关闭业务应用自动同步由平台触发sync.md`
+
+### 同步闸门（sync gate）
+
+审批放行真正起作用的位置（v0.11）：平台持 `ARGOCD_SYNC_TOKEN` 调 `POST /api/v1/applications/{name}/sync` 的两次时机（start 后 sync 小流量侧；`release:approve` 后 sync 主侧）。gitops 的 commit 只写「目标状态」，不调 sync 不会生效；红线「平台只读 status」相应改为「只读 status + 仅调 sync」。

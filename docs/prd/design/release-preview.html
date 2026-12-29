@@ -1,0 +1,1702 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>发布域 · 发布晋级 UI 原型</title>
+<script>
+  if (new URLSearchParams(location.search).get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+</script>
+<style>
+:root{
+  --brand:#2457D6; --brand-soft:#E8EEFF; --brand-hover:#1C47B4;
+  --bg:#F7F8FA; --surface:#FFFFFF; --surface-2:#F3F5F9;
+  --border:#E3E7EE; --border-2:#CFD6E2;
+  --text:#111827; --text-2:#5A6472; --text-3:#8A94A6;
+  --accent:var(--brand); --accent-soft:var(--brand-soft);
+  --ok:#0E7A5F; --ok-soft:#E3F6EF;
+  --warn:#9A5B08; --warn-soft:#FFF3DC; --warn-border:#EFD9B2;
+  --danger:#C0392B; --danger-soft:#FDECEA; --danger-border:#E8C4C4;
+  --divider:#EDF0F5; --brand-border:#C9DFF3;
+  --sh-sm:0 1px 2px rgba(16,24,40,.05); --sh-md:0 4px 12px rgba(16,24,40,.08);
+  --fs-h1:20px; --fs-h2:16px; --fs-body:13px; --fs-cap:12px; --fs-micro:11px;
+  --r-sm:6px; --r-md:10px; --r-lg:14px; --r-pill:999px;
+  --mono:ui-monospace,SFMono-Regular,Menlo,"Cascadia Code",monospace;
+  --canvas-dot:#D9DEE8;
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --brand:#5B8CFF; --brand-soft:#1B2A4A; --brand-hover:#7BA3FF;
+  --bg:#0B1120; --surface:#111827; --surface-2:#1A2333;
+  --border:#26324A; --border-2:#35435E;
+  --text:#E8EDF7; --text-2:#A7B2C6; --text-3:#6B7891;
+  --ok:#34D399; --ok-soft:#103A2E; --warn:#FBBF24; --warn-soft:#3A2A0C; --warn-border:#6B4A14;
+  --danger:#F87171; --danger-soft:#3D1A1A; --danger-border:#7A2E2E;
+  --divider:#1F2A3D; --brand-border:#2C4B8F;
+  --sh-sm:0 1px 2px rgba(0,0,0,.3); --sh-md:0 4px 12px rgba(0,0,0,.35);
+  --canvas-dot:#1F2A3D;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:var(--fs-body)/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.ic{width:16px;height:16px;flex:0 0 auto;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.shell{height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:56px;flex:0 0 56px;display:flex;align-items:center;gap:14px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);box-shadow:var(--sh-sm);z-index:5}
+.brand{display:flex;align-items:center;gap:10px;width:196px;flex:0 0 196px}
+.mark{width:28px;height:28px;border-radius:7px;background:var(--text);color:var(--surface);display:grid;place-items:center;font-family:var(--mono);font-size:10px}
+.bname{font-size:15px;font-weight:600}
+.search{flex:1;max-width:460px;height:34px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid var(--border-2);border-radius:var(--r-md);background:var(--surface-2);color:var(--text-3)}
+.search input{border:0;outline:0;background:transparent;flex:1;font:inherit;font-size:12.5px;color:var(--text)}
+.search .kbd{font:10px var(--mono);border:1px solid var(--border);border-radius:4px;padding:0 5px;background:var(--surface)}
+.tools{margin-left:auto;display:flex;align-items:center;gap:6px}
+.iconbtn{width:32px;height:32px;border-radius:var(--r-sm);border:1px solid transparent;background:transparent;color:var(--text-2);display:grid;place-items:center;cursor:pointer}
+.avatar{width:28px;height:28px;border-radius:50%;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center;font-size:11px;font-weight:600}
+.body{flex:1;display:flex;min-height:0}
+.sidenav{width:208px;flex:0 0 208px;background:var(--surface);border-right:1px solid var(--border);padding:14px 10px}
+.navgrp{font-size:10.5px;color:var(--text-3);padding:14px 9px 6px;letter-spacing:.6px}
+.navgrp:first-child{padding-top:4px}
+.navitem{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r-sm);color:var(--text-2);font-size:13px;margin-bottom:2px}
+.navitem.active{background:var(--brand-soft);color:var(--brand);font-weight:600;position:relative}
+.navitem.active::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--brand)}
+.stage{flex:1;overflow:auto;padding:20px 26px 30px;min-width:0}
+.page{max-width:1560px;margin:0 auto}
+.pagehead{display:flex;align-items:flex-start;gap:14px;margin-bottom:12px}
+.pagehead h1{font-size:var(--fs-h1);font-weight:600;margin:0}
+.pagehead p{font-size:var(--fs-cap);color:var(--text-3);margin:3px 0 0}
+.pagehead .acts{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{border:1px solid transparent;border-radius:var(--r-sm);padding:7px 14px;background:var(--brand);color:#fff;font:500 12.5px inherit;white-space:nowrap;box-shadow:var(--sh-sm);cursor:pointer}
+.btn.ghost{background:var(--surface);border-color:var(--border-2);color:var(--text);font-weight:400;box-shadow:none}
+.btn.sm{padding:4px 10px;font-size:12px}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn.warn{background:var(--warn);color:#fff}
+.btn.danger{background:var(--surface);border-color:var(--danger-border);color:var(--danger)}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:var(--sh-sm)}
+.sec{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border);gap:10px}
+.sec h2{font-size:var(--fs-h2);font-weight:600;margin:0}
+.tiny{font-size:var(--fs-micro);color:var(--text-3)}
+.hint{background:var(--brand-soft);border:1px solid var(--brand-border);color:var(--brand);border-radius:var(--r-sm);padding:8px 12px;font-size:11.5px;margin-bottom:14px}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-micro);padding:2px 9px;border-radius:var(--r-pill);white-space:nowrap;font-weight:500;border:1px solid transparent}
+.pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.pill.ok{color:var(--ok);background:var(--ok-soft)}
+.pill.warn{color:var(--warn);background:var(--warn-soft)}
+.pill.bad{color:var(--danger);background:var(--danger-soft)}
+.pill.plain{color:var(--text-2);background:var(--surface-2);border-color:var(--border)}
+.pill.plain::before{display:none}
+.pill.draft{color:var(--brand);background:var(--brand-soft)}
+.mono{font-family:var(--mono);font-size:11.5px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:14px}
+.tab{border:0;background:transparent;padding:9px 14px;font:inherit;font-size:13px;color:var(--text-2);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
+.tab .n{font-size:10.5px;color:var(--text-3);font-weight:400;margin-left:4px}
+.panel{display:none}
+.panel.on{display:block}
+table.t{width:100%;border-collapse:collapse;font-size:12px}
+table.t th{font-size:10.5px;font-weight:500;color:var(--text-3);text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+table.t td{padding:7px 10px;border-bottom:1px solid var(--divider);vertical-align:middle}
+table.t tr:last-child td{border-bottom:0}
+table.t tr.clickable{cursor:pointer}
+table.t tr.clickable:hover{background:var(--surface-2)}
+table.t tr.on{background:var(--brand-soft)}
+.tag{display:inline-block;font-family:var(--mono);font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid var(--border);color:var(--text-3);background:var(--surface)}
+.lnk{color:var(--brand);cursor:pointer;text-decoration:none}
+.lnk:hover{text-decoration:underline}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:14px 16px;box-shadow:var(--sh-sm)}
+.kpi .kv{font-size:22px;font-weight:600;letter-spacing:.2px}
+.kpi .kv.bad{color:var(--danger)}
+.kpi .kv.warn{color:var(--warn)}
+.kpi .kv.ok{color:var(--ok)}
+.kpi .kl{font-size:11px;color:var(--text-3);margin-top:2px}
+
+/* KPI 版本卡：长版本号与组件差异 */
+.kpi{position:relative}
+.kpi .kv{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:20px}
+.kpi .kpi-diff{position:absolute;right:12px;top:12px;font-size:10px;font-weight:500;padding:1px 7px;border-radius:var(--r-pill);background:var(--brand-soft);color:var(--brand);white-space:nowrap}
+.kpi .kpi-diff.up{background:var(--warn-soft);color:var(--warn)}
+.kpi .kpi-diff.ok{background:var(--ok-soft);color:var(--ok)}
+.kpi .kpi-pop{display:none;position:absolute;left:0;top:calc(100% + 6px);z-index:30;min-width:280px;max-width:420px;background:var(--surface);border:1px solid var(--border-2);border-radius:var(--r-md);box-shadow:var(--sh-md);padding:8px 10px;font-size:11px;line-height:1.7;color:var(--text-2);font-weight:400}
+.kpi:hover .kpi-pop{display:block}
+.kpi .kpi-pop b{color:var(--text)}
+.kpi .kpi-pop .row{display:flex;justify-content:space-between;gap:12px;padding:2px 0;border-bottom:1px solid var(--divider)}
+.kpi .kpi-pop .row:last-child{border-bottom:0}
+.kpi .kpi-pop .row span:last-child{font-family:var(--mono);color:var(--text)}
+.kpi .kpi-pop .note{margin-top:6px;margin-left:0;margin-right:0}
+
+/* 版本对照高亮 */
+.side.focus{outline:2px solid var(--brand);outline-offset:2px}
+
+/* 应用切换器 */
+.appbar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.appbar .lbl{font-size:11px;color:var(--text-3)}
+.appsel{display:flex;align-items:center;gap:8px;border:1px solid var(--border-2);border-radius:var(--r-md);background:var(--surface);padding:6px 10px;font-size:12.5px;color:var(--text);cursor:pointer;box-shadow:var(--sh-sm)}
+.appsel b{font-weight:600}
+.appsel .tiny{margin-left:2px}
+.appopts{position:relative}
+.appmenu{position:absolute;left:0;top:calc(100% + 6px);min-width:260px;background:var(--surface);border:1px solid var(--border-2);border-radius:var(--r-md);box-shadow:var(--sh-md);padding:6px;display:none;z-index:20}
+.appmenu.on{display:block}
+.appopt{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:var(--r-sm);cursor:pointer;font-size:12.5px}
+.appopt:hover{background:var(--surface-2)}
+.appopt.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
+.appopt .ak{font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-top:1px}
+.appopt .ao{margin-left:auto;font-size:10.5px;color:var(--text-3)}
+
+/* 发布单详情：发布进度链 */
+.chain{display:flex;align-items:stretch;gap:0;padding:16px;overflow-x:auto}
+.ch-node{flex:0 0 196px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);padding:12px 14px;position:relative}
+.ch-node.cur{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+.ch-node.done{border-color:var(--ok-border, var(--border))}
+.ch-arrow{flex:0 0 44px;display:grid;place-items:center;color:var(--text-3);font-size:16px}
+.ch-node .ch-k{font-size:10.5px;color:var(--text-3);letter-spacing:.4px;text-transform:uppercase}
+.ch-node .ch-v{font-size:20px;font-weight:600;font-family:var(--mono);letter-spacing:.4px;margin:4px 0 2px}
+.ch-node .ch-d{font-size:10.5px;color:var(--text-3);line-height:1.55}
+.ch-node .ch-b{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+
+/* 观察窗进度 */
+.win{height:8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);overflow:hidden;margin:8px 0 4px}
+.win > i{display:block;height:100%;background:var(--brand);border-radius:999px}
+.win.over > i{background:var(--ok)}
+
+/* 事件流 */
+.evt{display:flex;gap:10px;padding:9px 16px;border-bottom:1px solid var(--divider);font-size:12px}
+.evt:last-child{border-bottom:0}
+.evt .e-dot{flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:var(--border-2);margin-top:5px}
+.evt .e-dot.brand{background:var(--brand)}
+.evt .e-dot.ok{background:var(--ok)}
+.evt .e-dot.bad{background:var(--danger)}
+.evt .e-dot.warn{background:var(--warn)}
+.evt .e-b{flex:1;min-width:0}
+.evt .e-t{font-size:12px}
+.evt .e-s{font-size:10.5px;color:var(--text-3);margin-top:1px}
+.evt .e-at{font-size:10.5px;color:var(--text-3);font-family:var(--mono);flex:0 0 auto}
+
+/* 详情双列 */
+.detail{display:flex;gap:14px;align-items:flex-start}
+.detail .dmain{flex:1;min-width:0}
+.detail .dside{width:340px;flex:0 0 340px}
+.note{font-size:10.5px;color:var(--text-3);line-height:1.65;background:var(--surface-2);border-radius:var(--r-sm);padding:8px 10px;margin-top:8px}
+.note.warn{background:var(--warn-soft);color:var(--warn);border:1px solid var(--warn-border)}
+.note.danger{background:var(--danger-soft);color:var(--danger);border:1px solid var(--danger-border)}
+.note.ok{background:var(--ok-soft);color:var(--ok);border:1px solid var(--ok-border, var(--border))}
+
+/* 判据行 */
+.crit{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--divider);font-size:12px}
+.crit:last-child{border-bottom:0}
+.crit .c-n{width:9px;height:9px;border-radius:50%;flex:0 0 auto}
+.crit .c-n.ok{background:var(--ok)}
+.crit .c-n.bad{background:var(--danger)}
+.crit .c-n.warn{background:var(--warn)}
+.crit .c-t{flex:1}
+.crit .c-v{font-family:var(--mono);font-size:11px;color:var(--text-2)}
+
+/* 版本对照 */
+.sides{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px 16px}
+.side{border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px;position:relative}
+.side.main{border-left:3px solid var(--brand)}
+.side.next{border-left:3px solid var(--warn)}
+.side .s-h{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600}
+.side .s-v{font-family:var(--mono);font-size:24px;font-weight:600;letter-spacing:.4px;margin:6px 0 2px}
+.side .s-u{font-size:11px;color:var(--text-3);line-height:1.6}
+
+/* 审批条 */
+.approve{display:flex;align-items:center;gap:12px;padding:14px 16px;background:var(--ok-soft);border:1px solid var(--ok-border, var(--border));border-radius:var(--r-md);margin-top:12px}
+.approve .a-b{flex:1;font-size:12.5px}
+.approve .a-b b{font-weight:600}
+.approve .a-b span{display:block;font-size:10.5px;color:var(--text-2);margin-top:2px}
+.foot{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.statusbar{height:30px;flex:0 0 30px;display:flex;align-items:center;gap:12px;padding:0 16px;background:var(--surface);border-top:1px solid var(--border);font-size:11px;color:var(--text-3)}
+.statusbar .url{font-family:var(--mono);color:var(--text-2)}
+.statusbar .right{margin-left:auto;display:flex;gap:12px}
+#toast{position:fixed;left:50%;bottom:48px;transform:translateX(-50%) translateY(8px);background:var(--text);color:var(--surface);font-size:12px;padding:8px 16px;border-radius:var(--r-pill);opacity:0;transition:all .18s;pointer-events:none;z-index:100}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+/* 新建发布应用（4 步向导） */
+.wiz{display:flex;gap:14px;align-items:flex-start}
+.wiz .wmain{flex:1;min-width:0}
+.wiz .wside{width:300px;flex:0 0 300px}
+.steps3{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+.stepd{display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--r-md);font-size:12px;color:var(--text-2);background:var(--surface);cursor:pointer}
+.stepd.on{border-color:var(--brand);color:var(--brand);background:var(--brand-soft);font-weight:600}
+.stepd.done{border-color:var(--ok-border, var(--border));color:var(--ok)}
+.stepd b{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font:600 10px var(--mono);background:var(--surface-2);border:1px solid var(--border)}
+.stepd.on b{background:var(--brand);border-color:var(--brand);color:var(--surface)}
+.field{margin-bottom:12px}
+.field label{display:block;font-size:11px;color:var(--text-2);margin-bottom:4px}
+.field label .req{color:var(--danger);margin-left:2px}
+.field input,.field select{width:100%;height:32px;padding:0 9px;border:1px solid var(--border-2);border-radius:var(--r-sm);font-size:12px;font-family:var(--mono);color:var(--text);background:var(--surface)}
+.field input:focus,.field select:focus{outline:2px solid var(--brand-soft);border-color:var(--brand)}
+.field .hint2{font-size:10.5px;color:var(--text-3);line-height:1.6;margin-top:3px}
+.field input[readonly]{background:var(--surface-2);color:var(--text-2)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.wiz .row{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}
+.wiz .row .field{flex:1;margin-bottom:0}
+.wiz .row .icbtn{align-self:center;border:1px solid var(--border);background:var(--surface);color:var(--text-3);width:28px;height:28px;border-radius:var(--r-sm);cursor:pointer;font-size:13px;flex:0 0 auto}
+.wiz .row .icbtn:hover{color:var(--danger);border-color:var(--danger-border)}
+.wizard-foot{display:flex;gap:8px;align-items:center;margin-top:14px;flex-wrap:wrap}
+.wizard-foot .spacer{flex:1}
+.chk{display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--divider);font-size:12px}
+.chk:last-child{border-bottom:0}
+.chk .ck{width:16px;height:16px;flex:0 0 auto;border-radius:5px;display:grid;place-items:center;font-size:10px;margin-top:1px}
+.chk .ck.ok{background:var(--ok-soft);color:var(--ok)}
+.chk .ck.bad{background:var(--danger-soft);color:var(--danger)}
+.chk .ck.warn{background:var(--warn-soft);color:var(--warn)}
+.chk .ct{flex:1;min-width:0}
+.chk .ct b{font-weight:600}
+.chk .ct .d{font-size:10.5px;color:var(--text-3);line-height:1.55}
+.chk .ct code{font-family:var(--mono);font-size:10.5px}
+pre.cfg{margin:0;padding:12px 14px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-md);font:11px/1.6 var(--mono);white-space:pre;overflow-x:auto;color:var(--text)}
+.apptbl td.acts{white-space:nowrap;text-align:right}
+.apptbl td.acts .btn{margin-left:6px}
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-ticket" viewBox="0 0 16 16"><path d="M2.8 4.6h10.4v2.2a1.4 1.4 0 0 0 0 2.8v2.2H2.8V8.9a1.4 1.4 0 0 0 0-2.8z"/><path d="M8 6v4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 6.9a4 4 0 0 1 8 0c0 2.5.7 3.4 1.1 3.8H2.9C3.3 10.3 4 9.4 4 6.9z"/><path d="M6.5 12.4a1.6 1.6 0 0 0 3 0"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M6.5 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.4 13.4"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1.4v1.4M8 13.2v1.4M1.4 8h1.4M13.2 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/></symbol>
+  <symbol id="i-rocket" viewBox="0 0 16 16"><path d="M6.5 9.5c-1-.6-2.2-.5-3 .6 1.6.2 2.3 1 2.5 2.6 1.1-.8 1.2-2 .5-3.2z"/><path d="M7 10.5 5.5 9c.9-3 2.8-5.6 7-7 .3 4.2-2 6.6-5 7z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 16 16"><path d="M9.6 3.8 5.4 8l4.2 4.2"/></symbol>
+</svg>
+
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><div class="mark">OPS</div><div class="bname">运维中枢</div></div>
+    <div class="search"><svg class="ic"><use href="#i-search"/></svg><input placeholder="搜索发布单、版本号、服务…" readonly/><span class="kbd">/</span></div>
+    <div class="tools"><button class="iconbtn" title="切换亮/暗色" onclick="toggleTheme()"><svg class="ic"><use href="#i-sun"/></svg></button><div class="avatar">费</div></div>
+  </header>
+
+  <div class="body">
+    <nav class="sidenav">
+      <div class="navgrp">工作台</div>
+      <div class="navitem"><svg class="ic"><use href="#i-ticket"/></svg>概览</div>
+      <div class="navgrp">运维域</div>
+      <div class="navitem"><svg class="ic"><use href="#i-rocket"/></svg>发布</div>
+      <div class="navitem"><svg class="ic"><use href="#i-ticket"/></svg>工单</div>
+      <div class="navitem"><svg class="ic"><use href="#i-bell"/></svg>告警</div>
+      <div class="navgrp">管理</div>
+      <div class="navitem"><svg class="ic"><use href="#i-sliders"/></svg>用户与权限</div>
+    </nav>
+
+    <main class="stage">
+      <div class="hint">发布域 · 发布晋级 UI 原型（方案 B：ops-hub 自写 gitops 生效文件，Argo CD 收敛 · 多应用 · 多组件）· 静态演示，所有动作只改本地数据（不调真实接口）· 顶部切换应用：serving（单组件 locked）· zhulong（多组件 locked）· platform（多组件 independent）· billing 不可见 · 点页签切换「发布单 / 版本 / 版本对照」，点发布单行看详情 · 支持亮/暗切换</div>
+      <div class="page">
+
+        <!-- ============ 列表视图 ============ -->
+        <div id="view-list">
+          <div class="pagehead">
+            <div>
+              <h1>发布</h1>
+              <p>ops-hub 自写 gitops 生效文件，Argo CD 收敛 · 当前业务 serving（主侧 90% / 小流量侧 10%）</p>
+            </div>
+            <div class="acts">
+              <span class="pill ok" id="head-pill">serving-next · 0.8.0</span>
+              <span class="pill plain">权重 90/10</span>
+              <button class="btn ghost" onclick="showTab('versions')">版本</button>
+              <button class="btn" onclick="newOrder()">新建发布单</button>
+            </div>
+          </div>
+
+          <!-- 应用切换器：视图过滤，不是导航 -->
+          <div class="appbar">
+            <span class="lbl">发布应用</span>
+            <div class="appopts">
+              <button class="appsel" onclick="toggleAppMenu()">
+                <span id="app-cur-dot" class="pill ok" style="padding:0;border:0;background:transparent"></span>
+                <b id="app-cur">serving</b>
+                <span class="tiny" id="app-cur-name">社区主站</span>
+                <span class="tiny" style="margin-left:6px">▾</span>
+              </button>
+              <div class="appmenu" id="app-menu"></div>
+            </div>
+            <button class="btn ghost sm" onclick="openAppWizard()">＋ 新建应用</button>
+            <button class="btn ghost sm" onclick="openApps()">管理应用</button>
+            <span class="tiny">切换应用只过滤列表 / 版本 / 版本对照；「待我审批」不随应用变化</span>
+          </div>
+
+          <div class="kpis">
+            <div class="kpi"><div class="kv warn" id="kpi-running">1</div><div class="kl">进行中的发布单</div></div>
+            <div class="kpi"><div class="kv" id="kpi-approve">0</div><div class="kl">待我审批（全局）</div></div>
+            <div class="kpi" id="kpi-main-card" style="cursor:pointer;position:relative" onclick="focusSides('main')">
+              <div class="kv ok" id="kpi-main">1 套 · 0.7.0</div><div class="kl" id="kl-main">主侧当前版本</div>
+              <span class="kpi-diff" id="kpi-main-diff"></span>
+              <div class="kpi-pop" id="pop-main"></div>
+            </div>
+            <div class="kpi" id="kpi-next-card" style="cursor:pointer;position:relative" onclick="focusSides('next')">
+              <div class="kv" id="kpi-next">1 套 · 0.8.0</div><div class="kl" id="kl-next">小流量侧当前版本</div>
+              <span class="kpi-diff" id="kpi-next-diff"></span>
+              <div class="kpi-pop" id="pop-next"></div>
+            </div>
+          </div>
+
+          <div class="tabs">
+            <button class="tab on" data-tab="orders" onclick="showTab('orders')">发布单<span class="n" id="n-orders">4</span></button>
+            <button class="tab" data-tab="versions" onclick="showTab('versions')">版本<span class="n" id="n-versions">3</span></button>
+            <button class="tab" data-tab="stages" onclick="showTab('stages')">版本对照</button>
+          </div>
+
+          <!-- 发布单 -->
+          <section class="panel on" id="p-orders">
+            <div class="card">
+              <div class="sec"><h2>发布单</h2><span class="tiny">只有「放行升 main」需要人工确认；其余步骤自动推进</span></div>
+              <table class="t">
+                <thead><tr>
+                  <th style="width:110px">单号</th><th style="width:190px">应用 / 版本</th><th style="width:120px">状态</th>
+                  <th>当前卡在</th><th style="width:130px">创建人</th><th style="width:150px">更新时间</th>
+                </tr></thead>
+                <tbody id="tb-orders"></tbody>
+              </table>
+            </div>
+            <p class="tiny" style="margin-top:10px">状态机：草稿 → 待审批 → 已批准 → 升小流量侧 → 观察中 → 放行升主侧 → 已成功 / 失败 / 已回滚。非法跃迁由后端拒绝（409）。单号全局唯一；列表按 `?app=` 过滤。</p>
+          </section>
+
+          <!-- 版本（可用版本） -->
+          <section class="panel" id="p-versions">
+            <div class="card">
+              <div class="sec"><h2>版本（可用版本）</h2><span class="tiny" id="versions-src">版本发现器扫 Nexus helm 仓 <b>serving</b> · 每 5 分钟</span></div>
+              <table class="t">
+                <thead><tr><th style="width:150px">版本</th><th style="width:120px">digest</th><th>来源</th><th style="width:220px">已生效于</th><th style="width:130px">发现时间</th><th style="width:90px"></th></tr></thead>
+                <tbody id="tb-versions"></tbody>
+              </table>
+            </div>
+            <div class="foot">
+              <button class="btn ghost sm" id="refresh-btn" onclick="toast('已触发版本发现器扫描（原型）')">立即检查新版本</button>
+              <span class="tiny" id="refresh-cmd"></span>
+            </div>
+          </section>
+
+          <!-- 版本对照 -->
+          <section class="panel" id="p-stages">
+            <div class="card">
+              <div class="sec"><h2>两侧版本对照</h2><span class="tiny">数据实时来自 gitops 生效 key + Argo CD Application（只读）· 多组件按组件列标签，不拼长版本串</span></div>
+              <div class="sides" id="sides"></div>
+              <div class="note" style="margin:0 16px 16px" id="sides-note">两侧长期并存，不是蓝绿；权重 90/10 是 <code class="mono">test-cluster/ingress.yaml</code> 里的常量，发布动作从不修改它。回滚只退小流量侧。</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- ============ 应用管理视图 ============ -->
+        <div id="view-apps" style="display:none">
+          <div class="pagehead">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <button class="btn ghost sm" onclick="backFromApps()"><svg class="ic" style="width:13px;height:13px;vertical-align:-2px"><use href="#i-back"/></svg> 返回</button>
+              <h1>发布应用 <span class="pill plain" id="apps-count">4</span></h1>
+            </div>
+            <div class="acts">
+              <button class="btn" onclick="openAppWizard()">＋ 新建应用</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="sec"><h2>已登记的应用</h2><span class="tiny">应用定义存平台库（<code class="mono">release_apps</code>，含每个应用自己的 gitops 仓库 / 分支 / 生效文件）；组件从仓库配置读取，不是手写；建好后必须通过「落地检查」才算可用</span></div>
+            <table class="t apptbl">
+              <thead><tr><th style="width:110px">应用</th><th style="width:120px">版本模式</th><th>组件 / 生效文件</th><th style="width:170px">两侧 Argo CD 应用</th><th style="width:150px">落地检查</th><th style="width:160px">创建</th><th style="width:130px"></th></tr></thead>
+              <tbody id="tb-apps"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ============ 新建/编辑发布应用向导 ============ -->
+        <div id="view-app-wizard" style="display:none">
+          <div class="pagehead">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <button class="btn ghost sm" onclick="backFromWizard()"><svg class="ic" style="width:13px;height:13px;vertical-align:-2px"><use href="#i-back"/></svg> 返回</button>
+              <h1 id="wiz-title">新建发布应用</h1>
+              <span class="pill plain" id="wiz-pill">草稿</span>
+            </div>
+            <div class="acts">
+              <button class="btn ghost sm" onclick="wizGen()">生成 releaseApps 配置</button>
+            </div>
+          </div>
+          <div class="wiz">
+            <div class="wmain">
+              <div class="steps3" id="wiz-steps"></div>
+              <div id="wiz-body"></div>
+              <div class="wizard-foot">
+                <button class="btn ghost sm" id="wiz-prev" onclick="wizGo(-1)">上一步</button>
+                <span class="spacer"></span>
+                <span class="tiny" id="wiz-hint"></span>
+                <button class="btn ghost sm" id="wiz-next" onclick="wizGo(1)">下一步</button>
+                <button class="btn" id="wiz-save" onclick="wizSave()">保存应用</button>
+              </div>
+            </div>
+            <div class="wside">
+              <div class="card">
+                <div class="sec"><h2>落地检查</h2><span class="tiny" id="chk-note">保存前自动核对</span></div>
+                <div style="padding:4px 16px 14px" id="wiz-chk"></div>
+              </div>
+              <div class="card" style="margin-top:14px">
+                <div class="sec"><h2>releaseApps 配置</h2><span class="tiny">保存后自动生成（只读）</span></div>
+                <div style="padding:12px 16px 14px"><pre class="cfg" id="wiz-cfg">—</pre></div>
+              </div>
+              <div class="note" style="margin-left:0;margin-right:0">应用定义在 <code class="mono">release_apps</code> 表；<code class="mono">releaseApps</code> 配置只是初始种子。仓库凭据：明文只在保存时传一次，<b>用主密钥加密（AES-256-GCM）后进平台库 <code class="mono">release_app_credentials</code></b>（主密钥在 <code class="mono">ops-hub-secret</code>，不进库）；<code class="mono">release_apps.repo.auth</code> 只留 <code class="mono">mode/username/source</code>，明文/密文都不回显。保存应用<b>不改 gitops</b>，但执行器第一次写前会校验两侧 key 是否存在于所选生效文件。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============ 详情视图 ============ -->
+        <div id="view-detail" style="display:none">
+          <div class="pagehead">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <button class="btn ghost sm" onclick="backToList()"><svg class="ic" style="width:13px;height:13px;vertical-align:-2px"><use href="#i-back"/></svg> 返回</button>
+              <h1><span id="d-id">R-1042</span> <span class="pill warn" id="d-state">观察中</span> <span class="pill plain" id="d-mode">locked · 单组件</span></h1>
+            </div>
+            <div class="acts">
+              <span class="tiny" id="d-app">serving · 社区主站 · values.yaml</span>
+              <span class="tag" id="d-commit">commit 3f9a1c2</span>
+            </div>
+          </div>
+
+          <div class="detail">
+            <div class="dmain">
+              <!-- 组件版本（多组件才有） -->
+              <div class="card" id="d-comp-card" style="display:none;margin-bottom:14px">
+                <div class="sec"><h2 id="d-comp-title">组件（多组件）</h2><span class="tiny" id="d-comp-note"></span></div>
+                <table class="t">
+                  <thead><tr><th style="width:120px">组件</th><th>主侧当前</th><th>小流量侧当前</th><th>本单版本</th><th style="width:160px">本单状态</th></tr></thead>
+                  <tbody id="d-comp-tb"></tbody>
+                </table>
+              </div>
+
+              <!-- 发布进度链 -->
+              <div class="card">
+                <div class="sec"><h2>发布进度</h2><span class="tiny" id="d-step">第 3 / 4 步</span></div>
+                <div id="d-chains"></div>
+              </div>
+
+              <!-- 准出判据 -->
+              <div class="card" style="margin-top:14px">
+                <div class="sec"><h2>准出判据（L4）</h2><span class="tiny">只读夜莺规则状态，平台不比阈值</span></div>
+                <div id="d-crit"></div>
+              </div>
+
+              <!-- 事件流 -->
+              <div class="card" style="margin-top:14px">
+                <div class="sec"><h2>事件</h2><span class="tiny">每一步操作留痕：谁、何时、哪条 git commit</span></div>
+                <div id="d-events"></div>
+              </div>
+            </div>
+
+            <!-- 右侧操作 -->
+            <div class="dside">
+              <div class="card">
+                <div class="sec"><h2>操作</h2></div>
+                <div style="padding:14px 16px" id="d-ops"></div>
+              </div>
+
+              <div class="card" style="margin-top:14px">
+                <div class="sec"><h2 id="d-sides-title">两侧当前</h2></div>
+                <div style="padding:6px 16px 14px">
+                  <table class="t"><tbody id="d-sides"></tbody></table>
+                  <div class="note" id="d-sides-note">权重是 git 常量，发布动作不改它。</div>
+                </div>
+              </div>
+
+              <div class="card" style="margin-top:14px">
+                <div class="sec"><h2>审批记录</h2></div>
+                <div style="padding:6px 16px 12px" id="d-approval"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+  <footer class="statusbar"><span>发布工程师 · feihaobin@ops.local</span><span class="url">https://hub.ss-vip.cn/release/list</span><div class="right"><span id="theme-name">亮色</span><span>原型 · 静态数据</span><span>深链可达</span></div></footer>
+</div>
+<div id="toast"></div>
+
+<script>
+  const TABS = ['orders','versions','stages'];
+
+  // 多应用数据：每个应用一份（gitops 生效 key / 版本发现器结果 / Argo CD 应用）
+  // versionMode: locked（整组一次 commit 锁版，含单组件退化）| independent（每组件独立 key 与独立进度）
+  const APPS = {
+    serving: {
+      id: 'serving', name: '社区主站', versionMode: 'locked', singleComponent: true, gitops: 'values.yaml',
+      main: '0.7.0', next: '0.8.0',
+      components: [
+        { id: 'serving', main: '0.7.0', next: '0.8.0', mainSide: 'serving', nextSide: 'serving-next', weight: '90 / 10' },
+      ],
+      orders: [
+        { id: 'R-1042', commit: '3f9a1c2', st: 'observing', pct: 62, win: '18:42', by: '王锐', at: '今天 16:12',
+          ver: '0.8.0', where: '已升 next · 观察窗还剩 18 分钟', state: '观察中', cls: 'warn',
+          components: [{ id: 'serving', ver: '0.8.0', next: '0.8.0', st: 'observing' }],
+          execNext: '3f9a1c2', execSteps: 'Argo CD test-serving-next Synced/Healthy', execMain: '—' },
+        { id: 'R-1041', commit: '1c9d0ab', st: 'done', pct: 100, win: '已完成', by: '费皓斌', at: '12-28 14:20',
+          ver: '0.7.0', where: '—', state: '已成功', cls: 'ok',
+          components: [{ id: 'serving', ver: '0.7.0', next: '0.7.0', st: 'done' }],
+          execNext: '1c9d0ab', execSteps: 'Argo CD test-serving-next Synced/Healthy', execMain: '77ab3e1' },
+        { id: 'R-1043', commit: '—', st: 'draft', pct: 0, win: '未开始', by: '王锐', at: '今天 16:05',
+          ver: '0.8.1', where: '待提交审批', state: '草稿', cls: 'draft',
+          components: [{ id: 'serving', ver: '0.8.1', next: '0.8.0', st: 'draft' }],
+          execNext: '—', execSteps: '未发起', execMain: '—' },
+        { id: 'R-1040', commit: '9d01f6a', st: 'failed', failedAt: 'main', pct: 100, win: '已完成', by: '费皓斌', at: '12-27 18:02',
+          ver: '0.7.0', where: '升 main 失败 · 可重试', state: '已失败', cls: 'bad',
+          components: [{ id: 'serving', ver: '0.7.0', next: '0.7.0', st: 'failed' }],
+          execNext: '5b2e7c4', execSteps: 'Argo CD test-serving-next Synced/Healthy', execMain: '9d01f6a' },
+      ],
+      versions: [
+        { ver: '0.8.1', digest: 'sha256:9c…', src: 'tag 流水线 #9182', effect: '<span class="pill plain">未晋升</span>', at: '今天 15:40', act: 'create', order: 'R-1043' },
+        { ver: '0.8.0', digest: 'sha256:7e…', src: 'tag 流水线 #9180', effect: '<span class="pill warn">next</span> <span class="pill plain">main 待升</span>', at: '今天 14:02', act: 'view', order: 'R-1041' },
+        { ver: '0.7.0', digest: 'sha256:1a…', src: 'tag 流水线 #8910', effect: '<span class="pill ok">next</span> <span class="pill ok">main</span>', at: '12-28 11:20', act: 'view', order: 'R-1042' },
+      ],
+      sides: [
+        { side: 'main', ns: 'serving', app: 'test-serving', ver: '0.7.0', pods: '9/9 Pod 就绪', weight: '90%', lead: false, when: '12-28 14:20' },
+        { side: 'next', ns: 'serving-next', app: 'test-serving-next', ver: '0.8.0', pods: '10/10 Pod 就绪', weight: '10%', lead: true, when: '今天 15:02（R-1042）' },
+      ],
+      running: 1,
+    },
+    zhulong: {
+      id: 'zhulong', name: '烛龙', versionMode: 'locked', singleComponent: false, gitops: 'values.yaml（嵌套 key）',
+      main: 'api 1.5.0 / web 2.3.1 / gw 0.9.0', next: 'api 1.5.0 / web 2.3.1 / gw 0.9.0',
+      components: [
+        { id: 'api', main: '1.5.0', next: '1.5.0', mainSide: 'zhulong', nextSide: 'zhulong-next' },
+        { id: 'web', main: '2.3.1', next: '2.3.1', mainSide: 'zhulong', nextSide: 'zhulong-next' },
+        { id: 'gw', main: '0.9.0', next: '0.9.0', mainSide: 'zhulong', nextSide: 'zhulong-next' },
+        { id: 'worker', main: '0.9.0', next: '0.9.0', mainSide: 'zhulong', nextSide: 'zhulong-next' },
+      ],
+      orders: [
+        { id: 'R-1038', commit: '—', st: 'pending', pct: 0, win: '未开始', by: '王锐', at: '今天 15:50',
+          ver: '整组锁版', where: '等待发布工程师批准（整组一次放行）', state: '待审批', cls: 'draft',
+          components: [
+            { id: 'api', ver: '1.6.0', next: '1.5.0', st: 'pending' },
+            { id: 'web', ver: '2.3.2', next: '2.3.1', st: 'pending' },
+            { id: 'gw', ver: '0.9.1', next: '0.9.0', st: 'pending' },
+            { id: 'worker', ver: '0.9.0', next: '0.9.0', st: 'pending' }, // 未变
+          ],
+          execNext: '—', execSteps: '未发起', execMain: '—' },
+        { id: 'R-1037', commit: 'a1c2d3e', st: 'done', pct: 100, win: '已完成', by: '费皓斌', at: '12-27 11:10',
+          ver: '整组锁版', where: '—', state: '已成功', cls: 'ok',
+          components: [
+            { id: 'api', ver: '1.5.0', next: '1.5.0', st: 'done' },
+            { id: 'web', ver: '2.3.1', next: '2.3.1', st: 'done' },
+            { id: 'gw', ver: '0.9.0', next: '0.9.0', st: 'done' },
+            { id: 'worker', ver: '0.9.0', next: '0.9.0', st: 'done' },
+          ],
+          execNext: '7f3a1b9', execSteps: 'Argo CD zhulong-next Synced/Healthy', execMain: 'a1c2d3e' },
+      ],
+      versions: [
+        { ver: '4 组件整组', digest: 'sha256:4f…', src: '发现器扫 4 个 chart 源', effect: '<span class="pill plain">未晋升</span>', at: '今天 15:40', act: 'create', order: 'R-1038', parts: [['api','1.6.0'],['web','2.3.2'],['gw','0.9.1'],['worker','0.9.0']] },
+        { ver: '4 组件整组', digest: 'sha256:2b…', src: '发现器扫 4 个 chart 源', effect: '<span class="pill ok">next</span> <span class="pill ok">main</span>', at: '12-27 10:40', act: 'view', order: 'R-1037', parts: [['api','1.5.0'],['web','2.3.1'],['gw','0.9.0'],['worker','0.9.0']] },
+      ],
+      sides: [
+        { side: 'main', ns: 'zhulong', app: 'zhulong', ver: 'api 1.5.0 / web 2.3.1 / gw 0.9.0', parts: [['api','1.5.0'],['web','2.3.1'],['gw','0.9.0'],['worker','0.9.0']], pods: '4/4 组件就绪', weight: '90%', lead: false, when: '12-27 11:10' },
+        { side: 'next', ns: 'zhulong-next', app: 'zhulong-next', ver: 'api 1.5.0 / web 2.3.1 / gw 0.9.0', parts: [['api','1.5.0'],['web','2.3.1'],['gw','0.9.0'],['worker','0.9.0']], pods: '4/4 组件就绪', weight: '10%', lead: true, when: '今天 15:10（R-1037）' },
+      ],
+      running: 0,
+    },
+    platform: {
+      id: 'platform', name: '平台型产品', versionMode: 'independent', singleComponent: false, gitops: 'values.yaml（每组件 key）',
+      main: 'a 2.1.0 · b 1.8.0', next: 'a 2.2.0 · b 1.8.0',
+      components: [
+        { id: 'a', main: '2.1.0', next: '2.2.0', mainSide: 'platform-a', nextSide: 'platform-a-next' },
+        { id: 'b', main: '1.8.0', next: '1.8.0', mainSide: 'platform-b', nextSide: 'platform-b-next' },
+      ],
+      orders: [
+        { id: 'R-1044', commit: '每组件独立 commit', st: 'part', pct: 62, win: '组件 a 剩 12 分', by: '王锐', at: '今天 16:20',
+          ver: '聚合单 · 2 组件', where: '组件 a 观察中（剩 12 分）· 组件 b 已放行', state: '部分进行中', cls: 'warn',
+          components: [
+            { id: 'a', ver: '2.2.0', next: '2.2.0', st: 'observing', commit: 'c3d4e5f', pct: 62, win: '剩 12 分' },
+            { id: 'b', ver: '1.8.0', next: '1.8.0', st: 'done', commit: 'd4e5f6a', pct: 100, win: '已完成' },
+          ],
+          execNext: '见组件行', execSteps: '2 条链独立推进', execMain: 'b 组件 91ce2d0' },
+      ],
+      versions: [
+        { ver: 'a 2.2.0', digest: 'sha256:aa…', src: '组件 a · chart 源 a · tag #410', effect: '<span class="pill warn">a-next</span> <span class="pill plain">a-main 待升</span>', at: '今天 16:00', act: 'view', order: 'R-1044', parts: [['a','2.2.0']] },
+        { ver: 'b 1.8.0', digest: 'sha256:bb…', src: '组件 b · chart 源 b · tag #398', effect: '<span class="pill ok">b-next</span> <span class="pill ok">b-main</span>', at: '今天 15:30', act: 'view', order: 'R-1044', parts: [['b','1.8.0']] },
+      ],
+      sides: [
+        { side: 'main', ns: 'platform-a', app: 'platform-a', ver: '2.1.0', pods: '3/3 Pod 就绪', weight: '90%', lead: false, when: '12-28 10:10' },
+        { side: 'next', ns: 'platform-a-next', app: 'platform-a-next', ver: '2.2.0', pods: '3/3 Pod 就绪', weight: '10%', lead: true, when: '今天 16:10（R-1044）' },
+        { side: 'main', ns: 'platform-b', app: 'platform-b', ver: '1.8.0', pods: '2/2 Pod 就绪', weight: '90%', lead: false, when: '今天 15:30' },
+        { side: 'next', ns: 'platform-b-next', app: 'platform-b-next', ver: '1.8.0', pods: '2/2 Pod 就绪', weight: '10%', lead: true, when: '今天 15:30' },
+      ],
+      running: 1,
+    },
+  };
+
+  // v0.12：?app= 不传/未知时取「当前用户第一个可见应用」（原型按 APPS 键序）；不硬编码 serving
+  const urlApp = new URLSearchParams(location.search).get('app');
+  let curApp = (urlApp && APPS[urlApp]) ? urlApp : Object.keys(APPS)[0];
+  let curOrder = null;
+
+  const STATE_TEXT = { draft: '草稿', pending: '待审批', next: '已批准', observing: '观察中', main: '放行中', done: '已成功', failed: '已失败', rolledback: '已回滚', part: '部分进行中' };
+  const STATE_CLS  = { draft: 'draft', pending: 'draft', next: 'draft', observing: 'warn', main: 'warn', done: 'ok', failed: 'bad', rolledback: 'plain', part: 'warn' };
+  const STEP_TEXT  = { draft: '处理中', pending: '待审批', next: '已同步', observing: '观察中', main: '已同步', done: '已完成', failed: '已失败', rolledback: '已回滚', part: '部分进行中' };
+  const STEP_CLS   = { draft: 'plain', pending: 'draft', next: 'ok', observing: 'warn', main: 'ok', done: 'ok', failed: 'bad', rolledback: 'plain', part: 'warn' };
+
+  // 单条发布进度链（4 步）：locked 应用一条；independent 每组件一条
+  function chainHtml(comp, o) {
+    const st = comp.st;
+    const ver = comp.ver;
+    const pct = comp.pct != null ? comp.pct : o.pct;
+    const winTxt = comp.win || o.win;
+    const cls = (n) => {
+      if (st === 'done') return 'done';
+      if (st === 'failed') return n < 4 ? 'done' : 'cur';
+      if (st === 'rolledback') return n <= 2 ? 'done' : n === 3 ? 'cur' : 'todo';
+      if (st === 'observing') return n < 3 ? 'done' : n === 3 ? 'cur' : 'todo';
+      if (st === 'main') return n < 4 ? 'done' : 'cur';
+      if (st === 'next') return n === 1 ? 'done' : n === 2 ? 'cur' : 'todo';
+      return n === 1 ? 'cur' : 'todo'; // draft / pending
+    };
+    const node = (n, k, v, d, pillCls, pillTxt) => `
+      <div class="ch-node ${cls(n)}">
+        <div class="ch-k">${n} · ${k}</div>
+        <div class="ch-v" style="font-size:16px">${v}</div>
+        <div class="ch-d">${d}</div>
+        <div class="ch-b"><span class="pill ${pillCls}">${pillTxt}</span></div>
+      </div>`;
+    const nodes = [
+      node(1, '建单', ver,
+        `${o.id} · ${o.by} · ${o.at}`,
+        (st === 'draft') ? 'plain' : st === 'pending' ? 'draft' : 'ok',
+        (st === 'draft') ? '草稿' : st === 'pending' ? '待审批' : '已批准'),
+      node(2, '升小流量侧', `next → ${ver}`,
+        (st === 'draft' || st === 'pending') ? '未发起' : `一次 commit <span class="mono">${comp.commit || o.execNext}</span>（next+main）<br/>${o.execSteps}`,
+        (st === 'draft' || st === 'pending') ? 'plain' : st === 'failed' && n2Failed(comp) ? 'bad' : 'ok',
+        (st === 'draft' || st === 'pending') ? '未开始' : st === 'rolledback' ? '已回滚' : '已同步'),
+      node(3, '观察窗', (st === 'draft' || st === 'pending') ? '—' : winTxt,
+        `<div class="win"><i style="width:${pct}%"></i></div>≥ 30 分钟 · 到点后可放行`,
+        st === 'observing' ? 'warn' : st === 'done' ? 'ok' : st === 'rolledback' ? 'plain' : 'plain',
+        st === 'observing' ? '观察中' : st === 'done' ? '已完成' : st === 'rolledback' ? '已回滚' : '未开始'),
+      node(4, '放行升主侧', `main → ${ver}`,
+        '人工放行 · 唯一闸门 · 调 sync 主侧（不新 commit）',
+        st === 'failed' ? 'bad' : st === 'done' ? 'ok' : st === 'main' ? 'warn' : 'plain',
+        st === 'failed' ? '已失败' : st === 'done' ? '已放行' : st === 'main' ? '放行中' : '未开始'),
+    ];
+    return `<div class="chain" style="border-top:1px solid var(--divider)">${nodes.join('<div class="ch-arrow">→</div>')}</div>`;
+  }
+  function n2Failed(comp) { return comp.failedAt === 'next'; }
+
+  function render() {
+    const a = APPS[curApp];
+    document.getElementById('app-cur').textContent = a.id;
+    document.getElementById('app-cur-name').textContent = a.name;
+    document.querySelectorAll('.appopt').forEach((el) => el.classList.toggle('on', el.dataset.app === a.id && !!APPS[a.id]));
+
+    document.getElementById('kpi-running').textContent = a.running;
+    // 「待我审批」全局：不随应用变化
+    document.getElementById('kpi-approve').textContent = Object.values(APPS).reduce((n, x) => n + x.orders.filter((o) => o.st === 'pending').length, 0);
+    document.getElementById('n-orders').textContent = a.orders.length;
+    document.getElementById('n-versions').textContent = a.versions.length;
+
+    // KPI 版本卡：不直接塞长版本串，改为「几套版本 + 差异分档」；明细进 hover 浮层
+    const comps = a.components;
+    const uniq = (k) => [...new Set(comps.map((c) => c[k]))];
+    const nM = uniq('main').length, nN = uniq('next').length;
+    const kpiMain = document.getElementById('kpi-main');
+    const kpiNext = document.getElementById('kpi-next');
+    if (comps.length === 1) {
+      kpiMain.textContent = comps[0].main;
+      kpiNext.textContent = comps[0].next;
+    } else {
+      kpiMain.textContent = nM + ' 套版本';
+      kpiNext.textContent = nN + ' 套版本';
+    }
+    const diff = comps.filter((c) => c.main !== c.next);
+    const dm = document.getElementById('kpi-main-diff');
+    const dn = document.getElementById('kpi-next-diff');
+    if (comps.length === 1) {
+      // 单组件不需要差异徽标，版本号本身就说明问题
+      dm.style.display = 'none'; dn.style.display = 'none';
+    } else if (!diff.length) {
+      dm.style.display = ''; dn.style.display = '';
+      dm.textContent = '主侧=小流量侧'; dm.className = 'kpi-diff ok';
+      dn.textContent = '主侧=小流量侧'; dn.className = 'kpi-diff ok';
+    } else {
+      dm.style.display = ''; dn.style.display = '';
+      dm.textContent = diff.length === comps.length ? '全部待升' : diff.length + '/' + comps.length + ' 待升';
+      dm.className = 'kpi-diff up';
+      dn.textContent = diff.length + ' 个领先';
+      dn.className = 'kpi-diff up';
+    }
+    const popRows = (k) => comps.map((c) => `<div class="row"><span>${c.id}</span><span>${c[k]}</span></div>`).join('');
+    document.getElementById('pop-main').innerHTML = `<div style="font-weight:600;color:var(--text);margin-bottom:4px">主侧版本（${nM} 套）</div>${popRows('main')}`
+      + (diff.length ? `<div class="note">${diff.map((c) => c.id).join(' / ')} 的小流量侧已领先主侧，待放行</div>` : '');
+    document.getElementById('pop-next').innerHTML = `<div style="font-weight:600;color:var(--text);margin-bottom:4px">小流量侧版本（${nN} 套）</div>${popRows('next')}`
+      + (diff.length ? `<div class="note">领先主侧的组件：${diff.map((c) => c.id).join(' / ')}</div>` : '');
+    document.getElementById('kl-main').textContent = comps.length === 1 ? '主侧当前版本' : '主侧 · 点击高亮版本对照';
+    document.getElementById('kl-next').textContent = comps.length === 1 ? '小流量侧当前版本' : '小流量侧 · 点击高亮版本对照';
+    document.getElementById('head-pill').textContent = comps.length === 1
+      ? a.id + '-next · ' + a.next
+      : a.id + '-next · ' + (diff.length ? diff.length + ' 个组件领先' : '与主侧一致');
+
+    document.getElementById('tb-orders').innerHTML = a.orders.map((o) => `
+      <tr class="clickable" onclick="openDetail('${o.id}')">
+        <td class="mono">${o.id}</td>
+        <td><b>${a.id}</b> <span class="mono">${o.ver}</span>
+          ${a.versionMode === 'independent' ? '<div class="tiny" style="margin-top:2px">' + o.components.map((c) => '<span class="tag">' + c.id + ' ' + c.ver + '</span>').join(' ') + '</div>' : '<div class="tiny">commit ' + o.commit + '</div>'}
+        </td>
+        <td><span class="pill ${o.cls}">${o.state}</span></td>
+        <td>${o.where}</td>
+        <td class="tiny">${o.by}</td>
+        <td class="mono tiny">${o.at}</td>
+      </tr>`).join('');
+
+    document.getElementById('tb-versions').innerHTML = a.versions.map((f) => `
+      <tr>
+        <td class="mono"><b>${f.ver}</b>
+          ${f.parts ? '<div class="tiny" style="margin-top:3px">' + f.parts.map(([c, v]) => '<span class="tag">' + c + ' ' + v + '</span>').join(' ') + '</div>' : ''}
+        </td>
+        <td class="tag">${f.digest}</td>
+        <td class="tiny">${f.src}</td><td>${f.effect}</td>
+        <td class="mono tiny">${f.at}</td>
+        <td><button class="btn sm ${f.act === 'view' ? 'ghost' : ''}" onclick="openDetail('${f.order}')">${f.act === 'view' ? '查看单' : '建单'}</button></td>
+      </tr>`).join('');
+
+    document.getElementById('versions-src').innerHTML = a.versionMode === 'locked' && !a.singleComponent
+      ? `版本发现器扫各组件 chart 源 · 生效文件 <b>${a.gitops}</b>（整组一次 commit）`
+      : a.versionMode === 'independent'
+      ? `每组件自己的版本源（<b>${a.components.map((c) => c.id).join('</b> / <b>')}</b>）· 各自生效 key`
+      : `版本发现器扫 Nexus helm 仓 <b>${a.id}</b> · 每 5 分钟 · 写 <code class="mono">release_versions</code>`;
+    document.getElementById('refresh-cmd').innerHTML = `对应 <code class="mono">POST /api/v1/delivery/versions/refresh?app=${a.id}</code>`;
+    document.getElementById('refresh-btn').onclick = () => toast('已触发版本发现器扫描 ' + a.id + '（原型）');
+
+    const sideHtml = (s) => `
+      <div class="side ${s.side}">
+        <div class="s-h">${s.side === 'main' ? '主侧' : '小流量侧'} <code class="mono">${s.ns}</code>
+          <span class="pill ${s.lead ? 'warn' : 'ok'}" style="margin-left:auto">${s.lead ? '领先一版' : 'Synced'}</span></div>
+        <div class="s-v"${s.parts ? ' style="font-size:13px;letter-spacing:0" ' : ''}>${s.parts
+          ? s.parts.map(([c, v]) => '<span class="tag" style="font-size:11px;padding:3px 9px;margin-right:6px">' + c + ' ' + v + '</span>').join('') + '<div class="tiny" style="margin-top:4px">整组锁在一张单里 · 一次 commit 一起升</div>'
+          : s.ver}</div>
+        <div class="s-u">Argo CD <code class="mono">${s.app}</code> · ${s.pods}<br/>承接 ${s.weight} · 权重 git 常量未变<br/>最近晋级：${s.when}</div>
+      </div>`;
+
+    if (a.versionMode === 'independent') {
+      document.getElementById('sides').innerHTML = a.components.map((c) => {
+        const ms = a.sides.find((s) => s.side === 'main' && s.ns === c.mainSide);
+        const ns = a.sides.find((s) => s.side === 'next' && s.ns === c.nextSide);
+        const os_ = (a.orders.find((o) => o.components.some((x) => x.id === c.id)) || {}).components?.find((x) => x.id === c.id);
+        return `
+        <div class="side main">
+          <div class="s-h">组件 <code class="mono">${c.id}</code>
+            <span class="pill ${os_ ? STEP_CLS[os_.st] : 'plain'}" style="margin-left:auto">${os_ ? STEP_TEXT[os_.st] : '空闲'}</span></div>
+          <div class="s-v">${c.main} <span style="font-size:14px;color:var(--text-3)">→</span> ${c.next}</div>
+          <div class="s-u">主侧 <code class="mono">${c.mainSide}</code>（${ms ? ms.pods : '—'}）· 小流量侧 <code class="mono">${c.nextSide}</code>（${ns ? ns.pods : '—'}）<br/>独立生效 key <code class="mono">platform.${c.id}.chartVersion.next → main</code> · 独立 Argo CD 应用</div>
+        </div>`;
+      }).join('');
+    } else {
+      document.getElementById('sides').innerHTML = a.sides.map(sideHtml).join('');
+    }
+
+    document.getElementById('sides-note').innerHTML = a.versionMode === 'independent'
+      ? '<b>independent</b>：每组件一对独立生效 key 与引用它的 Argo CD 应用（<code class="mono">platform.a.chartVersion.*</code>），一张发布单是聚合视图；某组件判据 FAIL 只挡该组件主侧，不挡其他组件。'
+      : a.versionMode === 'locked' && !a.singleComponent
+      ? '<b>locked（多组件）</b>：一组版本在一张单里锁住（<code class="mono">api 1.6.0 / web 2.3.2 / gw 0.9.1</code>），整组一次 commit 升 next、整组一次放行。'
+      : '<b>locked（单组件）</b>：两侧长期并存，不是蓝绿；权重 90/10 是 <code class="mono">test-cluster/ingress.yaml</code> 里的常量，发布动作从不修改它。回滚只退小流量侧。';
+
+    // 应用下拉动态渲染（含新建的应用）
+    document.getElementById('app-menu').innerHTML = Object.values(APPS).filter((x) => x.id !== 'billing' || x.orders?.length).map((x) => `
+      <div class="appopt ${x.id === curApp ? 'on' : ''}" data-app="${x.id}" onclick="pickApp('${x.id}')">
+        <div><b>${x.id}</b><div class="ak">${x.name} · ${x.versionMode}${x.singleComponent ? ' · 单组件' : ''} · ${x.gitops}</div></div>
+        <span class="ao">我可见</span>
+      </div>`).join('') + `
+      <div class="appopt" data-app="billing" onclick="pickApp('billing')">
+        <div><b>billing</b><div class="ak">单组件双侧 · gitops billing.yaml</div></div>
+        <span class="ao" style="color:var(--danger)">不可见</span>
+      </div>`;
+    document.querySelectorAll('.appopt').forEach((el) => el.classList.toggle('on', el.dataset.app === a.id && !!APPS[a.id]));
+  }
+
+  function focusSides(side) {
+    showTab('stages');
+    document.querySelectorAll('#sides .side').forEach((el) => el.classList.toggle('focus', el.classList.contains(side)));
+    const el = document.getElementById('sides');
+    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    toast(side === 'main' ? '高亮主侧（90%）' : '高亮小流量侧（10%）');
+  }
+
+  function toggleAppMenu() { document.getElementById('app-menu').classList.toggle('on'); }
+  function pickApp(id) {
+    document.getElementById('app-menu').classList.remove('on');
+    if (!APPS[id]) { toast('无权查看该应用：不在你的团队范围内'); return; }
+    curApp = id; curOrder = null;
+    if (typeof history !== 'undefined' && history.replaceState) history.replaceState(null, '', '?app=' + encodeURIComponent(id));
+    showView('list');
+    render();
+  }
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.appopts')) document.getElementById('app-menu').classList.remove('on');
+  });
+
+  function showTab(name) {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === name));
+    TABS.forEach((k) => document.getElementById('p-' + k).classList.toggle('on', k === name));
+  }
+
+  const MODE_LABEL = (a) => a.versionMode === 'locked'
+    ? (a.singleComponent ? 'locked · 单组件' : 'locked · 多组件整组')
+    : 'independent · 每组件独立';
+
+  function openDetail(id) {
+    const a = APPS[curApp];
+    const o = a.orders.find((x) => x.id === id) || a.orders[0];
+    curOrder = o;
+    showView('detail');
+
+    document.getElementById('d-id').textContent = o.id;
+    const st = document.getElementById('d-state');
+    st.textContent = o.state; st.className = 'pill ' + o.cls;
+    document.getElementById('d-mode').textContent = MODE_LABEL(a);
+    document.getElementById('d-app').textContent = `${a.id} · ${a.name} · ${a.gitops}`;
+    document.getElementById('d-commit').textContent = a.versionMode === 'independent' ? '每组件独立 commit' : 'commit ' + o.commit;
+
+    // 组件表：多组件才显示
+    const multi = !a.singleComponent;
+    document.getElementById('d-comp-card').style.display = multi ? 'block' : 'none';
+    if (multi) {
+      document.getElementById('d-comp-title').textContent = a.versionMode === 'locked' ? '本单组件版本（整组锁定）' : '本单组件（各自独立晋级）';
+      document.getElementById('d-comp-note').textContent = a.versionMode === 'locked'
+        ? '全部组件写进同一个 commit（整组一次放行）'
+        : '每个组件有自己的生效 key 与 commit，互不阻塞';
+      document.getElementById('d-comp-tb').innerHTML = o.components.map((c) => {
+        const cur0 = a.components.find((x) => x.id === c.id) || {};
+        const changed = c.ver !== c.next;
+        return `<tr>
+          <td><code class="mono">${c.id}</code></td>
+          <td class="mono">${cur0.main || '—'}</td>
+          <td class="mono">${cur0.next || '—'}</td>
+          <td class="mono"><b>${c.ver}</b>${changed ? ' <span class="tag" style="color:var(--brand);border-color:var(--brand)">变更</span>' : ' <span class="tag">未变</span>'}</td>
+          <td><span class="pill ${STEP_CLS[c.st]}">${STEP_TEXT[c.st]}</span>${a.versionMode === 'independent' ? ` <span class="tiny mono">${c.commit || ''}</span>` : ''}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    // 发布进度链
+    const chains = o.components.map((c) => {
+      const head = a.versionMode === 'independent'
+        ? `<div class="sec" style="padding:10px 16px"><h2 style="font-size:13px">组件 <code class="mono">${c.id}</code></h2><span class="tiny">commit ${c.commit || '—'} · 独立生效 key <code class="mono">platform.${c.id}.chartVersion.*</code></span></div>`
+        : '';
+      return head + chainHtml(c, o);
+    }).join('');
+    document.getElementById('d-chains').innerHTML = chains;
+    document.getElementById('d-step').textContent = a.versionMode === 'independent'
+      ? `${o.components.length} 条独立链 · 按组件分别放行`
+      : (o.st === 'done' || o.st === 'failed' ? '第 4 / 4 步' : o.st === 'observing' ? '第 3 / 4 步' : '第 1 / 4 步');
+
+    // 准出判据
+    const crit = [
+      ['ok', '服务 5xx 比例', '规则状态 ok'],
+      ['ok', 'P99 延迟', '规则状态 ok'],
+      ['warn', 'PG 连接数', '样本量不足 → INCONCLUSIVE'],
+      ['ok', '可用副本数', a.singleComponent ? '9/10 就绪（next）' : `${o.components.length}/${o.components.length} 组件就绪（next）`],
+    ];
+    document.getElementById('d-crit').innerHTML = crit.map(([c, t, v]) =>
+      `<div class="crit"><span class="c-n ${c}"></span><span class="c-t">${t}</span><span class="c-v">${v}</span></div>`).join('')
+      + (a.versionMode === 'independent'
+        ? `<div class="note warn" style="margin:12px 16px 14px">结论 <b>按组件</b>：组件 a INCONCLUSIVE（观察窗剩 ${o.components[0].win || '12 分'}，样本不足）→ <b>只挡 a 的 main</b>；组件 b 判据全 ok → 可放行。</div>`
+        : `<div class="note warn" style="margin:12px 16px 14px">结论：<b>${o.st === 'done' ? 'PASS' : o.st === 'pending' || o.st === 'draft' ? '未开始' : 'INCONCLUSIVE'}</b>${o.st === 'done' ? ' · 已放行并完成' : ' · 观察窗未满 30 分钟，且 p99 样本量不足（<span class="mono">10% 流量下样本涨得慢</span>）。<b>样本不足不算通过</b>，到点后自动重判。'}</div>`);
+
+    // 事件
+    const ev = [];
+    const sideTxt = (s) => a.versionMode === 'independent'
+      ? `platform.${o.components[0].id}.chartVersion.${s}` : `${a.id}.chartVersion.${s}`;
+    ev.push(['brand', `创建发布单 · ${o.by}`, `锁定版本组合 ${o.ver} · ${a.id}`, o.at]);
+    if (o.st !== 'draft') ev.push(['brand', `提交审批 · ${o.by}`, '通过 L3 门禁：九条规则 8 过 1 命中（单副本服务 ≥3 → 已豁免）', o.at]);
+    if (o.st !== 'draft' && o.st !== 'pending') {
+      ev.push(['ok', `批准 · 费皓斌`, 'approved → 允许升小流量侧', o.at]);
+      ev.push(['brand', '升小流量侧 · 执行器', `一次 commit 写 ${sideTxt('next')} 与 ${sideTxt('main')} = ${o.ver} → commit ${o.execNext}（push master）`, o.at]);
+      ev.push(['ok', `sync 小流量侧 → 收敛 · 系统`, `POST /applications/test-serving-next/sync · ${o.execSteps} · revision ${o.ver}`, o.at]);
+      ev.push(['warn', '进入观察窗 · 系统', `截止 ${o.win}（≥30min）`, o.at]);
+    }
+    if (a.versionMode === 'independent') {
+      o.components.filter((c) => c.st === 'done').forEach((c) => ev.push(['ok', `组件 ${c.id} 放行升主侧 · 费皓斌`, `调 sync 主侧（不新 commit）→ platform.${c.id}.chartVersion.main 生效 ${c.ver}`, o.at]));
+    } else if (o.st === 'done') {
+      ev.push(['ok', `放行升主侧并成功 · 系统${a.singleComponent ? '' : '（整组 ' + o.components.length + ' 个组件）'}`, `调 sync 主侧（不新 commit）→ ${sideTxt('main')} 生效 ${o.ver} · Argo CD Synced/Healthy`, o.at]);
+    }
+    document.getElementById('d-events').innerHTML = ev.map(([dot, t, sub, at]) =>
+      `<div class="evt"><span class="e-dot ${dot}"></span><div class="e-b"><div class="e-t">${t}</div><div class="e-s">${sub}</div></div><span class="e-at">${at}</span></div>`).join('');
+
+    // 右侧操作：按 versionMode 分叉
+    //   locked（单组件/多组件）：整组一次审批、一次放行，无论几个组件都不需要 N 次
+    //   independent：每组件一条，各自审批、各自放行（判据与进度链都是按组件的）
+    let opsHtml = '';
+    if (a.versionMode === 'independent') {
+      const rows = o.components.map((c, i) => {
+        const ok = c.st === 'observing';
+        const passed = c.st === 'done';
+        const sub = c.st === 'pending' ? '待审批：批准后才会升小流量侧'
+          : c.st === 'observing' ? '判据 INCONCLUSIVE，观察窗' + (c.win || '剩 12 分')
+          : passed ? '已放行并完成' : '不可放行';
+        return `
+          <div class="approve" style="margin-top:${i ? '10px' : '12px'};background:${passed ? 'var(--ok-soft)' : ok ? 'var(--warn-soft)' : 'var(--surface-2)'}">
+            <div class="a-b"><b>组件 <code class="mono">${c.id}</code> · 放行升主侧</b><span>${sub}</span></div>
+            <button class="btn" ${ok ? '' : 'disabled'} onclick="releaseComp('${o.id}','${c.id}')">${passed ? '已放行' : '放行'}</button>
+          </div>`;
+      }).join('');
+      opsHtml = `${rows}
+        <div class="foot">
+          <button class="btn ghost sm" onclick="toast('只读：执行记录（按组件）在 release_executions')">查看执行记录</button>
+          <button class="btn danger sm" onclick="rollbackNext()">回滚小流量侧</button>
+        </div>
+        <div class="note danger"><b>independent 需要多次审批</b>：每个组件一对生效 key、判据按组件算，所以 <b>${o.components.length} 个组件就有 ${o.components.length} 次放行</b>；某组件 FAIL 只挡它自己，其他组件照常。</div>`;
+    } else {
+      const canRel = o.st === 'observing';
+      const blurb = o.st === 'draft' ? '草稿：提交审批后才能走后续步骤'
+        : o.st === 'pending' ? '待审批：批准后才会升小流量侧'
+        : o.st === 'observing' ? '判据 INCONCLUSIVE，等待观察窗到点且样本量足够'
+        : o.st === 'done' ? '已完成' : '不可放行';
+      const lockedNote = a.singleComponent
+        ? '<div class="note">关闭自动同步：一次 commit 写两侧 key，两次 sync 分两次生效（先 next、放行后 main）。观察期回滚 = 回滚 commit 恢复两侧 key + 只 sync 小流量侧（主侧不动），故障半径锁死在 10%。</div>'
+        : `<div class="note ok"><b>locked（多组件）只审批一次</b>：${a.components.length} 个组件锁在同一张单里，<b>不是每组件一次放行</b>；执行器一次 commit 写整组两侧 key，放行（第二次 sync）也是整组</div>
+           <div class="note">关闭自动同步：一次 commit 写两侧 key，两次 sync 分两次生效（先 next、放行后 main）。观察期回滚 = 回滚 commit 恢复两侧 key + 只 sync 小流量侧（主侧不动），故障半径锁死在 10%。</div>`;
+      opsHtml = `
+        <div class="approve" id="approve-box">
+          <div class="a-b">
+            <b>${a.singleComponent ? '放行升主侧' : '放行升主侧（整组 ' + a.components.length + ' 个组件）'}</b>
+            <span>${blurb}</span>
+          </div>
+          <button class="btn" id="btn-release" ${canRel ? '' : 'disabled'} onclick="releaseMain()">放行</button>
+        </div>
+        <div class="foot">
+          <button class="btn ghost sm" onclick="toast('只读：执行记录 commit ' + '${o.execMain === '—' ? o.execNext : o.execMain}' + ' 在 release_executions（原型）')">查看执行记录</button>
+          <button class="btn danger sm" onclick="rollbackNext()">回滚小流量侧</button>
+        </div>
+        ${lockedNote}`;
+    }
+    document.getElementById('d-ops').innerHTML = opsHtml;
+
+    // 两侧当前
+    const sideRows = a.versionMode === 'independent'
+      ? a.components.map((c) => `<tr><td><code class="mono">${c.mainSide}</code> → <code class="mono">${c.nextSide}</code></td><td class="mono" style="text-align:right">${c.main} / ${c.next}</td><td class="mono tiny" style="text-align:right">90 / 10</td></tr>`).join('')
+      : a.sides.map((s) => `<tr><td>${s.side === 'main' ? '主侧' : '小流量侧'} <code class="mono">${s.ns}</code></td><td class="mono" style="text-align:right">${s.ver}</td><td class="mono tiny" style="text-align:right">${s.weight}</td></tr>`).join('');
+    document.getElementById('d-sides').innerHTML = sideRows;
+    document.getElementById('d-sides-note').textContent = a.versionMode === 'independent'
+      ? '每组件各自 90/10 权重常量，挂在各自的 ingress 上，发布动作不改。'
+      : '权重是 git 常量，发布动作不改它。';
+
+    document.getElementById('d-approval').innerHTML = `
+      <div class="tiny" style="padding:6px 0">${a.versionMode === 'independent' ? '批准人（每组件一次）：' + (o.components.some((c) => c.st === 'done') ? '费皓斌 · 最后一次 ' + o.at : '待审批') : '批准人：' + (o.st === 'draft' || o.st === 'pending' ? '待审批' : '费皓斌 · 整组一次') + ' · ' + o.at}</div>
+      <div class="tiny" style="padding:6px 0">建单人：${o.by} · ${o.at}</div>
+      <div class="note">操作人是 ops-hub 登录用户，git commit 的 author 记为操作人、committer 为 ops-hub 执行账号。</div>`;
+
+    document.getElementById('view-detail').scrollIntoView({ block: 'start' });
+  }
+  function backToList() {
+    showView('list');
+    curOrder = null;
+  }
+  const VIEW_IDS = { list: 'view-list', detail: 'view-detail', apps: 'view-apps', wizard: 'view-app-wizard' };
+  function showView(v) {
+    Object.keys(VIEW_IDS).forEach((k) => document.getElementById(VIEW_IDS[k]).style.display = k === v ? 'block' : 'none');
+  }
+  function newOrder() {
+    const a = APPS[curApp];
+    const nid = 'R-' + (1045 + a.orders.length);
+    toast(`新建发布单：应用 ${a.id}（versionMode=${a.versionMode}），逐组件选版本（默认最新，可选历史版本）（原型）`);
+    return nid;
+  }
+  function releaseComp(oid, cid) {
+    const a = APPS[curApp];
+    const o = a.orders.find((x) => x.id === oid); if (!o) return;
+    const c = o.components.find((x) => x.id === cid); if (!c || c.st !== 'observing') return;
+    c.st = 'done'; c.pct = 100; c.win = '已完成'; c.commit = '9f2b41d';
+    if (o.components.every((x) => x.st === 'done')) { o.st = 'done'; o.state = '已成功'; o.cls = 'ok'; o.where = '—'; }
+    else { o.st = 'part'; o.state = '部分进行中'; o.cls = 'warn'; o.where = o.components.filter((x) => x.st !== 'done').map((x) => '组件 ' + x.id + ' 观察中').join(' · ') + ' · ' + o.components.filter((x) => x.st === 'done').map((x) => '组件 ' + x.id + ' 已升 main').join(' · '); }
+    toast(`已调 sync 主侧（不新 commit）：platform.${cid}.chartVersion.main = ${c.ver} 生效（Argo CD 收敛中，原型）`);
+    render(); openDetail(oid);
+  }
+
+  function releaseMain() {
+    const o = curOrder; if (!o) return;
+    const a = APPS[curApp];
+    const st = document.getElementById('d-state');
+    if (a.versionMode === 'independent') { toast('independent 应用按组件放行，请用组件行上的放行按钮'); return; }
+    o.st = 'done'; o.state = '已成功'; o.cls = 'ok'; o.where = '—';
+    o.components.forEach((c) => { c.st = 'done'; c.pct = 100; c.win = '已完成'; });
+    st.textContent = '已成功'; st.className = 'pill ok';
+    document.getElementById('btn-release').disabled = true;
+    toast(`已调 sync 主侧（不新 commit；本单 commit ${o.execNext} 已写两侧 key）：${a.id}.chartVersion.main = ${o.ver} 生效（整组 ${o.components.length} 个组件，原型）`);
+    render();
+  }
+  function rollbackNext() {
+    const o = curOrder; if (!o) return;
+    if (!confirm('回滚小流量侧到上一版（把 next 生效 key 写回上一版，主侧不动）？')) return;
+    o.st = 'rolledback'; o.state = '已回滚'; o.cls = 'plain'; o.where = '已回滚小流量侧';
+    o.components.forEach((c) => { c.st = 'rolledback'; c.win = '已回滚'; });
+    render(); openDetail(o.id);
+    toast('已提交回滚 commit c41d7e0：恢复本单写过的 key 到上一版 + sync 已同步侧（原型）');
+  }
+  let toastTimer;
+  function toast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg; el.classList.add('on');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2200);
+  }
+
+  // ================= 发布应用管理与新建向导 =================
+  // 应用定义存 release_apps 表（原型用内存数组模拟），releaseApps 配置只是种子
+  // 应用级 gitops 仓库（每个应用自己写 repoURL + branch + 生效文件）
+  const REPO_URL = 'github.com/haobinfei/gitops';
+  // v0.10：主密钥（RELEASE_SECRET_KEY）缺失/解密失败的降级模拟；改 masterKeyOk=false 看 503 文案
+  const MOCK = { masterKeyOk: true };
+  // 模拟:平台能读到的 gitops 仓库内容（真实实现:git clone/ls-tree + 读 values.yaml + 读 Argo CD 注解）
+  // scan 的 key 是应用 id；components[].keys 是该组件在 values.yaml 里的两侧生效 key 路径
+  const GITOPS_REPOS = {
+    [REPO_URL]: {
+      defaultBranch: 'master',
+      // 仓库里能读到的 yaml（连接仓库后列出，生效文件从这里选，不手填）
+      // v0.10 过滤：递归 *.yaml/*.yml；排除 .git/、templates/、charts/；逐文件解析只留含 chartVersion 的；
+      //             路径含 secret/credential 不列（所以 values-secrets.yaml 即使有 chartVersion 也不在这里）；
+      //             按路径排序、上限 200。
+      files: ['values.yaml'],
+      // scan[生效文件][应用 id]：该文件里的 chartVersion 结构（真实实现：读文件 + Argo CD platform.io 注解）
+      scan: {
+        'values.yaml': {
+          serving: { versionModeHint: 'locked', components: [
+            { id: 'serving', keys: { next: 'serving.chartVersion.next', main: 'serving.chartVersion.main' }, argoApps: { next: 'test-serving-next', main: 'test-serving' }, versionSource: { type: 'helm', chart: 'serving', constraint: '>=0.7.0' } },
+          ]},
+          zhulong: { versionModeHint: 'locked', components: [
+            { id: 'api', keys: { next: 'zhulong.chartVersion.next.api', main: 'zhulong.chartVersion.main.api' }, argoApps: { next: 'zhulong-next', main: 'zhulong' }, versionSource: { type: 'helm', chart: 'api', constraint: '' } },
+            { id: 'web', keys: { next: 'zhulong.chartVersion.next.web', main: 'zhulong.chartVersion.main.web' }, argoApps: { next: 'zhulong-next', main: 'zhulong' }, versionSource: { type: 'helm', chart: 'web', constraint: '' } },
+            { id: 'gw', keys: { next: 'zhulong.chartVersion.next.gw', main: 'zhulong.chartVersion.main.gw' }, argoApps: { next: 'zhulong-next', main: 'zhulong' }, versionSource: { type: 'helm', chart: 'gw', constraint: '' } },
+            { id: 'worker', keys: { next: 'zhulong.chartVersion.next.worker', main: 'zhulong.chartVersion.main.worker' }, argoApps: { next: 'zhulong-next', main: 'zhulong' }, versionSource: { type: 'helm', chart: 'worker', constraint: '' } },
+          ]},
+          platform: { versionModeHint: 'independent', components: [
+            { id: 'a', keys: { next: 'platform.a.chartVersion.next', main: 'platform.a.chartVersion.main' }, argoApps: { next: 'platform-a-next', main: 'platform-a' }, versionSource: { type: 'helm', chart: 'a', constraint: '' } },
+            { id: 'b', keys: { next: 'platform.b.chartVersion.next', main: 'platform.b.chartVersion.main' }, argoApps: { next: 'platform-b-next', main: 'platform-b' }, versionSource: { type: 'helm', chart: 'b', constraint: '' } },
+          ]},
+        },
+        // 被过滤的文件不列、也扫不到：values-secrets.yaml（路径含 secret）、templates/62-ops-hub.yaml（templates/ 排除）、README.md（非 yaml）
+      },
+    },
+    'github.com/haobinfei/gitops-billing': {
+      defaultBranch: 'main',
+      files: ['billing/values.yaml'],
+      scan: {
+        'billing/values.yaml': {
+          billing: { versionModeHint: 'locked', components: [
+            { id: 'billing', keys: { next: 'billing.chartVersion.next', main: 'billing.chartVersion.main' }, argoApps: { next: 'billing-next', main: 'billing' }, versionSource: { type: 'helm', chart: 'billing', constraint: '>=0.1.0' } },
+          ]},
+        },
+      },
+    },
+  };
+  const APPS_DB = Object.values(APPS).map((a) => ({
+    id: a.id, name: a.name, versionMode: a.versionMode, gitops: a.gitops,
+    repo: { url: REPO_URL, branch: 'master', file: 'values.yaml', auth: { mode: 'ssh', username: '', source: 'db' } },
+    hasCredential: true,
+    scanned: true, scanMsg: '从仓库读取：3 个组件',
+    singleComponent: !!a.singleComponent,
+    owner: a.id === 'serving' ? 'serving-team' : a.id === 'zhulong' ? 'zhulong-team' : 'platform-team',
+    createdBy: '费皓斌', createdAt: a.id === 'serving' ? '2026-12-18' : a.id === 'zhulong' ? '2026-12-20' : '2026-12-22',
+    components: a.components.map((c) => ({
+      id: c.id,
+      versionSource: { type: 'helm', chart: c.id, constraint: '>=0.7.0' },
+    })),
+    sides: {
+      next: { key: a.versionMode === 'independent' ? `platform.${'x'}.chartVersion.next` : `${a.id}.chartVersion.next`, argoApp: a.components[0].nextSide || (a.id + '-next') },
+      main: { key: `${a.id}.chartVersion.main`, argoApp: a.components[0].mainSide || a.id },
+    },
+    checks: { argo: 'ok', keys: 'ok', owner: 'ok' },
+  }));
+  // 给 independent 应用的每组件两侧落点补全（mock）
+  APPS_DB.forEach((x) => {
+    if (x.versionMode === 'independent') {
+      x.componentSides = x.components.map((c) => ({
+        component: c.id,
+        next: { key: `platform.${c.id}.chartVersion.next`, argoApp: `platform-${c.id}-next` },
+        main: { key: `platform.${c.id}.chartVersion.main`, argoApp: `platform-${c.id}` },
+      }));
+    }
+  });
+
+  function openApps() { closeWizard(); renderAppsTable(); showView('apps'); }
+  function backFromApps() { showView('list'); }
+
+  function renderAppsTable() {
+    document.getElementById('apps-count').textContent = APPS_DB.length;
+    document.getElementById('tb-apps').innerHTML = APPS_DB.map((x) => {
+      const compTxt = x.versionMode === 'independent'
+        ? x.componentSides.map((cs) => `<span class="tag">${cs.component}</span> <span class="mono tiny">${cs.next.key.replace('.next','.*')}</span>`).join('<br/>')
+        : x.components.map((c) => `<span class="tag">${c.id}</span>`).join(' ');
+      const argo = x.versionMode === 'independent'
+        ? x.componentSides.map((cs) => `<code class="mono tiny">${cs.next.argoApp}</code> / <code class="mono tiny">${cs.main.argoApp}</code>`).join('<br/>')
+        : `<code class="mono tiny">${x.sides.next.argoApp}</code> / <code class="mono tiny">${x.sides.main.argoApp}</code>`;
+      const chk = x.checks.argo === 'ok' && x.checks.keys === 'ok'
+        ? '<span class="pill ok">已就绪</span>'
+        : '<span class="pill warn">待补落地项</span>';
+      return `<tr>
+        <td><b>${x.id}</b><div class="tiny">${x.name}</div></td>
+        <td><span class="tag">${x.versionMode}</span>${x.singleComponent ? '<div class="tiny">单组件</div>' : '<div class="tiny">' + x.components.length + ' 组件</div>'}</td>
+        <td>${compTxt}<div class="tiny mono" style="margin-top:2px">${x.repo?.url || '—'}@${x.repo?.branch || '—'} · ${x.repo?.file || '—'}</div><div class="tiny">凭据: ${(x.repo?.auth?.mode || '—')}${x.hasCredential ? ' · 已加密保存' : (x.repo?.auth?.source === 'env' ? ' · env 引用' : ' · 未保存')}</div></td>
+        <td>${argo}</td>
+        <td>${chk}<div class="tiny">${x.checks.argo === 'ok' ? 'Argo CD app 存在' : 'Argo CD app 缺失'} · ${x.checks.keys === 'ok' ? 'values key 就绪' : 'values key 缺失'}</div></td>
+        <td class="tiny">${x.createdBy}<div class="mono">${x.createdAt}</div></td>
+        <td class="acts"><button class="btn ghost sm" onclick="pickApp('${x.id}');backToList()">查看</button><button class="btn ghost sm" onclick="openAppWizard('${x.id}')">编辑</button></td>
+      </tr>`;
+    }).join('');
+  }
+
+  // ---- 向导状态 ----
+  let WIZ = null;
+  let WIZ_STEP = 0;
+  const WIZ_STEP_NAMES = ['仓库连接与生效文件', '组件与版本模式', '两侧落点', '确认与落地检查'];
+
+  function openAppWizard(editId) {
+    const src = editId ? APPS_DB.find((x) => x.id === editId) : null;
+    WIZ_STEP = 0;
+    WIZ = src ? JSON.parse(JSON.stringify(src)) : {
+      id: '', name: '', owner: '', versionMode: 'locked', singleComponent: false,
+      repo: { url: '', branch: '', file: '', auth: { mode: 'ssh', username: '', source: 'db', envRef: '', token: '' } },
+      hasCredential: false,
+      connected: false, repoFiles: [], connectMsg: '',
+      components: [], componentSides: [],
+      sides: { next: { key: '', argoApp: '' }, main: { key: '', argoApp: '' } },
+      scanned: false, scan: null,
+      checks: { repo: 'warn', argo: 'warn', keys: 'warn' }, editing: null,
+    };
+    if (src) {
+      WIZ.editing = editId;
+      // 编辑已有应用：视为已按已保存的仓库/凭据连接过（文件列表按 mock 仓库回填）
+      const r = GITOPS_REPOS[WIZ.repo?.url];
+      WIZ.connected = true;
+      WIZ.repoFiles = r ? r.files.slice() : (WIZ.repo?.file ? [WIZ.repo.file] : []);
+      WIZ.connectMsg = `已连通（按已保存配置回填）`;
+    }
+    document.getElementById('wiz-title').textContent = src ? '编辑发布应用 · ' + editId : '新建发布应用';
+    document.getElementById('wiz-pill').textContent = src ? '编辑' : '草稿';
+    showView('wizard');
+    renderWizard();
+  }
+  function backFromWizard() { closeWizard(); showView('list'); }
+  function closeWizard() { WIZ = null; WIZ_STEP = 0; }
+
+  function renderWizard() {
+    if (!WIZ) return;
+    // 步骤条
+    document.getElementById('wiz-steps').innerHTML = WIZ_STEP_NAMES.map((n, i) =>
+      `<div class="stepd ${i === WIZ_STEP ? 'on' : i < WIZ_STEP ? 'done' : ''}" onclick="wizGoTo(${i})"><b>${i < WIZ_STEP ? '✓' : i + 1}</b>${n}</div>`).join('');
+    const body = document.getElementById('wiz-body');
+    if (WIZ_STEP === 0) body.innerHTML = wizStep0(); else if (WIZ_STEP === 1) body.innerHTML = wizStep1();
+    else if (WIZ_STEP === 2) body.innerHTML = wizStep2(); else body.innerHTML = wizStep3();
+    // 底栏
+    document.getElementById('wiz-prev').disabled = WIZ_STEP === 0;
+    document.getElementById('wiz-next').style.display = WIZ_STEP === 3 ? 'none' : '';
+    document.getElementById('wiz-save').style.display = WIZ_STEP === 3 ? '' : 'none';
+    document.getElementById('wiz-hint').textContent = WIZ_STEP === 3 ? '检查通过后可保存；保存后即可建单发布' : '';
+    // 落地检查 + 配置
+    wizChecks();
+    wizGen();
+  }
+
+  function wizStep0() {
+    const scanTxt = WIZ.scanMsg || (WIZ.scanned ? '已从仓库读取' : '未读取 —— 先连接仓库并选好生效文件，再点「从仓库读取组件」');
+    const connTxt = WIZ.connectMsg || (WIZ.connected ? '已连接' : '未连接 —— 填好仓库地址/分支/凭据后点「连接仓库」');
+    const fileOpts = WIZ.repoFiles && WIZ.repoFiles.length
+      ? WIZ.repoFiles.map((f) => `<option value="${f}" ${WIZ.repo.file === f ? 'selected' : ''}>${f}</option>`).join('')
+      : '';
+    const canScan = !!(WIZ.connected && WIZ.repo.file);
+    return `<div class="card"><div class="sec"><h2>① 基本信息与 gitops 仓库</h2><span class="tiny">先填基本信息与仓库连接信息 → <b>连接仓库</b> → 从仓库读到的文件列表里选 <b>生效文件</b> → 再读组件</span></div>
+      <div style="padding:14px 16px">
+        <div class="grid2">
+          <div class="field"><label>应用 id <span class="req">*</span></label>
+            <input id="w-id" value="${WIZ.id}" ${WIZ.editing ? 'readonly' : ''} oninput="wizSet('id',this.value)" placeholder="如 serving / zhulong"/>
+            <div class="hint2">全局唯一，只允许小写字母/数字/中划线；<b>不做前缀匹配</b>（接 Argo CD 注解 platform.io/app-id）</div>
+          </div>
+          <div class="field"><label>显示名 <span class="req">*</span></label>
+            <input id="w-name" value="${WIZ.name}" oninput="wizSet('name',this.value)" placeholder="如 社区主站"/>
+          </div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label>归属团队（owner）</label>
+            <input id="w-owner" value="${WIZ.owner || ''}" oninput="wizSet('owner',this.value)" placeholder="serving-team"/>
+            <div class="hint2">决定谁能看、谁能批：接 core_team_ns；不填则只有全局权限可见</div>
+          </div>
+          <div style="visibility:hidden"></div>
+        </div>
+        <div style="border-top:1px solid var(--divider);margin:4px 0 12px"></div>
+        <div class="grid2">
+          <div class="field"><label>gitops 仓库（repoURL） <span class="req">*</span></label>
+            <input id="w-repo" value="${WIZ.repo.url}" ${WIZ.editing ? 'readonly' : ''} oninput="wizRepoSet('url',this.value)" list="repo-list" placeholder="github.com/haobinfei/gitops"/>
+            <datalist id="repo-list">${Object.keys(GITOPS_REPOS).map((u) => `<option value="${u}"></option>`).join('')}</datalist>
+            <div class="hint2">可读的 gitops 仓库（与 <code class="mono">gitops.repoURL</code> 同形）；下拉里是平台已知仓库，也可手填新地址</div>
+          </div>
+          <div class="field"><label>分支（branch） <span class="req">*</span></label>
+            <input id="w-branch" value="${WIZ.repo.branch}" oninput="wizRepoSet('branch',this.value)" placeholder="master"/>
+            <div class="hint2">写哪个分支就先读哪个分支（gitops 仓默认分支是 master）</div>
+          </div>
+        </div>
+        <div class="grid3" style="margin-top:2px">
+          <div class="field"><label>仓库凭据（认证方式） <span class="req">*</span></label>
+            <select id="w-auth-mode" onchange="wizAuthSet('mode',this.value)">
+              <option value="ssh" ${WIZ.repo.auth.mode === 'ssh' ? 'selected' : ''}>SSH 私钥（deploy key，默认）</option>
+              <option value="token" ${WIZ.repo.auth.mode !== 'ssh' && WIZ.repo.auth.mode !== 'basic' ? 'selected' : ''}>HTTPS Token（PAT / access token，内网仓库）</option>
+              <option value="basic" ${WIZ.repo.auth.mode === 'basic' ? 'selected' : ''}>HTTPS 用户名 + 密码（内网仓库）</option>
+            </select>
+          </div>
+          <div class="field"><label>环境变量引用（可选）</label>
+            <input id="w-auth-envref" value="${WIZ.repo.auth.envRef || ''}" oninput="wizAuthSet('envRef',this.value)" placeholder="RELEASE_GITOPS_TOKEN"/>
+            <div class="hint2">留空 = 用下面的明文<b>加密入库</b>（主密钥在 ops-hub-secret，不进库）；填了 = 走 out-of-band env 引用</div>
+          </div>
+          <div class="field"><label>${WIZ.repo.auth.mode === 'ssh' ? '部署 key（不填则用 Secret）' : WIZ.repo.auth.mode === 'basic' ? '用户名（basic）' : '用户名（PAT 专用）'}</label>
+            <input id="w-auth-user" value="${WIZ.repo.auth.username || ''}" oninput="wizAuthSet('username',this.value)" placeholder="${WIZ.repo.auth.mode === 'ssh' ? '—' : 'x-access-token'}"/>
+          </div>
+        </div>
+        <div class="grid2" style="margin-bottom:4px">
+          <div class="field"><label>${WIZ.repo.auth.mode === 'ssh' ? 'SSH 私钥明文（仅保存时一次性提交，不回显）' : WIZ.repo.auth.mode === 'basic' ? '密码 / Token 明文（仅保存时一次性提交，不回显）' : 'Token 明文（仅保存时一次性提交，不回显）'}</label>
+            <input id="w-auth-token" type="password" value="" oninput="wizAuthSet('token',this.value)" placeholder="••••••••（保存时加密入库，之后只回 hasCredential）"/>
+          </div>
+          <div class="field"><label>校验</label>
+            <div class="tiny" id="w-auth-check" style="padding-top:6px">${WIZ.hasCredential && !WIZ.repo.auth.token ? '已加密保存（仅服务端可解密；改凭据请重新填入）' : WIZ.repo.auth.token ? '已填：保存时用主密钥加密进 release_app_credentials' : '未填：需填明文，或在左侧填环境变量引用'}</div>
+          </div>
+        </div>
+        ${WIZ.repo.auth.mode === 'ssh' ? `<div class="note" style="margin-top:0;margin-bottom:10px">SSH 是默认方式（集群到 github 只通 22）：私钥粘到上面的明文框（保存时加密入库），公钥挂到仓库 deploy key；执行器推送时把私钥写进临时 key 文件（0600，用完即删），<code class="mono">GIT_SSH_COMMAND</code> 指定 <code class="mono">IdentitiesOnly=yes</code> + <code class="mono">StrictHostKeyChecking=accept-new</code>。内网 https 仓库（gitlab.ss-vip.cn）才用 Token / basic。</div>` : ''}
+        ${WIZ.hasCredential ? `<div class="note" style="margin-top:0;margin-bottom:10px">已保存凭据：编辑时上面的明文框<b>留空 = 不改</b>（不存在"留空 = 删除"；要换凭据重新填入，或走 <code class="mono">PUT /api/v1/release-apps/{id}/credential</code>）。主密钥缺失 / 解密失败时，连接仓库与写回返回 <code class="mono">503</code>「凭据不可解密，请重填」，不阻断平台启动。</div>` : ''}
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="btn sm" onclick="wizConnect()">连接仓库</button>
+          <span class="tiny" id="w-connect-msg">${connTxt}</span>
+        </div>
+        ${WIZ.connected ? `<div class="grid2" style="margin-top:12px">
+          <div class="field"><label>生效文件（从仓库文件列表选） <span class="req">*</span></label>
+            <select id="w-file" onchange="wizRepoSet('file',this.value)">
+              <option value="" ${!WIZ.repo.file ? 'selected' : ''}>— 选择仓库里的 values 文件 —</option>
+              ${fileOpts}
+            </select>
+            <div class="hint2">仓库 <code class="mono">${WIZ.repo.url}@${WIZ.repo.branch}</code> 里读到的 yaml（过滤后 ${(WIZ.repoFiles || []).length} 个，上限 200）；这个应用的 <code class="mono">chartVersion.*</code> key 就写在这个文件里</div>
+            <div class="hint2">过滤规则：递归 <code class="mono">*.yaml/*.yml</code>、排除 <code class="mono">.git/</code> / <code class="mono">templates/</code> / <code class="mono">charts/</code>、逐文件解析<b>只留含 <code class="mono">chartVersion</code> 键的</b>、路径含 <code class="mono">secret</code>/<code class="mono">credential</code> 不列（如 <code class="mono">values-secrets.yaml</code>）。列表不对就重连刷新，没有手填路径的逃生口。</div>
+          </div>
+          <div class="field"><label>下一步</label>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding-top:4px">
+              <button class="btn ghost sm" onclick="wizScan()" ${canScan ? '' : 'disabled'}>从仓库读取组件</button>
+              <span class="tiny" id="w-scan-msg">${scanTxt}</span>
+            </div>
+            <div class="hint2">先选生效文件；读取时按 <code class="mono">values.yaml</code> 的 <code class="mono">chartVersion</code> 结构 + Argo CD 的 <code class="mono">platform.io/*</code> 注解</div>
+          </div>
+        </div>` : `<div class="note" style="margin-top:12px">还没有读到仓库文件：先填好仓库地址/分支/凭据，点<b>「连接仓库」</b>探测访问；连通后这里会列出该分支里<b>含 <code class="mono">chartVersion</code> 的非 secret yaml</b>（排除 templates/、charts/，上限 200），<b>生效文件从列表里选</b>（不手填）。</div>`}
+        ${WIZ.scanned ? `<div class="note ok" style="margin-top:10px">已读取 ${(WIZ.components || []).length} 个组件、${(WIZ.componentSides || []).length || WIZ.components.length} 组两侧落点；识别依据：<b>${WIZ.repo.file} 里的 <code class="mono">chartVersion</code> 结构</b> + <b>Argo CD Application 的 <code class="mono">platform.io/component</code> 注解</b>。下一步可手改。</div>` : ''}
+      </div></div>`;
+  }
+  function wizStep1() {
+    if (!WIZ.components || !WIZ.components.length) {
+      return `<div class="card"><div class="sec"><h2>② 组件与版本源</h2><span class="tiny">组件从仓库配置读取，不是手写</span></div>
+        <div style="padding:14px 16px">
+          <div class="note warn" style="margin:0 0 12px">还没有组件：回到上一步「连接仓库」→ 选生效文件 → 点「从仓库读取组件」。<br/>平台会读所选生效文件里的 <code class="mono">chartVersion</code> 结构 + Argo CD 的 <code class="mono">platform.io/component</code> 注解，自动带出组件与两侧 key / Argo CD 应用；识别不到时可手工补一条。</div>
+          <button class="btn ghost sm" onclick="wizGoTo(0)">← 回到第 1 步填仓库</button>
+          <button class="btn ghost sm" onclick="wizCompAdd()">手工添加组件</button>
+        </div></div>`;
+    }
+    const comps = WIZ.components.map((c, i) => `
+      <div class="row">
+        <div class="field"><label>组件 id <span class="req">*</span></label><input value="${c.id}" oninput="wizCompSet(${i},'id',this.value)" placeholder="如 api / web / serving"/></div>
+        <div class="field"><label>版本源类型</label><select onchange="wizCompSet(${i},'type',this.value)">
+          <option value="helm" ${c.versionSource.type === 'helm' ? 'selected' : ''}>helm（Nexus chart）</option>
+          <option value="image" ${c.versionSource.type === 'image' ? 'selected' : ''}>image（镜像 tag）</option>
+          <option value="git" ${c.versionSource.type === 'git' ? 'selected' : ''}>git（仓库 tag）</option>
+        </select></div>
+        <div class="field"><label>${c.versionSource.type === 'helm' ? 'chart 名' : c.versionSource.type === 'image' ? '镜像 repo' : 'git 仓库'} <span class="req">*</span></label><input value="${c.versionSource.chart || ''}" oninput="wizCompSet(${i},'chart',this.value)" placeholder="${c.versionSource.type === 'helm' ? 'serving' : c.versionSource.type === 'image' ? 'registry/ns/app' : 'github.com/org/repo'}"/></div>
+        <div class="field"><label>semver 约束</label><input value="${c.versionSource.constraint || ''}" oninput="wizCompSet(${i},'constraint',this.value)" placeholder=">=0.7.0"/></div>
+        <button class="icbtn" title="移除组件" onclick="wizCompDel(${i})" ${WIZ.components.length <= 1 ? 'disabled' : ''}>×</button>
+      </div>`).join('');
+    return `<div class="card"><div class="sec"><h2>② 组件与版本源</h2><span class="tiny">组件来自第 1 步读取的仓库配置；versionMode 只有两种</span></div>
+      <div style="padding:14px 16px">
+        <div class="field"><label>versionMode <span class="req">*</span></label>
+          <select onchange="wizSet('versionMode',this.value)">
+            <option value="locked" ${WIZ.versionMode === 'locked' ? 'selected' : ''}>locked · 一组版本锁在一张单里（含单组件退化）</option>
+            <option value="independent" ${WIZ.versionMode === 'independent' ? 'selected' : ''}>independent · 每组件独立 key、独立进度</option>
+          </select></div>
+        <div class="field"><label>组件（从仓库读取，可手改） <span class="req">*</span></label>${comps}
+          <button class="btn ghost sm" onclick="wizCompAdd()">＋ 添加组件</button>
+          <div class="hint2">版本发现器按这里的 versionSource 去扫版本；组件来自多个镜像仓时每组件各写各的源。改组件 id / 增删组件会同步重算第 3 步的落点映射。</div>
+        </div>
+      </div></div>`;
+  }
+  const escAttr = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  // 两侧 key 模板展开：locked 多组件用 <component> 占位符
+  function expandSideKey(tpl, comp) {
+    return (tpl || '').replace(/<component>/g, comp || '<component>');
+  }
+  // 落点映射同步：按当前 components 维护 sides / componentSides（保留已手改的值）
+  function syncSides() {
+    if (!WIZ) return;
+    const x = WIZ;
+    if (!x.components || !x.components.length) return;
+    if (x.versionMode === 'locked') {
+      const n = x.components.length;
+      const base = x.id || '<app>';
+      ['next', 'main'].forEach((sd) => {
+        let k = x.sides[sd].key || '';
+        if (n === 1) {
+          // 单组件：去掉 .<component> 后缀
+          k = k.replace(/\.<component>$/, '');
+          if (!k || k.indexOf('<component>') >= 0) k = `${base}.chartVersion.${sd}`;
+        } else {
+          // 多组件：必须保留 <component> 占位符，缺了就回默认模板
+          if (!k || k.indexOf('<component>') < 0) k = `${base}.chartVersion.${sd}.<component>`;
+        }
+        x.sides[sd].key = k;
+        if (!x.sides[sd].argoApp) x.sides[sd].argoApp = sd === 'next' ? `${base}-next` : base;
+      });
+      return;
+    }
+    // independent：每个组件一条 componentSides（按组件 id 认，保留已有值）
+    const old = Array.isArray(x.componentSides) ? x.componentSides.slice() : [];
+    const cache = (x.scanCache && x.scanCache.byComp) || {};
+    x.componentSides = x.components.map((c, i) => {
+      const hit = old.find((cs) => cs.component === c.id) || old[i];
+      const sc = cache[c.id] || {};
+      const base = x.id || '<app>';
+      const cid = c.id || '<component>';
+      const mkSide = (sd) => {
+        const prev = hit && hit[sd] ? hit[sd].key : '';
+        const key = (sc.keys && sc.keys[sd]) || prev || `${base}.${cid}.chartVersion.${sd}`;
+        const argo = (hit && hit[sd] ? hit[sd].argoApp : '') || (sc.argoApps && sc.argoApps[sd]) || (sd === 'next' ? `${base}-${cid}-next` : `${base}-${cid}`);
+        return { key, argoApp: argo };
+      };
+      return { component: c.id, next: mkSide('next'), main: mkSide('main') };
+    });
+  }
+  function wizStep2() {
+    syncSides();
+    let body = '';
+    if (WIZ.versionMode === 'independent') {
+      body = `<div class="note" style="margin-bottom:12px">每个组件各一对 key + 一对 Argo CD 应用（共 ${WIZ.componentSides.length} 组）。组件来自第 2 步；改组件 id / 增删组件时这里会按组件同步：新增组件自动补默认落点，删掉的组件映射一起移除。</div>` +
+        WIZ.componentSides.map((cs, i) => `
+        <div class="card" style="margin-bottom:12px"><div class="sec"><h2>组件 <code class="mono">${cs.component || '—'}</code></h2><span class="tiny">独立生效 key + 独立 Argo CD 应用</span></div>
+        <div style="padding:12px 16px">
+          <div class="grid2">
+            <div class="field"><label>小流量侧 key（next）</label><input value="${escAttr(cs.next.key)}" oninput="wizSideSet(${i},'next','key',this.value)" placeholder="platform.a.chartVersion.next"/></div>
+            <div class="field"><label>小流量侧 Argo CD 应用</label><input value="${cs.next.argoApp}" oninput="wizSideSet(${i},'next','argoApp',this.value)" placeholder="platform-a-next"/></div>
+            <div class="field"><label>主侧 key（main）</label><input value="${escAttr(cs.main.key)}" oninput="wizSideSet(${i},'main','key',this.value)" placeholder="platform.a.chartVersion.main"/></div>
+            <div class="field"><label>主侧 Argo CD 应用</label><input value="${cs.main.argoApp}" oninput="wizSideSet(${i},'main','argoApp',this.value)" placeholder="platform-a"/></div>
+          </div>
+        </div></div>`).join('');
+      return body;
+    }
+    const single = WIZ.components.length === 1;
+    const keyTpl = single ? `${WIZ.id || '<app>'}.chartVersion.{side}` : `${WIZ.id || '<app>'}.chartVersion.{side}.<component>`;
+    // 多组件：把模板展开成「每组件一行」的映射表（只读，执行器写时按组件展开）
+    const mapRows = single ? '' : WIZ.components.map((c) => `<tr>
+        <td><span class="tag">${c.id || '—'}</span></td>
+        <td class="mono tiny">${expandSideKey(WIZ.sides.next.key, c.id)} → ${WIZ.sides.next.argoApp}</td>
+        <td class="mono tiny">${expandSideKey(WIZ.sides.main.key, c.id)} → ${WIZ.sides.main.argoApp}</td>
+      </tr>`).join('');
+    body = `<div class="card"><div class="sec"><h2>两侧落点</h2><span class="tiny">${single ? '单组件：一对 key' : '多组件：key 带 &lt;component&gt; 占位符（执行时展开）'}</span></div>
+      <div style="padding:14px 16px">
+        <div class="note" style="margin-top:0;margin-bottom:12px">按 <code class="mono">${keyTpl}</code> 自动生成；可手改，${single ? '' : '但必须保留 <code class="mono">&lt;component&gt;</code> 占位符，'}且保存前会检查所选生效文件里是否存在这些 key。</div>
+        <div class="grid2">
+          <div class="field"><label>小流量侧 key（next）${single ? '' : ' · 模板'}</label><input value="${escAttr(WIZ.sides.next.key || keyTpl.replace('{side}','next'))}" oninput="wizSideSetFlat('next','key',this.value)"/></div>
+          <div class="field"><label>小流量侧 Argo CD 应用</label><input value="${WIZ.sides.next.argoApp || ''}" oninput="wizSideSetFlat('next','argoApp',this.value)" placeholder="${WIZ.id || 'app'}-next"/></div>
+          <div class="field"><label>主侧 key（main）${single ? '' : ' · 模板'}</label><input value="${escAttr(WIZ.sides.main.key || keyTpl.replace('{side}','main'))}" oninput="wizSideSetFlat('main','key',this.value)"/></div>
+          <div class="field"><label>主侧 Argo CD 应用</label><input value="${WIZ.sides.main.argoApp || ''}" oninput="wizSideSetFlat('main','argoApp',this.value)" placeholder="${WIZ.id || 'app'}"/></div>
+        </div>
+        ${single ? '' : `<div class="field" style="margin-top:12px"><label>按组件展开（共 ${WIZ.components.length} 个组件，执行时一对 key 展开成一组 key）</label>
+          <table class="t"><thead><tr><th>组件</th><th>小流量侧（next）key → Argo CD 应用</th><th>主侧（main）key → Argo CD 应用</th></tr></thead><tbody>${mapRows}</tbody></table>
+          <div class="hint2">展开规则：把 key 模板里的 <code class="mono">&lt;component&gt;</code> 换成组件 id；一张 locked 单一次 commit 写整组 key，只做 1 次人工放行。</div></div>`}
+      </div></div>`;
+    return body;
+  }
+  function wizStep3() {
+    const x = WIZ;
+    const comps = x.components.map((c) => `<span class="tag">${c.id || '—'}</span>`).join(' ');
+    const sideKeys = x.versionMode === 'independent'
+      ? (x.componentSides || []).map((cs) => `<div class="tiny mono">${cs.next.key} → ${cs.next.argoApp} ｜ ${cs.main.key} → ${cs.main.argoApp}</div>`).join('')
+      : `<div class="tiny mono">${x.sides.next.key} → ${x.sides.next.argoApp} ｜ ${x.sides.main.key} → ${x.sides.main.argoApp}</div>`;
+    return `<div class="card"><div class="sec"><h2>④ 确认</h2><span class="tiny">保存后进入「已登记」；落地检查项未过的应用能建单，但执行器写前会拒绝</span></div>
+      <div style="padding:14px 16px">
+        <table class="t"><tbody>
+          <tr><td class="tiny" style="width:120px">应用</td><td><b>${x.id || '—'}</b> ${x.name || ''} <span class="tag">${x.versionMode}${x.components.length === 1 ? ' · 单组件' : ''}</span></td></tr>
+          <tr><td class="tiny">gitops 仓库</td><td class="tiny"><code class="mono">${x.repo.url || '—'}@${x.repo.branch || '—'}</code> · 生效文件 <code class="mono">${x.repo.file || '—'}</code> · 凭据 <code class="mono">${x.repo.auth?.mode || '—'}</code>${x.hasCredential ? ' · 已加密保存' : (x.repo.auth?.source === 'env' ? ' / env ' + (x.repo.auth.envRef || '—') : ' · 未保存')}</td></tr>
+          <tr><td class="tiny">owner</td><td class="tiny">${x.owner || '（未填：仅全局权限可见）'}</td></tr>
+          <tr><td class="tiny">组件</td><td>${comps}</td></tr>
+          <tr><td class="tiny">两侧落点</td><td>${sideKeys}</td></tr>
+        </tbody></table>
+        <div class="note" style="margin-top:12px">保存后：① 写 <code class="mono">release_apps</code> 表（含 repoURL / branch / 生效文件、组件、两侧落点）；② 首次「立即检查」会按 versionSource 扫版本源写 <code class="mono">release_versions</code>；③ 给业务 Argo CD Application 补 <code class="mono">platform.io/*</code> 注解（app-id / component / side）后才能发现补字段。</div>
+      </div></div>`;
+  }
+
+  function wizSet(k, v) {
+    WIZ[k] = v;
+    if (k === 'versionMode' || k === 'id') syncSides();
+    wizChecks(); wizGen();
+  }
+  function wizResetConn(why) {
+    WIZ.scanned = false; WIZ.scanMsg = why + ' —— 需重新读取组件';
+    if (WIZ.repo && WIZ.repo.file) WIZ.repo.file = '';
+    WIZ.connected = false; WIZ.repoFiles = [];
+    WIZ.connectMsg = why + ' —— 需重新连接仓库';
+  }
+  function wizAuthSet(k, v) {
+    WIZ.repo.auth[k] = v;
+    if (k === 'token') { WIZ.repo.auth.source = 'db'; }
+    if (k === 'envRef' && v) { WIZ.repo.auth.source = 'env'; }
+    // 凭据变了 → 连接状态失效，必须重新连接再选文件/读组件
+    wizResetConn('凭据改了');
+    if (k === 'mode') renderWizard(); else { wizChecks(); wizGen(); }
+  }
+  function wizRepoSet(k, v) {
+    WIZ.repo[k] = v;
+    if (k === 'file') {
+      // 只是换生效文件：连接还在，但要重读组件
+      WIZ.scanned = false; WIZ.scanMsg = '生效文件改了 —— 需重新读取组件';
+    } else {
+      wizResetConn('仓库/分支改了');
+    }
+    wizChecks(); wizGen();
+  }
+  // 连接仓库：真实实现 = 用给定凭据对 repoURL@branch 做 git ls-remote/ls-tree（只读），成功则回文件列表
+  function wizConnect() {
+    if (!WIZ.repo.url) { WIZ.connectMsg = '缺少 gitops 仓库地址'; renderWizard(); toast('请先填 gitops 仓库地址'); return false; }
+    if (!WIZ.repo.branch) { WIZ.connectMsg = '缺少分支'; renderWizard(); toast('请先填分支'); return false; }
+    const auth = WIZ.repo.auth || {};
+    if (!auth.token && !auth.envRef && !WIZ.hasCredential) {
+      WIZ.connectMsg = '缺少仓库凭据：先填明文（保存时加密入库），或填环境变量引用';
+      renderWizard(); toast('缺少仓库凭据'); return false;
+    }
+    if (WIZ.hasCredential && !auth.token && !auth.envRef && !MOCK.masterKeyOk) {
+      WIZ.connected = false; WIZ.repoFiles = []; WIZ.scanned = false;
+      WIZ.connectMsg = '连接失败：凭据不可解密（主密钥缺失），请重填明文';
+      renderWizard(); toast('凭据不可解密，请重填'); return false;
+    }
+    const repo = GITOPS_REPOS[WIZ.repo.url];
+    if (!repo) {
+      WIZ.connected = false; WIZ.repoFiles = []; WIZ.scanned = false;
+      WIZ.connectMsg = `连接失败：仓库 ${WIZ.repo.url} 不可读（地址错误或凭据无效；原型只演示两个已知仓库）`;
+      renderWizard(); toast('连接失败：该仓库不可读'); return false;
+    }
+    WIZ.connected = true;
+    WIZ.repoFiles = repo.files.slice();
+    if (WIZ.repo.file && !WIZ.repoFiles.includes(WIZ.repo.file)) WIZ.repo.file = '';
+    WIZ.connectMsg = `已连通 ${WIZ.repo.url}@${WIZ.repo.branch}，读到 ${WIZ.repoFiles.length} 个含 chartVersion 的 yaml（已过滤 templates/、secret 命名）`;
+    renderWizard(); toast('仓库已连通');
+    return true;
+  }
+  // 从仓库读取组件：真实实现 = 读 gitops branch 的 values.yaml（chartVersion 结构）+ Argo CD platform.io 注解
+  function wizScan() {
+    if (!WIZ.connected) { WIZ.scanMsg = '还没连上仓库：先点「连接仓库」并选生效文件'; renderWizard(); toast('请先连接仓库'); return; }
+    if (!WIZ.repo.file) { WIZ.scanMsg = '还没选生效文件：先从上一步的仓库文件列表里选'; renderWizard(); toast('请先选生效文件'); return; }
+    const repo = GITOPS_REPOS[WIZ.repo.url];
+    if (!repo) { WIZ.scanMsg = `仓库 ${WIZ.repo.url} 不可读（地址错误或凭据无效；原型只演示两个已知仓库）`; renderWizard(); toast('该仓库不可读：先确认仓库地址与平台读凭据'); return; }
+    // 按「生效文件 + 应用 id」找扫描结果；找不到就提示「该文件里没有这个应用的 chartVersion 结构」
+    const hit = (repo.scan[WIZ.repo.file] || {})[WIZ.id];
+    if (!hit) {
+      WIZ.scanned = false; WIZ.scanMsg = `${WIZ.repo.url} 的 ${WIZ.repo.file} 里没找到 ${WIZ.id || '<app-id>'} 的 chartVersion 结构`;
+      WIZ.components = []; WIZ.componentSides = [];
+      renderWizard(); wizChecks(); return;
+    }
+    // 把扫描结果灌进草稿（只填空，不覆盖用户已手改的组件？首次读取=覆盖）
+    WIZ.versionMode = hit.versionModeHint || WIZ.versionMode;
+    WIZ.components = hit.components.map((c) => ({
+      id: c.id,
+      versionSource: { type: c.versionSource.type, chart: c.versionSource.chart, constraint: c.versionSource.constraint || '' },
+    }));
+    // 扫描缓存：按组件 id 存「该组件在 values.yaml 里的两侧 key / Argo CD 应用」，供第 3 步映射用
+    WIZ.scanCache = { byComp: {} };
+    hit.components.forEach((c) => {
+      WIZ.scanCache.byComp[c.id] = {
+        keys: { next: c.keys.next, main: c.keys.main },
+        argoApps: { next: c.argoApps.next, main: c.argoApps.main },
+        versionSource: c.versionSource,
+      };
+    });
+    // locked 多组件：两侧 key 是「带 <component> 占位符的模板」，由各组件的 key 归一化得出
+    const first = hit.components[0];
+    if (WIZ.versionMode === 'locked') {
+      const n = hit.components.length;
+      const one = (sd) => n === 1 ? first.keys[sd] : first.keys[sd].replace(new RegExp('\\.' + first.id + '$'), '.<component>');
+      WIZ.sides = { next: { key: one('next'), argoApp: first.argoApps.next }, main: { key: one('main'), argoApp: first.argoApps.main } };
+      WIZ.componentSides = [];
+    } else {
+      WIZ.sides = { next: { key: first.keys.next, argoApp: first.argoApps.next }, main: { key: first.keys.main, argoApp: first.argoApps.main } };
+      WIZ.componentSides = hit.components.map((c) => ({
+        component: c.id,
+        next: { key: c.keys.next, argoApp: c.argoApps.next },
+        main: { key: c.keys.main, argoApp: c.argoApps.main },
+      }));
+    }
+    WIZ.scanned = true;
+    WIZ.scanMsg = `已从 ${WIZ.repo.url}@${WIZ.repo.branch}:${WIZ.repo.file} 读取 ${hit.components.length} 个组件`;
+    // 标记「落地检查」里 Argo CD/values 已有
+    WIZ.exists = { argo: true, keys: true };
+    renderWizard();
+  }
+  function wizCompSet(i, k, v) {
+    if (k === 'type') WIZ.components[i].versionSource.type = v;
+    else if (k === 'id') WIZ.components[i].id = v;
+    else if (k === 'constraint') WIZ.components[i].versionSource.constraint = v;
+    else WIZ.components[i].versionSource.chart = v;
+    if (k === 'id' || k === 'type') {
+      // 组件 id/类型变了 → 第 3 步落点跟着重算（保留旧值、新增补默认）
+      syncSides();
+      renderWizard(); return;
+    }
+    wizChecks(); wizGen();
+  }
+  function wizCompAdd() { WIZ.components.push({ id: '', versionSource: { type: 'helm', chart: '', constraint: '' } }); syncSides(); renderWizard(); }
+  function wizCompDel(i) { if (WIZ.components.length <= 1) return; WIZ.components.splice(i, 1); syncSides(); renderWizard(); }
+  function wizSideSetFlat(side, k, v) { WIZ.sides[side][k] = v; wizChecks(); wizGen(); }
+  function wizSideSet(i, side, k, v) { WIZ.componentSides[i][side][k] = v; wizChecks(); wizGen(); }
+  function wizGoTo(i) { WIZ_STEP = Math.max(0, Math.min(3, i)); renderWizard(); }
+  function wizGo(d) { WIZ_STEP = Math.max(0, Math.min(3, WIZ_STEP + d)); renderWizard(); }
+
+  // 落地检查：id 唯一 / Argo CD app 存在 / values key 有 / owner 有
+  function wizChecks() {
+    if (!WIZ) return;
+    syncSides();
+    const x = WIZ;
+    const idOk = !!x.id && /^[a-z0-9-]+$/.test(x.id) && (x.editing === x.id || !APPS_DB.some((y) => y.id === x.id));
+    const hasId = !!x.id;
+    const repoOk = !!x.repo?.url && !!x.repo?.branch;
+    const connOk = repoOk && !!x.connected;
+    const fileOk = !!x.repo?.file && (x.repoFiles || []).includes(x.repo.file);
+    const auth = x.repo?.auth || {};
+    const authOk = !!auth.token || !!x.hasCredential || (auth.source === 'env' && !!auth.envRef);
+    const compsOk = !!x.components && x.components.length >= 1 && x.components.every((c) => c.id && c.versionSource.chart);
+    let sidesOk, argoOk;
+    if (x.versionMode === 'independent') {
+      const cs = x.componentSides || [];
+      sidesOk = cs.length === x.components.length
+        && cs.every((c, i) => c.component === x.components[i].id && c.next.key && c.main.key && c.next.argoApp && c.main.argoApp);
+      argoOk = cs.length > 0 && cs.every((c) => c.next.argoApp && c.main.argoApp);
+    } else {
+      const d = x.id || 'app';
+      if (x.components.length && !x.sides.next.key) x.sides.next.key = `${d}.chartVersion.next${x.components.length > 1 ? '.<component>' : ''}`;
+      if (x.components.length && !x.sides.main.key) x.sides.main.key = `${d}.chartVersion.main${x.components.length > 1 ? '.<component>' : ''}`;
+      if (x.components.length && !x.sides.next.argoApp) x.sides.next.argoApp = d + '-next';
+      if (x.components.length && !x.sides.main.argoApp) x.sides.main.argoApp = d;
+      const needTpl = x.components.length > 1;
+      const tplOk = (k) => !!k && (!needTpl || k.indexOf('<component>') >= 0);
+      sidesOk = tplOk(x.sides.next.key) && tplOk(x.sides.main.key);
+      argoOk = !!x.sides.next.argoApp && !!x.sides.main.argoApp;
+    }
+    // 已扫描到仓库配置 → Argo/keys 视为已存在；否则 warn（未读仓库）
+    const scanned = !!x.scanned;
+    const argoSt = argoOk ? (scanned ? 'ok' : 'warn') : 'bad';
+    const keysSt = sidesOk && compsOk ? (scanned ? 'ok' : 'warn') : 'bad';
+    const repoSt = repoOk ? 'ok' : 'bad';
+    const connSt = connOk ? 'ok' : 'bad';
+    const fileSt = fileOk ? 'ok' : 'bad';
+    const ownerSt = x.owner ? 'ok' : 'warn';
+    const authSt = authOk ? 'ok' : 'bad';
+    x.checks = { repo: repoSt, conn: connSt, file: fileSt, auth: authSt, id: hasId ? (idOk ? 'ok' : 'bad') : 'bad', comps: compsOk ? 'ok' : 'bad', argo: argoSt, keys: keysSt, owner: ownerSt };
+    const row = (st, t, d) => `<div class="chk"><span class="ck ${st}">${st === 'ok' ? '✓' : st === 'warn' ? '!' : '×'}</span><div class="ct"><b>${t}</b><div class="d">${d}</div></div></div>`;
+    const n = x.components ? x.components.length : 0;
+    const isNew = !x.editing;
+    document.getElementById('wiz-chk').innerHTML =
+      row(repoSt, 'gitops 仓库', repoOk ? `<code class="mono">${x.repo.url}@${x.repo.branch}</code>` : '仓库 / 分支未填') +
+      row(connSt, '仓库可访问', connOk ? `已连接，读到 ${(x.repoFiles || []).length} 个文件` : WIZ.connectMsg && WIZ.connectMsg.indexOf('失败') >= 0 ? '连接失败（地址或凭据）' : '未连接 —— 点「连接仓库」探测') +
+      row(fileSt, '生效文件', fileOk ? `来自仓库文件列表：<code class="mono">${x.repo.file}</code>${scanned ? ' · 已读组件' : ' · 未读组件'}` : x.connected ? (x.repo.file ? '不在仓库文件列表里' : '未选 —— 从列表里选一个') : '连接仓库后才能从列表里选') +
+      row(authSt, '仓库凭据', authOk ? `${auth.mode === 'ssh' ? 'SSH 私钥（deploy key）' : auth.mode === 'basic' ? 'HTTPS 用户名+密码' : 'HTTPS Token'}${auth.token ? ' · 明文保存时加密进 <code class="mono">release_app_credentials</code>' : x.hasCredential ? ' · 已加密保存（仅服务端可读）' : ' · env <code class="mono">' + (auth.envRef || '—') + '</code>'}` : '未填明文或环境变量引用') +
+      row(x.checks.id, '应用 id', idOk ? `未占用，且满足 <code>platform.io/app-id</code> 规范` : hasId ? '格式不符或已存在（id 全局唯一）' : '未填写') +
+      row(x.checks.comps, '组件', compsOk ? `${n} 个组件（来自仓库配置）` : x.scanned ? '仓库配置里没读到组件 / versionSource 未填' : '未从仓库读取') +
+      row(x.checks.argo, 'Argo CD 应用', argoOk ? (scanned ? '两侧 Argo CD Application 已存在' : `保存后需在 Argo CD 建好并补 platform.io 注解${isNew ? '（新建）' : ''}`) : '两侧 Argo CD 应用名未填') +
+      row(x.checks.keys, 'values.yaml 里的两侧 key', keysSt === 'ok' ? 'gitops 里已存在两侧 key' : sidesOk ? (scanned ? 'gitops 里 key 缺失' : '读仓库后自动核对：缺 key 执行器写前会拒绝（先补 gitops）') : '两侧 key 未填') +
+      row(x.checks.owner, '归属团队', x.owner ? '已填，可见范围按团队过滤' : '未填：只有全局权限的人能看到（建议填）');
+    document.getElementById('chk-note').textContent = (repoSt === 'ok' && connSt === 'ok' && fileSt === 'ok' && authSt === 'ok' && x.checks.id === 'ok' && x.checks.comps === 'ok' && argoSt === 'ok' && keysSt === 'ok')
+      ? '全部通过，可保存' : '有未就绪项，见下';
+  }
+
+  // 生成 releaseApps YAML
+  function wizGen() {
+    if (!WIZ) return;
+    const x = WIZ;
+    const pad = (n) => '  '.repeat(n);
+    const quirk = (s) => (s && /[:\s]/.test(s)) ? `"${s}"` : (s || '');
+    let y = `releaseApps:\n`;
+    y += `${pad(1)}- id: ${x.id || '<app-id>'}\n`;
+    y += `${pad(2)}name: ${quirk(x.name || '<显示名>')}\n`;
+    y += `${pad(2)}versionMode: ${x.versionMode}\n`;
+    y += `${pad(2)}owner: ${quirk(x.owner || '')}\n`;
+    const au = x.repo.auth || {};
+    y += `${pad(2)}gitops: { repoURL: ${x.repo.url || '<repoURL>'}, branch: ${x.repo.branch || 'master'}, file: ${x.repo.file || '<从仓库文件列表选>'}, auth: { mode: ${au.mode || 'ssh'}, username: ${au.username || (au.mode === 'ssh' || !au.mode ? '""' : 'x-access-token')}, source: ${au.source || 'db'}${au.envRef ? ', envRef: ' + au.envRef : ''} } }\n`;
+    if (x.versionMode === 'independent') {
+      y += `${pad(2)}components:\n`;
+      (x.componentSides || []).forEach((cs) => {
+        y += `${pad(3)}- id: ${cs.component || '<component>'}\n`;
+        y += `${pad(4)}versionSource: { type: ${(x.components.find((c) => c.id === cs.component) || {}).versionSource?.type || 'helm'}, chart: ${((x.components.find((c) => c.id === cs.component) || {}).versionSource || {}).chart || '—'} }\n`;
+      });
+    } else {
+      y += `${pad(2)}sides:\n`;
+      y += `${pad(3)}next: { key: ${quirk(x.sides.next.key || '')}, argoApp: ${x.sides.next.argoApp || ''} }\n`;
+      y += `${pad(3)}main: { key: ${quirk(x.sides.main.key || '')}, argoApp: ${x.sides.main.argoApp || ''} }\n`;
+      y += `${pad(2)}components:\n`;
+      x.components.forEach((c) => {
+        const vs = c.versionSource;
+        y += `${pad(3)}- id: ${c.id || '<component>'}\n`;
+        y += `${pad(4)}versionSource: { type: ${vs.type}, chart: ${vs.chart || '—'}${vs.constraint ? `, constraint: ${quirk(vs.constraint)}` : ''} }\n`;
+      });
+    }
+    document.getElementById('wiz-cfg').textContent = y;
+  }
+
+  function wizSave() {
+    if (!WIZ) return;
+    const x = WIZ;
+    if (!x.id || !/^[a-z0-9-]+$/.test(x.id)) { toast('保存失败：应用 id 必填且只能小写字母/数字/中划线'); WIZ_STEP = 0; renderWizard(); return; }
+    if (!x.name) { toast('保存失败：显示名必填'); WIZ_STEP = 0; renderWizard(); return; }
+    if (!x.repo || !x.repo.url || !x.repo.branch) { toast('保存失败：gitops 仓库 / 分支必填'); WIZ_STEP = 0; renderWizard(); return; }
+    if (x.checks.auth === 'bad') { toast('保存失败：仓库凭据未填（明文或环境变量引用）'); WIZ_STEP = 0; renderWizard(); return; }
+    if (!x.connected) { toast('保存失败：还没连上仓库 —— 点「连接仓库」探测访问'); WIZ_STEP = 0; renderWizard(); return; }
+    if (!x.repo.file || !(x.repoFiles || []).includes(x.repo.file)) { toast('保存失败：生效文件必须从仓库文件列表里选'); WIZ_STEP = 0; renderWizard(); return; }
+    if (x.checks.argo === 'bad' || x.checks.keys === 'bad') { toast('保存失败：还有未填的落点 / 应用名'); return; }
+    const exists = APPS_DB.some((y) => y.id === x.id && y.id !== x.editing);
+    if (exists) { toast('保存失败：应用 id 已存在'); return; }
+    const rec = {
+      id: x.id, name: x.name, owner: x.owner || '', versionMode: x.versionMode,
+      repo: { url: x.repo.url, branch: x.repo.branch, file: x.repo.file,
+        auth: { mode: x.repo.auth.mode, username: x.repo.auth.username || '', source: x.repo.auth.token ? 'db' : (x.repo.auth.source || 'db'), envRef: x.repo.auth.envRef || '' } },
+      hasCredential: !!(x.repo.auth.token || x.hasCredential || (x.repo.auth.source === 'env' && x.repo.auth.envRef)),
+      // 注意：明文 token 不入 release_apps、不入任何响应；真实实现：保存时用主密钥加密写 release_app_credentials（独立表，只写不读）
+      gitops: `${x.repo.file}@${x.repo.branch}`,
+      scanned: !!x.scanned,
+      singleComponent: x.components.length === 1,
+      createdBy: x.editing ? (APPS_DB.find((y) => y.id === x.editing) || {}).createdBy : '费皓斌',
+      createdAt: x.editing ? (APPS_DB.find((y) => y.id === x.editing) || {}).createdAt : '2026-12-29',
+      components: x.components.map((c) => ({ id: c.id, versionSource: c.versionSource })),
+      sides: x.versionMode === 'independent' ? { next: { key: '', argoApp: '' }, main: { key: '', argoApp: '' } } : {
+        next: { key: x.sides.next.key, argoApp: x.sides.next.argoApp },
+        main: { key: x.sides.main.key, argoApp: x.sides.main.argoApp },
+      },
+      checks: { argo: x.checks.argo, keys: x.checks.keys },
+    };
+    if (x.versionMode === 'independent') {
+      rec.componentSides = x.componentSides.map((cs) => ({ component: cs.component, next: { ...cs.next }, main: { ...cs.main } }));
+      // independent 的 versionSource 挂在组件上（与 locked 同形）：从第 2 步的 components 取
+      rec.components = x.components.map((c) => ({ id: c.id, versionSource: c.versionSource }));
+    }
+    if (x.editing) {
+      const i = APPS_DB.findIndex((y) => y.id === x.editing);
+      if (i >= 0) APPS_DB[i] = rec;
+    } else {
+      APPS_DB.push(rec);
+    }
+    // 模拟落库后：同步到 APPS 内存视图（新应用暂无发布单 / 版本）
+    if (!APPS[rec.id]) {
+      const first = rec.components.map((c) => {
+        const cs = (rec.componentSides || []).find((z) => z.component === c.id);
+        return {
+          id: c.id,
+          main: cs ? (cs.main.key ? '—' : '—') : '—',
+          next: cs ? '—' : '—',
+          mainSide: cs ? cs.main.argoApp : (rec.sides.main.argoApp || rec.id),
+          nextSide: cs ? cs.next.argoApp : (rec.sides.next.argoApp || rec.id + '-next'),
+          weight: '90 / 10',
+        };
+      });
+      APPS[rec.id] = {
+        id: rec.id, name: rec.name, versionMode: rec.versionMode, singleComponent: rec.singleComponent,
+        gitops: rec.gitops, main: '—', next: '—', components: first,
+        orders: [], versions: [], sides: [], running: 0,
+      };
+    }
+    closeWizard();
+    toast(`已保存应用 ${rec.id} 到 release_apps（原型）`);
+    renderAppsTable();
+    showView('apps');
+    render();
+  }
+  function toggleTheme() {
+    const root = document.documentElement;
+    const dark = root.dataset.theme === 'dark';
+    root.dataset.theme = dark ? 'light' : 'dark';
+    document.getElementById('theme-name').textContent = dark ? '亮色' : '暗色';
+  }
+  if (document.documentElement.dataset.theme === 'dark') {
+    document.getElementById('theme-name').textContent = '暗色';
+  }
+  render();
+</script>
+</body>
+</html>

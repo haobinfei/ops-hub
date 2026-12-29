@@ -289,4 +289,35 @@ export const api = {
   updateClient: (id, payload) =>
     request(`/api/v1/clients/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteClient: (id) => request(`/api/v1/clients/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // 发布域（PRD 07 v0.13）
+  releaseApps: () => request('/api/v1/release-apps'),
+  releaseApp: (id) => request(`/api/v1/release-apps/${encodeURIComponent(id)}`),
+  createReleaseApp: (payload) =>
+    request('/api/v1/release-apps', { method: 'POST', body: JSON.stringify(payload) }),
+  updateReleaseApp: (id, payload) =>
+    request(`/api/v1/release-apps/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  archiveReleaseApp: (id) =>
+    request(`/api/v1/release-apps/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  updateReleaseCredential: (id, payload) =>
+    request(`/api/v1/release-apps/${encodeURIComponent(id)}/credential`, { method: 'PUT', body: JSON.stringify(payload) }),
+  releaseRepoFiles: (payload) =>
+    request('/api/v1/release-apps/repo-files', { method: 'POST', body: JSON.stringify(payload) }),
+  releaseScan: (payload) =>
+    request('/api/v1/release-apps/scan', { method: 'POST', body: JSON.stringify(payload) }),
+  releaseCheck: (payload) =>
+    request('/api/v1/release-apps/check', { method: 'POST', body: JSON.stringify(payload) }),
+  releaseOrders: (app = '', state = '') =>
+    request(`/api/v1/releases?app=${encodeURIComponent(app)}${state ? `&state=${encodeURIComponent(state)}` : ''}`),
+  createReleaseOrder: (payload) =>
+    request('/api/v1/releases', { method: 'POST', body: JSON.stringify(payload) }),
+  releaseOrder: (id) => request(`/api/v1/releases/${encodeURIComponent(id)}`),
+  releaseAct: (id, action, payload = {}) =>
+    request(`/api/v1/releases/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(payload) }),
+  deliveryVersions: (app = '') =>
+    request(`/api/v1/delivery/versions?app=${encodeURIComponent(app)}`),
+  refreshDeliveryVersions: (app = '') =>
+    request(`/api/v1/delivery/versions/refresh?app=${encodeURIComponent(app)}`, { method: 'POST', body: '{}' }),
+  deliverySides: (app = '') =>
+    request(`/api/v1/delivery/sides?app=${encodeURIComponent(app)}`),
 };

@@ -36,7 +36,7 @@ export const DOMAINS = [
     cap: 'job:read', pages: PAGES.job, view: () => import('./views/Job.vue'),
   },
   {
-    key: 'release', name: '效能', path: '/release', pattern: '/release/:page?', icon: 'rocket', group: 'domain', kind: 'service',
+    key: 'release', name: '发布', path: '/release', pattern: '/release/:page?', icon: 'rocket', group: 'domain', kind: 'service',
     cap: 'release:read', pages: PAGES.release, view: () => import('./views/Release.vue'),
   },
   {

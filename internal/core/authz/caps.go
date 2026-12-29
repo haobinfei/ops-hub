@@ -15,6 +15,13 @@ const (
 
 	ReleaseRead   = "release:read"
 	ReleaseCreate = "release:create"
+	// v0.11 / 发布域 spec：审批放行与回滚分开、发布应用登记单独一个管理位。
+	//   - release:approve  = 审批发布单 + 放行升 main（唯一闸门）
+	//   - release:rollback = 回滚（恢复本单写过的两侧 key + sync 已同步侧）
+	//   - release:admin    = 新建/编辑/归档发布应用（含凭据）
+	ReleaseApprove  = "release:approve"
+	ReleaseRollback = "release:rollback"
+	ReleaseAdmin    = "release:admin"
 
 	AssetRead   = "asset:read"
 	AssetExport = "asset:export"
@@ -53,7 +60,7 @@ const (
 var All = map[string]struct{}{
 	AlertRead: {}, AlertSilence: {}, AlertWrite: {},
 	JobRead: {}, JobExecute: {},
-	ReleaseRead: {}, ReleaseCreate: {},
+	ReleaseRead: {}, ReleaseCreate: {}, ReleaseApprove: {}, ReleaseRollback: {}, ReleaseAdmin: {},
 	AssetRead: {}, AssetExport: {}, AssetWrite: {},
 	TicketRead: {}, TicketWrite: {}, TicketComment: {}, RCAnalyze: {},
 	IACRead: {}, IACPlan: {}, IACApply: {}, IACManage: {},

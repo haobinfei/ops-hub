@@ -20,7 +20,7 @@ const groups = computed(() => {
   const hits = ds.searchIndex().filter(
     (i) => can(i.cap) && `${i.t} ${i.s} ${i.d}`.toLowerCase().includes(kw),
   );
-  return ['告警', '作业', '效能', '资产']
+  return ['告警', '作业', '发布', '资产']
     .map((d) => ({ d, items: hits.filter((h) => h.d === d).slice(0, 3) }))
     .filter((g) => g.items.length);
 });
