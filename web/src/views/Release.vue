@@ -186,7 +186,7 @@ function actOkMsg(action) {
 }
 async function act(action, payload = {}) {
   if (!detail.value) return;
-  if (action === 'rollback' && !window.confirm('确认回滚本次发布？（一次回滚 commit 恢复本单写过的 key，并只 sync 已同步过的侧）')) return;
+  // 回滚确认弹窗在 ReleaseOrderDetail.doAct 里统一做（这里不再弹，否则点一次弹两次）
   orderBusy.value = true;
   try {
     await api.releaseAct(detail.value.order.id, action, payload);
