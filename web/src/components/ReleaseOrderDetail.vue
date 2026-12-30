@@ -8,7 +8,7 @@
  * 数据来自 /api/v1/releases/{id}（order + app + events + executions）与 /api/v1/delivery/sides。
  * 所有 action 都 emit 给父组件去调接口。
  */
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 const props = defineProps({
   detail: { type: Object, required: true },
@@ -40,10 +40,55 @@ const stateCls = computed(() => STATE_CLS[state.value] || 'idle');
 const commit7 = computed(() => (order.value.commitSha || '').slice(0, 7));
 const rollback7 = computed(() => (order.value.rollbackCommit || '').slice(0, 7));
 const verTxt = computed(() => order.value.versionLabel || '—');
-const obsTime = computed(() => {
-  const t = order.value.observingUntil || '';
-  const m = t.match(/(\d{2}:\d{2})$/);
-  return m ? m[1] : (t || '—');
+// 后端时间串是 'YYYY-MM-DD HH:MM'（UTC，DB 会话时区）；显式按 UTC 解析，避免和本地时区混
+function parseUTC(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(s || '');
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : NaN;
+}
+
+// 观察窗进度条（对齐原型 .win）：起点 = 进入观察窗（next_converged 事件）的时刻，终点 = observingUntil；
+// 没事件时按默认 30 分钟兜底。每 10s 走一次（观察窗是分钟级）。
+const nowMs = ref(Date.now());
+let obsTick = null;
+onMounted(() => { obsTick = setInterval(() => { nowMs.value = Date.now(); }, 10000); });
+onBeforeUnmount(() => { if (obsTick) clearInterval(obsTick); });
+
+const obsWindow = computed(() => {
+  const until = parseUTC(order.value.observingUntil);
+  const ev = [...events.value].reverse().find((e) => e.action === 'next_converged');
+  const fromEv = ev ? parseUTC(ev.at) : NaN;
+  const start = Number.isNaN(fromEv) ? (Number.isNaN(until) ? NaN : until - 30 * 60 * 1000) : fromEv;
+  if (Number.isNaN(until) || Number.isNaN(start) || until <= start) return null;
+  return { start, until, total: until - start };
+});
+const obsPct = computed(() => {
+  const s = state.value;
+  if (['promoting_main', 'succeeded', 'rolling_back', 'rolled_back'].includes(s)) return 100;
+  if (s === 'failed') return (order.value.currentLeg || 'next') === 'main' ? 100 : 0;
+  if (s !== 'observing') return 0;
+  const w = obsWindow.value;
+  if (!w) return 0;
+  return Math.max(0, Math.min(100, ((nowMs.value - w.start) / w.total) * 100));
+});
+const obsOver = computed(() => {
+  const s = state.value;
+  if (['promoting_main', 'succeeded', 'rolling_back', 'rolled_back'].includes(s)) return true;
+  if (s === 'failed') return (order.value.currentLeg || 'next') === 'main';
+  return s === 'observing' && !!obsWindow.value && nowMs.value >= obsWindow.value.until;
+});
+const obsLeftTxt = computed(() => {
+  const s = state.value;
+  if (s === 'observing') {
+    const w = obsWindow.value;
+    if (!w) return '—';
+    const left = w.until - nowMs.value;
+    if (left <= 0) return '到点可放行';
+    return `剩 ${Math.ceil(left / 60000)} 分`;
+  }
+  if (s === 'promoting_main' || s === 'succeeded') return '已完成';
+  if (s === 'rolling_back' || s === 'rolled_back') return '已回滚';
+  if (s === 'failed') return (order.value.currentLeg || 'next') === 'main' ? '已完成' : '未完成';
+  return '—';
 });
 const stepText = computed(() => {
   const s = state.value;
@@ -237,8 +282,11 @@ function doAct(name, payload) {
             <div class="ch-arrow">→</div>
             <div class="ch-node" :class="nodeCls(3)">
               <div class="ch-k">3 · 观察窗</div>
-              <div class="ch-v">{{ obsTime }}</div>
-              <div class="ch-d">≥ 30 分钟 · 到点后可放行<br /><span class="tiny">截止 {{ order.observingUntil || '—' }} · 判据：{{ order.verdict || '未判' }}</span></div>
+              <div class="ch-v">{{ obsLeftTxt }}</div>
+              <div class="ch-d">
+                <div class="win" :class="{ over: obsOver }"><i :style="{ width: obsPct + '%' }"></i></div>
+                ≥ 30 分钟 · 到点后可放行<br /><span class="tiny">截止 {{ order.observingUntil || '—' }} · 判据：{{ order.verdict || '未判' }}</span>
+              </div>
               <div class="ch-b"><span class="pill" :class="n3Pill[0]">{{ n3Pill[1] }}</span></div>
             </div>
             <div class="ch-arrow">→</div>
@@ -442,6 +490,11 @@ function doAct(name, payload) {
 .ch-node .ch-v { font-size: 16px; font-weight: 600; font-family: var(--mono); letter-spacing: .4px; margin: 4px 0 2px; }
 .ch-node .ch-d { font-size: 10.5px; color: var(--text-3); line-height: 1.55; }
 .ch-node .ch-b { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* 观察窗进度条（对齐原型 .win） */
+.win { height: 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; margin: 8px 0 4px; }
+.win > i { display: block; height: 100%; background: var(--brand); border-radius: 999px; transition: width .3s; }
+.win.over > i { background: var(--ok); }
 
 .evt { display: flex; gap: 10px; padding: 9px 16px; border-bottom: 1px solid var(--divider); font-size: 12px; }
 .evt:last-child { border-bottom: 0; }
