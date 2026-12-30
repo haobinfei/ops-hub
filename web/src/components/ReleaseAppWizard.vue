@@ -40,7 +40,42 @@ const scanMsg = ref('');
 const busy = ref(false);
 const saveErr = ref('');
 
+// Argo CD Application 列表：两侧「Argo CD 应用」从列表选（不再手填猜名）。
+// 读取失败时退回手填（不让 Argo CD 故障卡死向导）。
+const argoApps = ref([]);
+const argoAppsErr = ref('');
+async function loadArgoApps() {
+  argoAppsErr.value = '';
+  try {
+    const d = await api.deliveryArgoApps();
+    argoApps.value = d.apps || [];
+  } catch (e) {
+    argoApps.value = [];
+    argoAppsErr.value = e.message || '读取失败';
+  }
+}
+// 当前值不在列表里时也放进选项（编辑老数据 / 手填回退），避免 select 显示成空
+function argoNames(current) {
+  const names = argoApps.value.map((a) => a.name);
+  if (current && !names.includes(current)) names.unshift(current);
+  return names;
+}
+function argoLabel(name) {
+  const a = argoApps.value.find((x) => x.name === name);
+  return a && a.releaseUnit ? `${a.name} · ${a.releaseUnit}` : name;
+}
+// 按注解 platform.io/release-unit 推荐同一发布单元的 next / main 两个 Application
+function pickArgoApps(unit) {
+  if (!unit) return null;
+  const hits = argoApps.value.filter((a) => a.releaseUnit === unit);
+  if (!hits.length) return null;
+  const next = hits.find((a) => a.name.endsWith('-next'));
+  const main = hits.find((a) => a !== next);
+  return { next: next ? next.name : '', main: main ? main.name : '' };
+}
+
 onMounted(() => {
+  loadArgoApps();
   const src = props.app;
   if (!src) return;
   form.id = src.id || '';
@@ -146,15 +181,17 @@ async function scan() {
     } else if (comps.length > 1) {
       const first = comps[0];
       const tpl = (k, cid) => (k && k.endsWith('.' + cid) ? k.slice(0, -cid.length) + '<component>' : k);
+      const picked = pickArgoApps(form.id || 'app');
       form.sides = {
-        next: { key: tpl(first.nextKey, first.id), argoApp: `${form.id || 'app'}-next` },
-        main: { key: tpl(first.mainKey, first.id), argoApp: `${form.id || 'app'}` },
+        next: { key: tpl(first.nextKey, first.id), argoApp: picked?.next || `${form.id || 'app'}-next` },
+        main: { key: tpl(first.mainKey, first.id), argoApp: picked?.main || `${form.id || 'app'}` },
       };
       form.componentSides = [];
     } else if (comps.length === 1) {
+      const picked = pickArgoApps(form.id || comps[0].id);
       form.sides = {
-        next: { key: comps[0].nextKey, argoApp: `${form.id || comps[0].id}-next` },
-        main: { key: comps[0].mainKey, argoApp: `${form.id || comps[0].id}` },
+        next: { key: comps[0].nextKey, argoApp: picked?.next || `${form.id || comps[0].id}-next` },
+        main: { key: comps[0].mainKey, argoApp: picked?.main || `${form.id || comps[0].id}` },
       };
       form.componentSides = [];
     }
@@ -202,15 +239,18 @@ const checks = computed(() => {
   c.auth = editing.value && props.app?.hasCredential ? 'ok' : (a.secret || a.envRef || platformOk ? 'ok' : 'bad');
   c.id = /^[a-z0-9-]+$/.test(form.id) && form.id.length <= 32 && !form.id.startsWith('-') && !form.id.endsWith('-') ? 'ok' : 'bad';
   c.comps = form.components.length > 0 && form.components.every((x) => x.id) ? 'ok' : 'bad';
+  // Argo CD 应用必须真实存在于列表里（列表读取成功时）；不能只判非空（手填错名运行期才 403）
+  const knownArgo = argoApps.value.length ? new Set(argoApps.value.map((a) => a.name)) : null;
+  const argoOKName = (n) => !!n && (!knownArgo || knownArgo.has(n));
   let argoOk = true, keysOk = true;
   if (form.versionMode === 'independent') {
     for (const comp of form.components) {
       const cs = form.componentSides.find((x) => x.component === comp.id);
-      if (!cs || !cs.next.argoApp || !cs.main.argoApp) argoOk = false;
+      if (!cs || !argoOKName(cs.next.argoApp) || !argoOKName(cs.main.argoApp)) argoOk = false;
       if (!cs || !cs.next.key || !cs.main.key) keysOk = false;
     }
   } else {
-    if (!form.sides.next.argoApp || !form.sides.main.argoApp) argoOk = false;
+    if (!argoOKName(form.sides.next.argoApp) || !argoOKName(form.sides.main.argoApp)) argoOk = false;
     if (!form.sides.next.key || !form.sides.main.key) keysOk = false;
     if (form.components.length > 1 && (!form.sides.next.key.includes('<component>') || !form.sides.main.key.includes('<component>'))) keysOk = false;
   }
@@ -380,6 +420,10 @@ async function save() {
 
       <!-- 第 3 步：两侧落点 -->
       <template v-else-if="step === 2">
+        <div v-if="argoAppsErr" class="tiny" style="margin-bottom: 6px">
+          Argo CD 应用列表读取失败（{{ argoAppsErr }}），暂可手填。
+          <button class="btn ghost sm" @click="loadArgoApps">重试</button>
+        </div>
         <template v-if="form.versionMode === 'independent'">
           <div v-for="(cs, i) in form.componentSides" :key="cs.component" class="card" style="padding: 10px 12px; margin-bottom: 8px">
             <div class="tiny"><b>组件 {{ cs.component }}</b></div>
@@ -387,13 +431,21 @@ async function save() {
               <div class="fld"><label :for="`rw-ind-nkey-${i}`">next key</label>
                 <input :id="`rw-ind-nkey-${i}`" v-model="cs.next.key" /></div>
               <div class="fld"><label :for="`rw-ind-napp-${i}`">next Argo CD 应用</label>
-                <input :id="`rw-ind-napp-${i}`" v-model="cs.next.argoApp" /></div>
+                <select v-if="argoApps.length" :id="`rw-ind-napp-${i}`" v-model="cs.next.argoApp">
+                  <option value="" disabled>从 Argo CD 选择</option>
+                  <option v-for="n in argoNames(cs.next.argoApp)" :key="n" :value="n">{{ argoLabel(n) }}</option>
+                </select>
+                <input v-else :id="`rw-ind-napp-${i}`" v-model="cs.next.argoApp" /></div>
             </div>
             <div class="row2">
               <div class="fld"><label :for="`rw-ind-mkey-${i}`">main key</label>
                 <input :id="`rw-ind-mkey-${i}`" v-model="cs.main.key" /></div>
               <div class="fld"><label :for="`rw-ind-mapp-${i}`">main Argo CD 应用</label>
-                <input :id="`rw-ind-mapp-${i}`" v-model="cs.main.argoApp" /></div>
+                <select v-if="argoApps.length" :id="`rw-ind-mapp-${i}`" v-model="cs.main.argoApp">
+                  <option value="" disabled>从 Argo CD 选择</option>
+                  <option v-for="n in argoNames(cs.main.argoApp)" :key="n" :value="n">{{ argoLabel(n) }}</option>
+                </select>
+                <input v-else :id="`rw-ind-mapp-${i}`" v-model="cs.main.argoApp" /></div>
             </div>
           </div>
         </template>
@@ -402,13 +454,21 @@ async function save() {
             <div class="fld"><label for="rw-next-key">小流量侧（next）key *</label>
               <input id="rw-next-key" v-model="form.sides.next.key" placeholder="serving.chartVersion.next" /></div>
             <div class="fld"><label for="rw-next-app">next Argo CD 应用 *</label>
-              <input id="rw-next-app" v-model="form.sides.next.argoApp" placeholder="test-serving-next" /></div>
+              <select v-if="argoApps.length" id="rw-next-app" v-model="form.sides.next.argoApp">
+                <option value="" disabled>从 Argo CD 选择 next 侧 Application</option>
+                <option v-for="n in argoNames(form.sides.next.argoApp)" :key="n" :value="n">{{ argoLabel(n) }}</option>
+              </select>
+              <input v-else id="rw-next-app" v-model="form.sides.next.argoApp" placeholder="test-serving-next" /></div>
           </div>
           <div class="row2">
             <div class="fld"><label for="rw-main-key">主侧（main）key *</label>
               <input id="rw-main-key" v-model="form.sides.main.key" placeholder="serving.chartVersion.main" /></div>
             <div class="fld"><label for="rw-main-app">main Argo CD 应用 *</label>
-              <input id="rw-main-app" v-model="form.sides.main.argoApp" placeholder="test-serving" /></div>
+              <select v-if="argoApps.length" id="rw-main-app" v-model="form.sides.main.argoApp">
+                <option value="" disabled>从 Argo CD 选择主侧 Application</option>
+                <option v-for="n in argoNames(form.sides.main.argoApp)" :key="n" :value="n">{{ argoLabel(n) }}</option>
+              </select>
+              <input v-else id="rw-main-app" v-model="form.sides.main.argoApp" placeholder="test-serving" /></div>
           </div>
           <div v-if="form.components.length > 1" class="tiny">
             多组件 locked：key 用 &lt;component&gt; 占位符模板（如 zhulong.chartVersion.next.&lt;component&gt;），执行器按组件展开。

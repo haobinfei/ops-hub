@@ -286,3 +286,36 @@ func (s *Server) handleListDeliveryVersions(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, map[string]any{"app": chosen, "versions": vs})
 	})(w, r)
 }
+
+// handleListArgoApps 列出 Argo CD 里的 Application（GET /api/v1/delivery/argo-apps）。
+// 发布应用向导「绑定 Argo CD 应用」下拉的数据源：从 Argo CD 现查后选择，不再手填。
+// 背景（issue #5 演练，2026-12-30）：手填/猜名把 serving 的 argoApp 写成 serving / serving-next，
+// 实际 Application 叫 test-serving / test-serving-next，直到 rollback 调 sync 才 403 暴露。
+func (s *Server) handleListArgoApps(w http.ResponseWriter, r *http.Request) {
+	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
+		if !id.Can(authz.ReleaseAdmin) {
+			writeErr(w, http.StatusForbidden, "需要 release:admin")
+			return
+		}
+		if s.argoClient == nil {
+			writeErr(w, http.StatusServiceUnavailable, "Argo CD 未配置（ARGOCD_URL）")
+			return
+		}
+		apps, err := s.argoClient.ListApps(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "读取 Argo CD 应用失败: "+err.Error())
+			return
+		}
+		// 可选按注解 platform.io/release-unit 过滤（向导按应用 id 推荐同一发布单元的 Application）
+		if ru := strings.TrimSpace(r.URL.Query().Get("releaseUnit")); ru != "" {
+			filtered := make([]release.ArgoAppInfo, 0, len(apps))
+			for _, a := range apps {
+				if a.ReleaseUnit == ru {
+					filtered = append(filtered, a)
+				}
+			}
+			apps = filtered
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	})(w, r)
+}

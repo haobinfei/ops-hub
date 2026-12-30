@@ -316,6 +316,9 @@ export const api = {
     request(`/api/v1/releases/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(payload) }),
   deliveryVersions: (app = '') =>
     request(`/api/v1/delivery/versions?app=${encodeURIComponent(app)}`),
+  // Argo CD Application 列表（向导「绑定 Argo CD 应用」下拉；参数可选按 release-unit 过滤）
+  deliveryArgoApps: (releaseUnit = '') =>
+    request(`/api/v1/delivery/argo-apps${releaseUnit ? `?releaseUnit=${encodeURIComponent(releaseUnit)}` : ''}`),
   refreshDeliveryVersions: (app = '') =>
     request(`/api/v1/delivery/versions/refresh?app=${encodeURIComponent(app)}`, { method: 'POST', body: '{}' }),
   deliverySides: (app = '') =>

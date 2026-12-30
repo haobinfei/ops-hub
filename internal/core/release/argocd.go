@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -29,9 +30,20 @@ type ArgoAppStatus struct {
 	Automated      bool   `json:"automated"`      // spec.syncPolicy.automated 是否存在（业务 app 应为 false）
 }
 
+// ArgoAppInfo 是 Argo CD 里的一个 Application（向导「绑定 Argo CD 应用」下拉用，只读）。
+type ArgoAppInfo struct {
+	Name           string `json:"name"`
+	Project        string `json:"project,omitempty"`
+	Namespace      string `json:"namespace,omitempty"`   // spec.destination.namespace
+	ReleaseUnit    string `json:"releaseUnit,omitempty"` // 注解 platform.io/release-unit
+	TargetRevision string `json:"targetRevision,omitempty"`
+}
+
 // ArgoClient 是平台对 Argo CD 的最小接口（测试注入 fake）。
 type ArgoClient interface {
 	GetApp(ctx context.Context, name string) (*ArgoAppStatus, error)
+	// ListApps 列出全部 Application（只读；发布应用向导绑定用）。
+	ListApps(ctx context.Context) ([]ArgoAppInfo, error)
 	Sync(ctx context.Context, name string, prune bool) error
 }
 
@@ -109,6 +121,67 @@ func (c *HTTPArgoClient) GetApp(ctx context.Context, name string) (*ArgoAppStatu
 		TargetRevision: payload.Spec.Source.TargetRevision,
 		Automated:      auto != "" && auto != "null",
 	}, nil
+}
+
+// ListApps 列出全部 Application（只读；GET /api/v1/applications）。
+// 只取向导选题需要的字段（name / project / dest namespace / release-unit 注解 / targetRevision），
+// 响应体可能较大（每个 Application 带 last-applied-configuration 注解），限 8MB。
+func (c *HTTPArgoClient) ListApps(ctx context.Context) ([]ArgoAppInfo, error) {
+	tok := c.ReadToken
+	if tok == "" {
+		tok = c.SyncToken
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+"/api/v1/applications", nil)
+	if err != nil {
+		return nil, err
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Argo CD 返回 %s: %s", resp.Status, snippet(body))
+	}
+	var payload struct {
+		Items []struct {
+			Metadata struct {
+				Name        string            `json:"name"`
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+			Spec struct {
+				Project     string `json:"project"`
+				Destination struct {
+					Namespace string `json:"namespace"`
+				} `json:"destination"`
+				Source struct {
+					TargetRevision string `json:"targetRevision"`
+				} `json:"source"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("解析 Argo CD 响应失败: %w", err)
+	}
+	out := make([]ArgoAppInfo, 0, len(payload.Items))
+	for _, it := range payload.Items {
+		if it.Metadata.Name == "" {
+			continue
+		}
+		out = append(out, ArgoAppInfo{
+			Name:           it.Metadata.Name,
+			Project:        it.Spec.Project,
+			Namespace:      it.Spec.Destination.Namespace,
+			ReleaseUnit:    it.Metadata.Annotations["platform.io/release-unit"],
+			TargetRevision: it.Spec.Source.TargetRevision,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
 }
 
 // Sync 触发一次同步（唯一的写操作）。prune=true 保持原 automated.prune 的行为。

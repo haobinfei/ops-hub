@@ -481,6 +481,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/delivery/versions", s.handleListDeliveryVersions)
 	s.mux.HandleFunc("GET /api/v1/delivery/sides", s.handleDeliverySides)
 	s.mux.HandleFunc("POST /api/v1/delivery/versions/refresh", s.handleRefreshDeliveryVersions)
+	// Argo CD Application 列表（向导「绑定 Argo CD 应用」下拉；不再手填猜名）
+	s.mux.HandleFunc("GET /api/v1/delivery/argo-apps", s.handleListArgoApps)
 	// slice 4b：执行器动作（一次 commit 写两侧 key + 两次 sync、回滚、重试、重判）
 	s.mux.HandleFunc("POST /api/v1/releases/{id}/start", s.handleReleaseStart)
 	s.mux.HandleFunc("POST /api/v1/releases/{id}/release", s.handleReleaseRelease)
