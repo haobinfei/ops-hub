@@ -166,7 +166,7 @@ async function scan() {
   if (!form.repo.file) { toast('先从仓库文件列表里选生效文件'); return; }
   busy.value = true;
   try {
-    const d = await api.releaseScan({ ...repoPayload(), file: form.repo.file });
+    const d = await api.releaseScan({ ...repoPayload(), id: form.id, file: form.repo.file });
     const comps = d.components || [];
     form.components = comps.map((c) => ({ id: c.id, versionSource: { type: 'helm', chart: c.id, constraint: '' } }));
     const hint = d.versionModeHint || 'locked';

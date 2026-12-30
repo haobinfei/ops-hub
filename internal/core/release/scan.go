@@ -125,6 +125,37 @@ func ScanComponents(content []byte) (ScanResult, error) {
 	return res, nil
 }
 
+// ScannedAppID 返回该组件所属的应用顶层 key（chartVersion 路径的首段）：
+// serving.chartVersion.next → serving；zhulong.chartVersion.next.api → zhulong；
+// platform.a.chartVersion.next → platform。
+func ScannedAppID(c ScannedComponent) string {
+	key := c.NextKey
+	if key == "" {
+		key = c.MainKey
+	}
+	if i := strings.Index(key, "."); i >= 0 {
+		return key[:i]
+	}
+	return key
+}
+
+// FilterScannedByApp 只保留属于该应用 id 的组件（顶层 key == appID）。
+// appID 为空时原样返回（老行为：返回文件里所有 chartVersion 结构）。
+// 背景（2026-12-30 用户反馈）：gitops values.yaml 里只有 serving 的 chartVersion 结构，
+// 新建 authsphere 应用时 scan 不带/不校验 app id，会把 serving 的组件当 authsphere 的返回。
+func FilterScannedByApp(comps []ScannedComponent, appID string) []ScannedComponent {
+	if appID == "" || len(comps) == 0 {
+		return comps
+	}
+	out := make([]ScannedComponent, 0, len(comps))
+	for _, c := range comps {
+		if ScannedAppID(c) == appID {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // SideKeyTemplate 把一组扫描出的 key 归约成 locked 多组件的 <component> 模板（第一条命中的组件）。
 // 例：zhulong.chartVersion.next.api → zhulong.chartVersion.next.<component>
 func SideKeyTemplate(kind, firstKey, component string) string {
