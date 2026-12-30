@@ -7,6 +7,8 @@ package core
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -153,12 +155,17 @@ func TestReleaseStartCommitsBothSidesThenSyncsNext(t *testing.T) {
 	seedOrder(f, "R-1", release.StateApproved)
 
 	rec := relReq(t, s, "POST", "/api/v1/releases/R-1/start", "")
-	if rec.Code != 200 {
-		t.Fatalf("start 应 200，得到 %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start 应 202（受理后后台等收敛），得到 %d: %s", rec.Code, rec.Body.String())
 	}
 	body := decodeBody(t, rec)
-	if body["state"] != release.StateObserving || body["commitSha"] != "sha-1" {
+	if body["state"] != release.StatePromotingNext || body["commitSha"] != "sha-1" {
 		t.Fatalf("start 返回不对：%v", body)
+	}
+	// 后台执行段完成后，单应到 observing
+	s.releaseWG.Wait()
+	if got := f.orders["R-1"].State; got != release.StateObserving {
+		t.Fatalf("后台收尾后应 observing，实际 %s", got)
 	}
 	// 一次 commit 写两侧 key
 	if len(gw.committed) != 1 {
@@ -210,23 +217,28 @@ func TestReleaseStartFailsWhenRootAppNotRendered(t *testing.T) {
 	s.releaseConvergeTimeout = 20 * time.Millisecond
 	s.argoPoll = 2 * time.Millisecond
 	rec := relReq(t, s, "POST", "/api/v1/releases/R-3/start", "")
-	if rec.Code != 502 {
-		t.Fatalf("等 targetRevision 超时应 502，得到 %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start 受理应 202，得到 %d: %s", rec.Code, rec.Body.String())
 	}
+	s.releaseWG.Wait()
 	if got := f.orders["R-3"].State; got != release.StateFailed {
-		t.Fatalf("应转 failed，实际 %s", got)
+		t.Fatalf("收敛超时应转 failed，实际 %s", got)
 	}
 	ex := f.execs["R-3"]
-	if len(ex) != 1 || ex[0].Status != "failed" {
-		t.Fatalf("执行记录应 failed：%+v", ex)
+	if len(ex) != 1 || ex[0].Status != "failed" || ex[0].Message == "" {
+		t.Fatalf("执行记录应 failed 且有原因：%+v", ex)
 	}
 }
 
 func TestReleaseFlowJudgePassThenReleaseSyncsMainOnly(t *testing.T) {
 	s, f, gw, ar := newExecTestServer(t)
 	seedOrder(f, "R-10", release.StateApproved)
-	if rec := relReq(t, s, "POST", "/api/v1/releases/R-10/start", ""); rec.Code != 200 {
+	if rec := relReq(t, s, "POST", "/api/v1/releases/R-10/start", ""); rec.Code != http.StatusAccepted {
 		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
+	}
+	s.releaseWG.Wait()
+	if f.orders["R-10"].State != release.StateObserving {
+		t.Fatalf("start 后台收尾后应 observing：%s", f.orders["R-10"].State)
 	}
 
 	// 判据未 PASS 不能放行
@@ -241,11 +253,12 @@ func TestReleaseFlowJudgePassThenReleaseSyncsMainOnly(t *testing.T) {
 	if f.orders["R-10"].State != release.StateObserving || f.orders["R-10"].Verdict != release.VerdictPass {
 		t.Fatalf("judge PASS 后状态/verdict 不对：%+v", f.orders["R-10"])
 	}
-	// 放行 → 只 sync 主侧、不新 commit
+	// 放行 → 只 sync 主侧、不新 commit（后台等收敛后转 succeeded）
 	rec = relReq(t, s, "POST", "/api/v1/releases/R-10/release", "")
-	if rec.Code != 200 || decodeBody(t, rec)["state"] != release.StateSucceeded {
-		t.Fatalf("release 应 200 succeeded：%d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted || decodeBody(t, rec)["state"] != release.StatePromotingMain {
+		t.Fatalf("release 应 202 promoting_main：%d %s", rec.Code, rec.Body.String())
 	}
+	s.releaseWG.Wait()
 	if len(gw.committed) != 1 {
 		t.Fatalf("release 不应产生新 commit，commit 次数=%d", len(gw.committed))
 	}
@@ -306,8 +319,12 @@ func TestReleaseRollbackFromObservingSyncsNextOnly(t *testing.T) {
 	}}
 
 	rec := relReq(t, s, "POST", "/api/v1/releases/R-20/rollback", "")
-	if rec.Code != 200 || decodeBody(t, rec)["state"] != release.StateRolledBack {
-		t.Fatalf("rollback 应 200 rolled_back：%d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted || decodeBody(t, rec)["state"] != release.StateRollingBack {
+		t.Fatalf("rollback 受理应 202 rolling_back：%d %s", rec.Code, rec.Body.String())
+	}
+	s.releaseWG.Wait()
+	if got := f.orders["R-20"].State; got != release.StateRolledBack {
+		t.Fatalf("回滚后台收尾后应 rolled_back，实际 %s", got)
 	}
 	if len(gw.committed) != 1 {
 		t.Fatalf("回滚应产生 1 个 commit，实际 %d", len(gw.committed))
@@ -345,9 +362,10 @@ func TestReleaseRollbackFromSucceededSyncsBothSides(t *testing.T) {
 		}},
 	}}
 	rec := relReq(t, s, "POST", "/api/v1/releases/R-21/rollback", "")
-	if rec.Code != 200 {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("rollback: %d %s", rec.Code, rec.Body.String())
 	}
+	s.releaseWG.Wait()
 	if len(ar.synced) != 2 {
 		t.Fatalf("succeeded 回滚应两侧都 sync：%v", ar.synced)
 	}
@@ -364,8 +382,12 @@ func TestReleaseRetryFromFailedDoesNotReCommit(t *testing.T) {
 	ar.apps["test-serving-next"].TargetRevision = "0.8.0"
 
 	rec := relReq(t, s, "POST", "/api/v1/releases/R-30/retry", "")
-	if rec.Code != 200 || decodeBody(t, rec)["state"] != release.StateObserving {
-		t.Fatalf("retry 应 200 observing：%d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted || decodeBody(t, rec)["state"] != release.StatePromotingNext {
+		t.Fatalf("retry 受理应 202 promoting_next：%d %s", rec.Code, rec.Body.String())
+	}
+	s.releaseWG.Wait()
+	if got := f.orders["R-30"].State; got != release.StateObserving {
+		t.Fatalf("retry 后台收尾后应 observing，实际 %s", got)
 	}
 	if len(gw.committed) != 0 {
 		t.Fatalf("retry 不应重写 git：%d", len(gw.committed))
@@ -375,6 +397,50 @@ func TestReleaseRetryFromFailedDoesNotReCommit(t *testing.T) {
 	}
 	if rec := relReq(t, s, "POST", "/api/v1/releases/R-30/retry", ""); rec.Code != 409 {
 		t.Fatalf("非 failed 不能 retry：%d", rec.Code)
+	}
+}
+
+// blockingArgo 的 GetApp 卡在 gate 上，模拟「后台还在等收敛，客户端/网关先断开」。
+type blockingArgo struct {
+	*fakeArgo
+	gate chan struct{}
+}
+
+func (b *blockingArgo) GetApp(ctx context.Context, name string) (*release.ArgoAppStatus, error) {
+	select {
+	case <-b.gate:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return b.fakeArgo.GetApp(ctx, name)
+}
+
+// 回归（issue #5 演练暴露的僵尸单）：网关 504 先断 → 请求 ctx 被取消。
+// 执行段用 WithoutCancel 派生 ctx 在后台跑，不能被阻断，必须正常收尾到 observing。
+func TestReleaseStartContinuesAfterClientCancel(t *testing.T) {
+	s, f, _, ar := newExecTestServer(t)
+	seedOrder(f, "R-40", release.StateApproved)
+	gate := make(chan struct{})
+	s.argoClient = &blockingArgo{fakeArgo: ar, gate: gate}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest("POST", "/api/v1/releases/R-40/start", nil)
+	req = req.WithContext(ctx)
+	req.AddCookie(&http.Cookie{Name: "opshub_sid", Value: testCookie})
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start 受理应 202，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+	// 模拟客户端/网关先断开：取消请求 ctx，再放行后台等待
+	cancel()
+	close(gate)
+	s.releaseWG.Wait()
+	if got := f.orders["R-40"].State; got != release.StateObserving {
+		t.Fatalf("客户端断开不应影响后台收尾（应 observing），实际 %s", got)
+	}
+	if ex := f.execs["R-40"]; len(ex) != 1 || ex[0].Status != "succeeded" {
+		t.Fatalf("执行记录应 succeeded：%+v", ex)
 	}
 }
 

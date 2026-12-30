@@ -54,6 +54,45 @@ func (s *Server) nowFn() time.Time {
 	return time.Now()
 }
 
+// execTimeout 是一次执行段（后台等收敛）的上下文超时：
+// 最坏路径 = waitTargetRevision(convergeTimeout) + syncAndWait(convergeTimeout)，再留 30s 收尾。
+func (s *Server) execTimeout() time.Duration {
+	return 2*s.convergeTimeout() + 30*time.Second
+}
+
+// releaseStaleAfter 是「僵死运行态单」的判定阈值：必须明显大于 execTimeout，
+// 避免还在正常等待收敛的单被兜底扫描误杀。
+func (s *Server) releaseStaleAfter() time.Duration {
+	return s.execTimeout() + 2*time.Minute
+}
+
+// finalizeCtx 是收尾写库用的短上下文：不继承父 ctx 的取消（请求先断 / 执行段超时都
+// 不能阻止把单转 failed、把执行记录收尾），只保留自己的 15s 超时。
+//
+// 历史教训（issue #5 端到端演练，2026-12-30）：fail() 曾直接用 HTTP 请求 ctx 写库，
+// 网关 504 一断 r.Context() 被取消 → 写库失败（错误还被 `_ =` 吞了）→ 单永久卡在
+// promoting_next，连 10 分钟超时转 failed 都不会发生。
+func finalizeCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+}
+
+// goReleaseExec 在后台跑执行段（等根 App 渲染 + sync 等收敛，最长 execTimeout），立即返回。
+//
+// 为什么必须异步：等待收敛最长 convergeTimeout(10m)×2，远大于网关读超时（nginx 60s 就 504）。
+// 同步阻塞在 handler 里，客户端先断开 → ctx 取消 → 连失败收尾都写不进去，单卡死中间态。
+// 上下文用 WithoutCancel 派生：保留日志字段等 value，但不随请求取消。
+func (s *Server) goReleaseExec(reqCtx context.Context, fn func(ctx context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), s.execTimeout())
+	s.releaseWG.Add(1)
+	go func() {
+		defer s.releaseWG.Done()
+		defer cancel()
+		if err := fn(ctx); err != nil {
+			logx.Ctx(ctx).Error("发布执行段未成功", "err", err)
+		}
+	}()
+}
+
 // releaseOrderTarget 返回收敛判据要求的目标版本：单组件 = 该版本；多组件/独立暂不校验 revision 相等。
 func releaseOrderTarget(o *release.Order) string {
 	if len(o.Components) == 1 {
@@ -213,14 +252,17 @@ func (s *Server) finishLeg(ctx context.Context, order *release.Order, app *relea
 	}
 	fail := func(err error, st *release.ArgoAppStatus) error {
 		msg := err.Error()
+		// 收尾写库与父 ctx 的取消解耦（见 finalizeCtx 注释）
+		fctx, cancel := finalizeCtx(ctx)
+		defer cancel()
 		if execID != 0 {
 			rev, health := "", ""
 			if st != nil {
 				rev, health = st.Revision, st.HealthStatus
 			}
-			_ = s.relStore.FinishExecution(ctx, execID, "failed", msg, rev, health)
+			_ = s.relStore.FinishExecution(fctx, execID, "failed", msg, rev, health)
 		}
-		_ = s.relStore.TransitionOrder(ctx, release.OrderTransition{
+		_ = s.relStore.TransitionOrder(fctx, release.OrderTransition{
 			OrderID: order.ID, AppID: order.AppID, From: from, To: release.StateFailed,
 			Action: release.ActionFail, Actor: actor, Detail: map[string]any{"error": msg},
 		})
@@ -328,11 +370,11 @@ func (s *Server) handleReleaseStart(w http.ResponseWriter, r *http.Request) {
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "release.order.start", "release_order", order.ID, map[string]any{
 			"commit": res.CommitSHA,
 		})
-		if err := s.finishLeg(r.Context(), order, app, release.LegNext, releaseOrderTarget(order), execID); err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": release.StateObserving, "commitSha": res.CommitSHA})
+		// 写 git + 迁移状态（→ promoting_next）同步完成；等根 App 渲染与 sync 收敛在后台跑。
+		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
+			return s.finishLeg(ctx, order, app, release.LegNext, releaseOrderTarget(order), execID)
+		})
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": release.StatePromotingNext, "commitSha": res.CommitSHA})
 	})(w, r)
 }
 
@@ -371,11 +413,11 @@ func (s *Server) handleReleaseRelease(w http.ResponseWriter, r *http.Request) {
 			ArgoApp: app.Sides.Main.ArgoApp, Status: "running",
 		})
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "release.order.release", "release_order", order.ID, nil)
-		if err := s.finishLeg(r.Context(), order, app, release.LegMain, releaseOrderTarget(order), execID); err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": release.StateSucceeded})
+		// 只 sync 主侧（不写 git）；等收敛在后台跑。
+		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
+			return s.finishLeg(ctx, order, app, release.LegMain, releaseOrderTarget(order), execID)
+		})
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": release.StatePromotingMain})
 	})(w, r)
 }
 
@@ -455,35 +497,45 @@ func (s *Server) handleReleaseRollback(w http.ResponseWriter, r *http.Request) {
 			!(order.State == release.StateFailed && order.CurrentLeg == release.LegNext) {
 			sides = append(sides, release.LegMain)
 		}
-		for _, leg := range sides {
-			argoApp := app.Sides.Next.ArgoApp
-			expected := before[app.Sides.Next.Key]
-			if leg == release.LegMain {
-				argoApp = app.Sides.Main.ArgoApp
-				expected = before[app.Sides.Main.Key]
-			}
-			if len(order.Components) > 1 {
-				expected = "" // 多组件不校验 revision 相等
-			}
-			if _, err := s.syncAndWait(r.Context(), argoApp, expected); err != nil {
-				_ = s.relStore.TransitionOrder(r.Context(), release.OrderTransition{
-					OrderID: order.ID, AppID: order.AppID, From: release.StateRollingBack,
-					To: release.StateFailed, Action: release.ActionFail, Actor: "system",
-					Detail: map[string]any{"error": err.Error()},
-				})
-				writeErr(w, http.StatusBadGateway, err.Error())
-				return
-			}
-		}
-		_ = s.relStore.TransitionOrder(r.Context(), release.OrderTransition{
-			OrderID: order.ID, AppID: order.AppID, From: release.StateRollingBack,
-			To: release.StateRolledBack, Action: release.ActionRollbackDone, Actor: "system",
-		})
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "release.order.rollback", "release_order", order.ID, map[string]any{
 			"rollbackCommit": res.CommitSHA,
 		})
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": release.StateRolledBack, "rollbackCommit": res.CommitSHA})
+		// 回滚 commit + 迁移（→ rolling_back）同步完成；只 sync 已同步过的侧、等收敛在后台跑。
+		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
+			return s.finishRollback(ctx, order, app, before, sides)
+		})
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": release.StateRollingBack, "rollbackCommit": res.CommitSHA})
 	})(w, r)
+}
+
+// finishRollback 依次 sync 已同步过的侧并等收敛 → rolling_back 收尾到 rolled_back / failed。
+// 在后台 goroutine 里跑（goReleaseExec）。
+func (s *Server) finishRollback(ctx context.Context, order *release.Order, app *release.ReleaseApp, before map[string]string, sides []string) error {
+	for _, leg := range sides {
+		argoApp := app.Sides.Next.ArgoApp
+		expected := before[app.Sides.Next.Key]
+		if leg == release.LegMain {
+			argoApp = app.Sides.Main.ArgoApp
+			expected = before[app.Sides.Main.Key]
+		}
+		if len(order.Components) > 1 {
+			expected = "" // 多组件不校验 revision 相等
+		}
+		if _, err := s.syncAndWait(ctx, argoApp, expected); err != nil {
+			fctx, cancel := finalizeCtx(ctx)
+			_ = s.relStore.TransitionOrder(fctx, release.OrderTransition{
+				OrderID: order.ID, AppID: order.AppID, From: release.StateRollingBack,
+				To: release.StateFailed, Action: release.ActionFail, Actor: "system",
+				Detail: map[string]any{"error": err.Error()},
+			})
+			cancel()
+			return err
+		}
+	}
+	return s.relStore.TransitionOrder(ctx, release.OrderTransition{
+		OrderID: order.ID, AppID: order.AppID, From: release.StateRollingBack,
+		To: release.StateRolledBack, Action: release.ActionRollbackDone, Actor: "system",
+	})
 }
 
 func (s *Server) handleReleaseRetry(w http.ResponseWriter, r *http.Request) {
@@ -526,15 +578,11 @@ func (s *Server) handleReleaseRetry(w http.ResponseWriter, r *http.Request) {
 			OrderID: order.ID, Action: execAction, CommitSHA: order.CommitSHA,
 			ArgoApp: argoApp, Status: "running",
 		})
-		if err := s.finishLeg(r.Context(), order, app, leg, releaseOrderTarget(order), execID); err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		nextState := release.StateObserving
-		if leg == release.LegMain {
-			nextState = release.StateSucceeded
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": nextState})
+		// 重试不重写 git：只重新 sync 该侧 / 等收敛，在后台跑。
+		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
+			return s.finishLeg(ctx, order, app, leg, releaseOrderTarget(order), execID)
+		})
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": to})
 	})(w, r)
 }
 

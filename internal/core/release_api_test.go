@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/release"
@@ -172,6 +173,24 @@ func (f *fakeReleaseStore) ListOrders(_ context.Context, appID, state string) ([
 			continue
 		}
 		out = append(out, *o)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// ListStaleRunningOrders：UpdatedAt 与 cutoff 都按 'YYYY-MM-DD HH:MM' 格式比较（可字典序）。
+func (f *fakeReleaseStore) ListStaleRunningOrders(_ context.Context, cutoff time.Time) ([]release.Order, error) {
+	cs := cutoff.Format("2006-01-02 15:04")
+	out := []release.Order{}
+	for _, o := range f.orders {
+		switch o.State {
+		case release.StatePromotingNext, release.StatePromotingMain, release.StateRollingBack:
+		default:
+			continue
+		}
+		if o.UpdatedAt != "" && o.UpdatedAt < cs {
+			out = append(out, *o)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -563,6 +582,11 @@ func TestReleasesDefaultAppIsFirstVisible(t *testing.T) {
 func TestCreateReleaseOrder(t *testing.T) {
 	s, f := newRelServer(t, []string{authz.ReleaseRead, authz.ReleaseCreate}, nil)
 	seedApp(f, "serving", "serving-team")
+	// 版本发现器已发现的版本（建单只能从这些里选）
+	f.versions["serving"] = []release.Version{
+		{AppID: "serving", Component: "serving", Version: "0.8.0", Digest: "sha256:abc"},
+		{AppID: "serving", Component: "serving", Version: "0.7.0"},
+	}
 
 	rec := relReq(t, s, "POST", "/api/v1/releases",
 		`{"app":"serving","components":[{"component":"serving","version":"0.8.0"}],"comment":"首发"}`)
@@ -576,10 +600,20 @@ func TestCreateReleaseOrder(t *testing.T) {
 	if _, ok := f.orders["R-9001"]; !ok {
 		t.Fatal("单没落库")
 	}
+	// digest 快照进单（PRD：服务端补 digest 快照）
+	if got := f.orders["R-9001"].Components[0].Digest; got != "sha256:abc" {
+		t.Fatalf("digest 应快照进单，得到 %q", got)
+	}
 	if len(f.events["R-9001"]) != 1 || f.events["R-9001"][0].Action != "create" {
 		t.Fatalf("应写一条 create 事件：%+v", f.events["R-9001"])
 	}
 
+	// 版本不在可用版本里（发现器没发现）→ 400，不能手填不存在的版本
+	rec = relReq(t, s, "POST", "/api/v1/releases",
+		`{"app":"serving","components":[{"component":"serving","version":"9.9.9"}]}`)
+	if rec.Code != 400 {
+		t.Fatalf("未知版本应 400，得到 %d: %s", rec.Code, rec.Body.String())
+	}
 	// 组件不在应用里 → 400
 	rec = relReq(t, s, "POST", "/api/v1/releases",
 		`{"app":"serving","components":[{"component":"nope","version":"0.8.0"}]}`)

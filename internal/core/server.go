@@ -149,6 +149,9 @@ type Server struct {
 	releaseConvergeTimeout time.Duration
 	releaseObserveWindow   time.Duration
 	now                    func() time.Time
+	// releaseWG 跟踪发布执行段的后台 goroutine（start/release/retry/rollback 的等收敛段）；
+	// 测试用它等收尾，生产不读。
+	releaseWG sync.WaitGroup
 }
 
 func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
@@ -274,6 +277,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startRemediationNotifySweep(ctx)
 	s.startOrphanAbsorb(ctx)
 	s.startReleaseScan(ctx)
+	s.startReleaseStaleSweep(ctx)
 }
 
 func (s *Server) routes() {
