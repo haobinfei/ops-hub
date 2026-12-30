@@ -74,6 +74,17 @@ function pickArgoApps(unit) {
   return { next: next ? next.name : '', main: main ? main.name : '' };
 }
 
+// 版本源地址列：同一个 versionSource.chart 字段按类型承载不同含义（chart 名 / 镜像 repo / git 地址），
+// 标签与占位随类型切换，免得以为没有地方填地址。
+const SRC_LABEL = { helm: 'chart 名（Nexus）*', image: '镜像仓库（registry/ns/name）*', git: 'git 仓库地址 *' };
+const SRC_PH = {
+  helm: 'serving',
+  image: 'registry.cn-hangzhou.aliyuncs.com/ss-vip/serving',
+  git: 'https://gitlab.ss-vip.cn/haobinfei/serving.git',
+};
+function srcLabel(c) { return SRC_LABEL[c.versionSource.type] || 'chart / repo *'; }
+function srcPlaceholder(c) { return SRC_PH[c.versionSource.type] || ''; }
+
 onMounted(() => {
   loadArgoApps();
   const src = props.app;
@@ -312,8 +323,10 @@ async function save() {
       <h2>{{ editing ? `编辑发布应用 · ${form.id}` : '新建发布应用' }}</h2>
       <button class="btn ghost sm" @click="emit('close')">关闭</button>
     </div>
-    <div class="filterbar">
-      <span v-for="(s, i) in STEPS" :key="s" class="tiny" :class="{ 'c-ok': i === step }">{{ i + 1 }}. {{ s }}</span>
+    <div class="steps3">
+      <button v-for="(s, i) in STEPS" :key="s" type="button" class="stepd" :class="{ on: i === step, done: i < step }" @click="step = i">
+        <b>{{ i < step ? '✓' : i + 1 }}</b>{{ s }}
+      </button>
     </div>
 
     <div style="padding: 14px 16px">
@@ -412,13 +425,22 @@ async function save() {
               <option value="image">image（镜像 tag）</option>
               <option value="git">git（仓库 tag）</option>
             </select></div>
-          <div class="fld"><label :for="`rw-comp-chart-${i}`">chart / repo *</label>
-            <input :id="`rw-comp-chart-${i}`" v-model="c.versionSource.chart" placeholder="serving" /></div>
+          <div class="fld"><label :for="`rw-comp-chart-${i}`">{{ srcLabel(c) }}</label>
+            <input :id="`rw-comp-chart-${i}`" v-model="c.versionSource.chart" :placeholder="srcPlaceholder(c)" /></div>
           <div class="fld"><label :for="`rw-comp-cons-${i}`">semver 约束</label>
             <input :id="`rw-comp-cons-${i}`" v-model="c.versionSource.constraint" placeholder=">=0.7.0" /></div>
-          <button class="btn ghost sm" :disabled="form.components.length <= 1" @click="removeComponent(i)">移除</button>
+          <div class="fld" style="flex: 0 0 auto">
+            <label>&nbsp;</label>
+            <button class="btn ghost sm" style="height: 32px; padding: 0 14px" :disabled="form.components.length <= 1" @click="removeComponent(i)">移除</button>
+          </div>
         </div>
         <button class="btn ghost sm" @click="addComponent">＋ 添加组件</button>
+        <div class="tiny" style="margin-top: 8px; line-height: 1.6">
+          版本源地址填第三列（标签随类型变）：helm 填 Nexus chart 名（匿名读，仓库地址走平台 env RELEASE_HELM_REPO_URL）；
+          image 填 &lt;registry&gt;/&lt;namespace&gt;/&lt;name&gt;（Docker Registry v2 tags/list，私有仓 token 走 RELEASE_REGISTRY_TOKEN）；
+          git 填仓库地址（git ls-remote --tags，非公开仓 token 走 RELEASE_GITHUB_TOKEN）。
+          发现器每 5m 扫一次，或到「可用版本」页点「立即检查」。
+        </div>
       </template>
 
       <!-- 第 3 步：两侧落点 -->
@@ -527,4 +549,14 @@ async function save() {
 .wiz .wmain { flex: 1; min-width: 0; }
 .wiz .wside { width: 300px; flex: 0 0 300px; }
 .cfg { font: 10.5px/1.55 var(--mono); background: var(--surface-2); border-radius: var(--r-sm); padding: 8px 10px; white-space: pre; max-height: 320px; overflow: auto; margin: 0; }
+
+/* 步骤条（对齐原型 .steps3 / .stepd）：当前步高亮、已走过打 ✓、可点击跳步 */
+.steps3 { display: flex; gap: 6px; margin: 0 16px 12px; flex-wrap: wrap; }
+.stepd { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--r-md);
+  font-size: 12px; color: var(--text-2); background: var(--surface); cursor: pointer; font-family: inherit; }
+.stepd.on { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); font-weight: 600; }
+.stepd.done { border-color: var(--ok-border, var(--border)); color: var(--ok); }
+.stepd b { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
+  font: 600 10px var(--mono); background: var(--surface-2); border: 1px solid var(--border); }
+.stepd.on b { background: var(--brand); border-color: var(--brand); color: var(--surface); }
 </style>
