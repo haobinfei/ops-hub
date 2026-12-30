@@ -48,6 +48,9 @@ func EvaluateAppChecks(app ReleaseApp, hasCredential bool) AppChecks {
 	}
 
 	// 两侧落点：Argo CD 应用 + key
+	// locked 支持「无 next 侧（单侧发布，ADR 0008）」：next 两字段全空 = 单侧，
+	// 只校验 main 的 argoApp / key 非空（多组件仍要求 main key 含 <component>）；
+	// next 只填一个（半填）→ argo/keys 判 bad，必须两格全空或全填。
 	argoOK := true
 	keysOK := true
 	if app.VersionMode == VersionModeIndependent {
@@ -65,15 +68,24 @@ func EvaluateAppChecks(app ReleaseApp, hasCredential bool) AppChecks {
 			}
 		}
 	} else {
-		if app.Sides.Next.ArgoApp == "" || app.Sides.Main.ArgoApp == "" {
+		nextKey := strings.TrimSpace(app.Sides.Next.Key)
+		nextApp := strings.TrimSpace(app.Sides.Next.ArgoApp)
+		mainKey := strings.TrimSpace(app.Sides.Main.Key)
+		mainApp := strings.TrimSpace(app.Sides.Main.ArgoApp)
+		nextEmpty := nextKey == "" && nextApp == ""
+		nextFull := nextKey != "" && nextApp != ""
+		// 两侧：main 必填；next 只能全空（单侧）或全填，不接半填
+		if mainApp == "" || !(nextEmpty || nextFull) {
 			argoOK = false
 		}
-		if app.Sides.Next.Key == "" || app.Sides.Main.Key == "" {
+		if mainKey == "" || !(nextEmpty || nextFull) {
 			keysOK = false
 		}
 		if NeedsComponentTemplate(len(app.Components)) {
-			if !strings.Contains(app.Sides.Next.Key, ComponentPlaceholder) ||
-				!strings.Contains(app.Sides.Main.Key, ComponentPlaceholder) {
+			if !strings.Contains(mainKey, ComponentPlaceholder) {
+				keysOK = false
+			}
+			if nextFull && !strings.Contains(nextKey, ComponentPlaceholder) {
 				keysOK = false
 			}
 		}

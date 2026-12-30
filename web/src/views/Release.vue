@@ -109,18 +109,32 @@ function sideVersion(which) {
   return cs.length > 1 ? `${vs.length} 套 · ${vs.join(' / ')}` : vs[0];
 }
 const kpiMainVer = computed(() => sideVersion('main'));
-const kpiNextVer = computed(() => sideVersion('next'));
+// 单侧应用（无 next 侧，ADR 0008）：sides.next 两字段空，没有小流量侧
+const curSingleSide = computed(() => {
+  const a = cur.value;
+  if (!a || a.versionMode === 'independent') return false;
+  return !(a.sides?.next?.key || a.sides?.next?.argoApp);
+});
+function isSingleSideApp(a) {
+  return a && a.versionMode !== 'independent' && !(a.sides?.next?.key || a.sides?.next?.argoApp);
+}
+const kpiNextVer = computed(() => {
+  if (curSingleSide.value) return '—（单侧）';
+  return sideVersion('next');
+});
 // 「当前卡在」：一步看懂这张单停在哪
 function stuckAt(o) {
   switch (o.state) {
     case 'draft': return '草稿（待提交审批）';
     case 'pending_approval': return '待审批';
-    case 'approved': return '待开始（可 start → 一次 commit + sync 小流量侧）';
+    case 'approved': return curSingleSide.value
+      ? '待开始（可 start → 一次 commit 只写 main key + sync 主侧）'
+      : '待开始（可 start → 一次 commit + sync 小流量侧）';
     case 'promoting_next': return 'sync 小流量侧 / 等 Argo CD 收敛';
     case 'observing': return `观察窗（判据 ${o.verdict || '未判'}）`;
-    case 'promoting_main': return '放行后等主侧 sync 收敛';
+    case 'promoting_main': return curSingleSide.value ? 'sync 主侧 / 等 Argo CD 收敛' : '放行后等主侧 sync 收敛';
     case 'succeeded': return '—';
-    case 'failed': return `失败（${o.currentLeg === 'main' ? '主侧' : '小流量侧'}）· 可重试或回滚`;
+    case 'failed': return `失败（${o.currentLeg === 'main' || curSingleSide.value ? '主侧' : '小流量侧'}）· 可重试或回滚`;
     case 'rolling_back': return '回滚中 / 等收敛';
     case 'rolled_back': return '—';
     case 'cancelled': return '—';
@@ -166,13 +180,17 @@ const OK_MSG = {
   start: '已写入两侧 key，正在等小流量侧收敛…', release: '已放行，正在等主侧收敛…',
   rollback: '已提交回滚，正在等收敛…', retry: '已重试，正在等收敛…', judge: '已记录判据',
 };
+function actOkMsg(action) {
+  if (action === 'start' && curSingleSide.value) return '已写入主侧 key，正在等主侧收敛…';
+  return OK_MSG[action] || '操作成功';
+}
 async function act(action, payload = {}) {
   if (!detail.value) return;
   if (action === 'rollback' && !window.confirm('确认回滚本次发布？（一次回滚 commit 恢复本单写过的 key，并只 sync 已同步过的侧）')) return;
   orderBusy.value = true;
   try {
     await api.releaseAct(detail.value.order.id, action, payload);
-    toast(OK_MSG[action] || '操作成功');
+    toast(actOkMsg(action));
     await loadOrders();
     await openOrder(detail.value.order.id);
   } catch (e) {
@@ -349,7 +367,7 @@ onBeforeUnmount(stopDetailPoll);
           <div class="card stat">
             <div class="k">小流量侧当前版本</div>
             <div class="v">{{ kpiNextVer }}</div>
-            <div class="d">Argo CD 已同步版本（sync.revision）</div>
+            <div class="d">{{ curSingleSide ? '单侧应用（无 next 侧）' : 'Argo CD 已同步版本（sync.revision）' }}</div>
           </div>
         </div>
 
@@ -481,10 +499,13 @@ onBeforeUnmount(stopDetailPoll);
                 <tr v-for="c in sides.components" :key="c.component">
                   <td class="mono">{{ c.component }}</td>
                   <td>
-                    <span class="mono">{{ c.next.target || '—' }}</span>
-                    <span class="dim"> / </span>
-                    <span class="mono">{{ c.next.synced || '—' }}</span>
-                    <div class="tiny dim">{{ c.next.key }} · {{ c.next.argoApp || '—' }}</div>
+                    <template v-if="!c.next.key && !c.next.argoApp">—（单侧）</template>
+                    <template v-else>
+                      <span class="mono">{{ c.next.target || '—' }}</span>
+                      <span class="dim"> / </span>
+                      <span class="mono">{{ c.next.synced || '—' }}</span>
+                      <div class="tiny dim">{{ c.next.key }} · {{ c.next.argoApp || '—' }}</div>
+                    </template>
                   </td>
                   <td>
                     <span class="mono">{{ c.main.target || '—' }}</span>
@@ -493,8 +514,13 @@ onBeforeUnmount(stopDetailPoll);
                     <div class="tiny dim">{{ c.main.key }} · {{ c.main.argoApp || '—' }}</div>
                   </td>
                   <td class="tiny">
-                    next: {{ c.next.syncStatus || '—' }} / {{ c.next.healthStatus || '—' }}<br />
-                    main: {{ c.main.syncStatus || '—' }} / {{ c.main.healthStatus || '—' }}<br />
+                    <template v-if="!c.next.key && !c.next.argoApp">
+                      main: {{ c.main.syncStatus || '—' }} / {{ c.main.healthStatus || '—' }}<br />
+                    </template>
+                    <template v-else>
+                      next: {{ c.next.syncStatus || '—' }} / {{ c.next.healthStatus || '—' }}<br />
+                      main: {{ c.main.syncStatus || '—' }} / {{ c.main.healthStatus || '—' }}<br />
+                    </template>
                     <span v-if="c.main.target && c.main.synced && c.main.target !== c.main.synced" class="pill warn">主侧待放行 sync</span>
                   </td>
                 </tr>
@@ -546,6 +572,10 @@ onBeforeUnmount(stopDetailPoll);
                     <div v-for="cs in a.componentSides" :key="cs.component">
                       <code class="mono">{{ cs.next.argoApp }}</code> / <code class="mono">{{ cs.main.argoApp }}</code>
                     </div>
+                  </template>
+                  <template v-else-if="isSingleSideApp(a)">
+                    <code class="mono">{{ a.sides?.main?.argoApp || '—' }}</code>
+                    <span class="dim"> · 单侧（无 next 侧）</span>
                   </template>
                   <template v-else>
                     <code class="mono">{{ a.sides?.next?.argoApp || '—' }}</code> / <code class="mono">{{ a.sides?.main?.argoApp || '—' }}</code>

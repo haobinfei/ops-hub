@@ -99,3 +99,48 @@ func TestEvaluateAppChecksEmpty(t *testing.T) {
 		t.Errorf("空 owner 应 warn：%s", c.Owner)
 	}
 }
+
+// 单侧应用（无 next 侧，ADR 0008）：next 两字段全空 → 只校验 main，argo/keys 都应 ok。
+func TestEvaluateAppChecksSingleSide(t *testing.T) {
+	app := goodLockedApp()
+	app.Sides.Next = SideTarget{} // 无 next 侧
+	c := EvaluateAppChecks(app, true)
+	if c.Argo != "ok" || c.Keys != "ok" {
+		t.Fatalf("单侧应用应 argo/keys=ok：argo=%s keys=%s", c.Argo, c.Keys)
+	}
+	if !ChecksPass(c) {
+		t.Fatal("单侧应用全 ok 应通过")
+	}
+	// next 半填（只填 key / 只填 argoApp）→ bad
+	for _, next := range []SideTarget{
+		{Key: "serving.chartVersion.next"},
+		{ArgoApp: "test-serving-next"},
+	} {
+		app2 := goodLockedApp()
+		app2.Sides.Next = next
+		c2 := EvaluateAppChecks(app2, true)
+		if c2.Argo != "bad" || c2.Keys != "bad" {
+			t.Fatalf("next 半填 %+v 应 bad：argo=%s keys=%s", next, c2.Argo, c2.Keys)
+		}
+	}
+	// 单侧但缺 main 侧 → bad
+	app3 := goodLockedApp()
+	app3.Sides = Sides{Next: SideTarget{}, Main: SideTarget{}}
+	if c := EvaluateAppChecks(app3, true); c.Argo != "bad" || c.Keys != "bad" {
+		t.Fatalf("单侧缺 main 应 bad：argo=%s keys=%s", c.Argo, c.Keys)
+	}
+	// 多组件单侧：main key 仍要求 <component> 占位符，next 为空不要求
+	app4 := goodLockedApp()
+	app4.Components = []Component{{ID: "server"}, {ID: "web"}}
+	app4.Sides = Sides{
+		Next: SideTarget{},
+		Main: SideTarget{Key: "authsphere.chartVersion.main.<component>", ArgoApp: "authsphere"},
+	}
+	if c := EvaluateAppChecks(app4, true); c.Argo != "ok" || c.Keys != "ok" {
+		t.Fatalf("多组件单侧应 ok：argo=%s keys=%s", c.Argo, c.Keys)
+	}
+	app4.Sides.Main.Key = "authsphere.chartVersion.main.server" // 缺占位符
+	if c := EvaluateAppChecks(app4, true); c.Keys != "bad" {
+		t.Fatalf("多组件单侧缺占位符应 bad：%s", c.Keys)
+	}
+}

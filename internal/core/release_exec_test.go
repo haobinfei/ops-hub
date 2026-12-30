@@ -544,3 +544,173 @@ func TestParseCommitter(t *testing.T) {
 		}
 	}
 }
+
+// seedSingleSideApp 登记一个单侧应用（无 next 侧，ADR 0008）：只有 main 落点。
+func seedSingleSideApp(f *fakeReleaseStore) {
+	f.apps["solo"] = &release.ReleaseApp{
+		ID: "solo", Name: "单侧应用", Owner: "solo-team", VersionMode: release.VersionModeLocked, Enabled: true,
+		Repo: release.Repo{URL: "github.com/haobinfei/gitops", Branch: "master", File: "values.yaml",
+			Auth: release.RepoAuth{Mode: release.AuthModeSSH, Source: release.CredSourceEnv, EnvRef: "RELEASE_GITOPS_TOKEN"}},
+		Components: []release.Component{{ID: "solo", VersionSource: release.VersionSource{Type: "helm", Chart: "solo"}}},
+		Sides: release.Sides{
+			Main: release.SideTarget{Key: "solo.chartVersion.main", ArgoApp: "test-solo"},
+		},
+	}
+}
+
+func seedSoloOrder(f *fakeReleaseStore, id, state string) {
+	f.orders[id] = &release.Order{
+		ID: id, AppID: "solo", VersionMode: release.VersionModeLocked,
+		Components:   []release.OrderComponent{{Component: "solo", Version: "1.0.0"}},
+		VersionLabel: "1.0.0", State: state, CreatedBy: "wang@example.com",
+	}
+}
+
+// 单侧应用 start：一次 commit 只写 main key、只 sync 主侧 → 直接 promoting_main → succeeded，
+// 不经过 promoting_next / observing、不产生观察窗。
+func TestReleaseStartSingleSideCommitsMainOnlyThenSucceeds(t *testing.T) {
+	s, f, gw, ar := newExecTestServer(t)
+	seedSingleSideApp(f)
+	seedSoloOrder(f, "R-S1", release.StateApproved)
+	gw.values = map[string]string{"solo.chartVersion.main": "0.9.0"}
+	ar.apps["test-solo"] = &release.ArgoAppStatus{Name: "test-solo", SyncStatus: "OutOfSync", HealthStatus: "Healthy", Revision: "0.9.0", TargetRevision: "0.9.0"}
+	// 模拟根 gitops App 渲染 solo 侧 targetRevision
+	gw.onCommit = func(sets map[string]string) {
+		if v, ok := sets["solo.chartVersion.main"]; ok {
+			ar.apps["test-solo"].TargetRevision = v
+		}
+	}
+
+	rec := relReq(t, s, "POST", "/api/v1/releases/R-S1/start", "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start 应 202，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if body["state"] != release.StatePromotingMain {
+		t.Fatalf("单侧 start 应直接返回 promoting_main：%v", body)
+	}
+	s.releaseWG.Wait()
+	o := f.orders["R-S1"]
+	if o.State != release.StateSucceeded {
+		t.Fatalf("单侧后台收尾后应 succeeded，实际 %s", o.State)
+	}
+	if o.ObservingUntil != "" {
+		t.Fatalf("单侧不应有观察窗：%q", o.ObservingUntil)
+	}
+	if o.CurrentLeg != release.LegMain {
+		t.Fatalf("单侧 current_leg 应为 main：%q", o.CurrentLeg)
+	}
+	// commit 只写 main key（不写 next）
+	if len(gw.committed) != 1 {
+		t.Fatalf("应只 commit 一次，实际 %d", len(gw.committed))
+	}
+	c := gw.committed[0]
+	if len(c.sets) != 1 || c.sets["solo.chartVersion.main"] != "1.0.0" {
+		t.Fatalf("单侧 commit 应只写 main key：%v", c.sets)
+	}
+	if c.msg != "release(solo): main 1.0.0 (R-S1)" {
+		t.Fatalf("单侧 commit message 不对：%s", c.msg)
+	}
+	// 只 sync 主侧一次
+	if len(ar.synced) != 1 || ar.synced[0] != "test-solo" {
+		t.Fatalf("单侧 start 只该 sync 主侧：%v", ar.synced)
+	}
+	// 执行记录只有一条 action=main（没有 next）
+	ex := f.execs["R-S1"]
+	if len(ex) != 1 || ex[0].Action != "main" || ex[0].Status != "succeeded" || ex[0].ArgoApp != "test-solo" {
+		t.Fatalf("单侧执行记录不对：%+v", ex)
+	}
+}
+
+// 单侧失败 → retry 只走 retry_main（重新 sync 主侧，不写 git）；rollback 只 commit 恢复 main key + 只 sync 主侧。
+func TestReleaseSingleSideRetryAndRollback(t *testing.T) {
+	s, f, gw, ar := newExecTestServer(t)
+	seedSingleSideApp(f)
+	seedSoloOrder(f, "R-S2", release.StateFailed)
+	f.orders["R-S2"].CurrentLeg = release.LegMain
+	f.orders["R-S2"].CommitSHA = "sha-existing"
+	gw.values = map[string]string{"solo.chartVersion.main": "1.0.0"}
+	ar.apps["test-solo"] = &release.ArgoAppStatus{Name: "test-solo", SyncStatus: "OutOfSync", HealthStatus: "Healthy", Revision: "1.0.0", TargetRevision: "1.0.0"}
+	gw.onCommit = func(sets map[string]string) {}
+
+	rec := relReq(t, s, "POST", "/api/v1/releases/R-S2/retry", "")
+	if rec.Code != http.StatusAccepted || decodeBody(t, rec)["state"] != release.StatePromotingMain {
+		t.Fatalf("单侧 retry 应 202 promoting_main：%d %s", rec.Code, rec.Body.String())
+	}
+	s.releaseWG.Wait()
+	if got := f.orders["R-S2"].State; got != release.StateSucceeded {
+		t.Fatalf("单侧 retry 收尾后应 succeeded，实际 %s", got)
+	}
+	if len(gw.committed) != 0 {
+		t.Fatalf("retry 不应重写 git：%d", len(gw.committed))
+	}
+	if len(ar.synced) != 1 || ar.synced[0] != "test-solo" {
+		t.Fatalf("单侧 retry 应只 sync 主侧：%v", ar.synced)
+	}
+
+	// 回滚（succeeded 状态）：一次 commit 恢复 main 旧值 + 只 sync 主侧
+	s2, f2, gw2, ar2 := newExecTestServer(t)
+	seedSingleSideApp(f2)
+	seedSoloOrder(f2, "R-S3", release.StateSucceeded)
+	gw2.values = map[string]string{"solo.chartVersion.main": "1.0.0"}
+	ar2.apps["test-solo"] = &release.ArgoAppStatus{Name: "test-solo", SyncStatus: "Synced", HealthStatus: "Healthy", Revision: "1.0.0", TargetRevision: "1.0.0"}
+	gw2.onCommit = func(sets map[string]string) {
+		if v, ok := sets["solo.chartVersion.main"]; ok {
+			ar2.apps["test-solo"].TargetRevision = v
+		}
+	}
+	f2.events["R-S3"] = []release.Event{{
+		OrderID: "R-S3", Action: "start", Actor: "wang@example.com",
+		Detail: map[string]any{"before": map[string]any{"solo.chartVersion.main": "0.9.0"}},
+	}}
+	rec = relReq(t, s2, "POST", "/api/v1/releases/R-S3/rollback", "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("单侧 rollback 应 202：%d %s", rec.Code, rec.Body.String())
+	}
+	s2.releaseWG.Wait()
+	if got := f2.orders["R-S3"].State; got != release.StateRolledBack {
+		t.Fatalf("单侧回滚后应 rolled_back，实际 %s", got)
+	}
+	if len(gw2.committed) != 1 {
+		t.Fatalf("回滚应 1 个 commit，实际 %d", len(gw2.committed))
+	}
+	if sets := gw2.committed[0].sets; len(sets) != 1 || sets["solo.chartVersion.main"] != "0.9.0" {
+		t.Fatalf("单侧回滚只应恢复 main key：%v", sets)
+	}
+	if gw2.committed[0].msg != "rollback(solo): main 0.9.0 (R-S3)" {
+		t.Fatalf("单侧回滚 message 不对：%s", gw2.committed[0].msg)
+	}
+	if len(ar2.synced) != 1 || ar2.synced[0] != "test-solo" {
+		t.Fatalf("单侧回滚只该 sync 主侧：%v", ar2.synced)
+	}
+}
+
+// 单侧应用 delivery/sides：next 返回空对象（不读 next key、不查 next 应用）。
+func TestDeliverySidesSingleSide(t *testing.T) {
+	t.Setenv("RELEASE_GITOPS_TOKEN", "env-secret")
+	s, f := newRelServer(t, []string{authz.ReleaseRead, authz.ReleaseAdmin}, nil)
+	seedSingleSideApp(f)
+	gw := &fakeGitWriter{values: map[string]string{"solo.chartVersion.main": "1.0.0"}}
+	ar := &fakeArgo{apps: map[string]*release.ArgoAppStatus{
+		"test-solo": {SyncStatus: "Synced", HealthStatus: "Healthy", Revision: "1.0.0"},
+	}}
+	s.gitWriter = gw
+	s.argoClient = ar
+	rec := relReq(t, s, "GET", "/api/v1/delivery/sides?app=solo", "")
+	if rec.Code != 200 {
+		t.Fatalf("应 200：%d %s", rec.Code, rec.Body.String())
+	}
+	comps := decodeBody(t, rec)["components"].([]any)
+	if len(comps) != 1 {
+		t.Fatalf("应 1 个组件：%s", rec.Body.String())
+	}
+	c := comps[0].(map[string]any)
+	next := c["next"].(map[string]any)
+	main := c["main"].(map[string]any)
+	if len(next) != 0 {
+		t.Fatalf("单侧 next 应为空对象：%v", next)
+	}
+	if main["key"] != "solo.chartVersion.main" || main["target"] != "1.0.0" || main["synced"] != "1.0.0" {
+		t.Fatalf("单侧 main 不对：%v", main)
+	}
+}

@@ -133,3 +133,47 @@ func TestFilterScannedByApp(t *testing.T) {
 		t.Fatal("ScannedAppID 取顶层 key 不对")
 	}
 }
+
+// 单侧应用（ADR 0008）：values 里 chartVersion 只有 main 键 → NextKey 留空。
+func TestScanComponentsSingleSideNoNextKey(t *testing.T) {
+	src := `authsphere:
+  chartVersion:
+    main:
+      server: "0.3.2"
+      web: "0.3.2"
+`
+	res, err := ScanComponents([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.VersionModeHint != VersionModeLocked {
+		t.Fatalf("hint 应为 locked：%s", res.VersionModeHint)
+	}
+	if len(res.Components) != 2 {
+		t.Fatalf("应 2 个组件：%+v", res.Components)
+	}
+	for _, c := range res.Components {
+		if c.NextKey != "" {
+			t.Fatalf("无 next 键应 NextKey 留空：%+v", c)
+		}
+		if c.MainKey == "" {
+			t.Fatalf("MainKey 应有值：%+v", c)
+		}
+	}
+	// 单侧单组件（标量 main）
+	res, err = ScanComponents([]byte("solo:\n  chartVersion:\n    main: 1.0.0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Components) != 1 || res.Components[0].NextKey != "" || res.Components[0].MainKey != "solo.chartVersion.main" {
+		t.Fatalf("单侧单组件扫描不对：%+v", res.Components)
+	}
+	// 只有 next 键没有 main 键（不完整）：也不能凭空造 MainKey
+	res, err = ScanComponents([]byte("solo:\n  chartVersion:\n    next: 1.0.0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Components) != 1 || res.Components[0].NextKey != "solo.chartVersion.next" || res.Components[0].MainKey != "" {
+		t.Fatalf("只有 next 键扫描不对：%+v", res.Components)
+	}
+}

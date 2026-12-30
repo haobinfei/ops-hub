@@ -24,6 +24,9 @@ package release
 // 关键语义：
 //   - 只有 approved → promoting_next（start）与回滚（rollback）会写 gitops；
 //     observing → promoting_main（release）**不写 git**，只调一次 sync。
+//   - 单侧应用（无 next 侧，ADR 0008）没有 promoting_next / observing 两段：
+//     start 直接到 promoting_main（StartState(true)），收敛即 succeeded；
+//     失败只能 retry_main / rollback，回滚只 sync 主侧。
 //   - succeeded → rolling_back 允许（先校验本单仍是该组 key 的最新写入者，否则 409）。
 //   - failed 之后只能 retry（按 current_leg 回到 promoting_next / promoting_main）或 rollback。
 //   - 并发锁：同一应用同一时刻只允许一张单处于 RunningStates（见 store 的部分唯一索引）。
@@ -97,6 +100,19 @@ var transitions = map[[2]string]string{
 func NextState(from, action string) (string, bool) {
 	to, ok := transitions[[2]string{from, action}]
 	return to, ok
+}
+
+// StartState 返回 approved + start 的目标状态：
+//   - 两侧应用（有 next 侧）：promoting_next，先升小流量侧、观察、放行后主侧；
+//   - 单侧应用（无 next 侧，ADR 0008）：promoting_main，一次 commit 只写 main key + 一次 sync 主侧，
+//     不经过 promoting_next / observing（没有可观察的小流量侧）。
+//
+// 迁移白名单仍由 NextState(approved, start) 把关；本函数只决定 start 落到哪一侧。
+func StartState(singleSide bool) string {
+	if singleSide {
+		return StatePromotingMain
+	}
+	return StatePromotingNext
 }
 
 // RunningStates 是占并发锁（同一应用同时只允许一张）的状态集合。

@@ -40,6 +40,13 @@ const stateCls = computed(() => STATE_CLS[state.value] || 'idle');
 const commit7 = computed(() => (order.value.commitSha || '').slice(0, 7));
 const rollback7 = computed(() => (order.value.rollbackCommit || '').slice(0, 7));
 const verTxt = computed(() => order.value.versionLabel || '—');
+// 单侧应用（无 next 侧，ADR 0008）：side 两字段空 → 流程 approved → promoting_main → succeeded，
+// 界面只画主侧一段：不显示小流量侧、观察窗、L4 判据。
+const singleSide = computed(() => {
+  const a = app.value;
+  if (!a || a.versionMode === 'independent') return false;
+  return !(a.sides?.next?.key || a.sides?.next?.argoApp);
+});
 // 后端时间串是 'YYYY-MM-DD HH:MM'（UTC，DB 会话时区）；显式按 UTC 解析，避免和本地时区混
 function parseUTC(s) {
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(s || '');
@@ -109,6 +116,12 @@ const releaseHint = computed(() => {
 });
 const stepText = computed(() => {
   const s = state.value;
+  if (singleSide.value) {
+    // 单侧：2 步（建单 / 主侧发布）
+    if (['succeeded', 'failed', 'rolled_back'].includes(s)) return '第 2 / 2 步';
+    if (['promoting_main', 'rolling_back', 'cancelled'].includes(s)) return '第 2 / 2 步';
+    return '第 1 / 2 步';
+  }
   if (['succeeded', 'failed', 'rolled_back'].includes(s)) return '第 4 / 4 步';
   if (s === 'observing') return '第 3 / 4 步';
   if (['promoting_next', 'promoting_main', 'rolling_back', 'cancelled'].includes(s)) return '第 2 / 4 步';
@@ -119,6 +132,17 @@ const stepText = computed(() => {
 function nodeCls(n) {
   const s = state.value;
   const leg = order.value.currentLeg || 'next';
+  if (singleSide.value) {
+    // 单侧：只有两步（1 建单 / 2 主侧发布）
+    if (s === 'draft' || s === 'pending_approval' || s === 'cancelled') return n === 1 ? 'cur' : 'todo';
+    if (s === 'approved') return n === 1 ? 'done' : n === 2 ? 'cur' : 'todo';
+    if (s === 'promoting_main') return n === 1 ? 'done' : n === 2 ? 'cur' : 'todo';
+    if (s === 'succeeded') return 'done';
+    if (s === 'failed') return n === 1 ? 'done' : n === 2 ? 'cur' : 'done';
+    if (s === 'rolling_back') return n === 2 ? 'cur' : 'done';
+    if (s === 'rolled_back') return n === 1 ? 'done' : 'todo';
+    return 'todo';
+  }
   if (s === 'draft' || s === 'pending_approval' || s === 'cancelled') return n === 1 ? 'cur' : 'todo';
   if (s === 'approved') return n === 1 ? 'done' : n === 2 ? 'cur' : 'todo';
   if (s === 'promoting_next') return n === 1 ? 'done' : n === 2 ? 'cur' : 'todo';
@@ -139,6 +163,16 @@ const n1Pill = computed(() => {
 });
 const n2Pill = computed(() => {
   const s = state.value;
+  if (singleSide.value) {
+    if (['draft', 'pending_approval'].includes(s)) return ['idle', '未开始'];
+    if (s === 'approved') return ['idle', '待开始'];
+    if (s === 'promoting_main') return ['run', '执行中'];
+    if (s === 'failed') return ['bad', '失败'];
+    if (s === 'rolling_back') return ['warn', '回滚中'];
+    if (s === 'rolled_back') return ['idle', '已回滚'];
+    if (s === 'cancelled') return ['idle', '未开始'];
+    return ['ok', '已同步'];
+  }
   if (['draft', 'pending_approval'].includes(s)) return ['idle', '未开始'];
   if (s === 'approved') return ['idle', '待开始'];
   if (s === 'promoting_next') return ['run', '执行中'];
@@ -177,13 +211,18 @@ const EV_META = {
   retry_next: ['重试（next）· 执行器', 'brand'], retry_main: ['重试（main）· 执行器', 'brand'],
   rollback: ['回滚 · 执行器', 'warn'], rollback_done: ['回滚完成 · 系统', 'ok'], fail: ['执行失败 · 系统', 'bad'],
 };
-function evMeta(a) { return EV_META[a] || [a, 'brand']; }
+function evMeta(a) {
+  if (a === 'start' && singleSide.value) return ['发布主侧 · 执行器', 'brand'];
+  return EV_META[a] || [a, 'brand'];
+}
 function evTitle(e) { return `${evMeta(e.action)[0]}${e.actor ? ' · ' + e.actor : ''}`; }
 function evSub(e) {
   if (e.comment) return e.comment;
   switch (e.action) {
     case 'create': return `锁定版本组合 ${verTxt.value}`;
-    case 'start': return `一次 commit ${commit7.value ? '…' : ''} 写两侧 key（next+main）并 push`;
+    case 'start': return singleSide.value
+      ? `一次 commit ${commit7.value ? '…' : ''} 写主侧 key（main）并 push`
+      : `一次 commit ${commit7.value ? '…' : ''} 写两侧 key（next+main）并 push`;
     case 'next_converged': return `sync 小流量侧 → 收敛（Synced / Healthy）· revision ${verTxt.value}`;
     case 'release': return '放行 → 调 sync 主侧（不新 commit）';
     case 'main_converged': return `sync 主侧 → 收敛（Synced / Healthy）· revision ${verTxt.value}`;
@@ -219,10 +258,12 @@ const sideRows = computed(() => {
       id: `${c.component}-main`, label: '主侧', comp: c.component, app: c.main.argoApp || '—',
       ver: c.main.synced || c.main.target || '—', target: c.main.target || '', weight: '90%',
     });
-    rows.push({
-      id: `${c.component}-next`, label: '小流量侧', comp: c.component, app: c.next.argoApp || '—',
-      ver: c.next.synced || c.next.target || '—', target: c.next.target || '', weight: '10%',
-    });
+    if (c.next.key || c.next.argoApp) {
+      rows.push({
+        id: `${c.component}-next`, label: '小流量侧', comp: c.component, app: c.next.argoApp || '—',
+        ver: c.next.synced || c.next.target || '—', target: c.next.target || '', weight: '10%',
+      });
+    }
   }
   return rows;
 });
@@ -285,39 +326,41 @@ function doAct(name, payload) {
             </div>
             <div class="ch-arrow">→</div>
             <div class="ch-node" :class="nodeCls(2)">
-              <div class="ch-k">2 · 升小流量侧</div>
-              <div class="ch-v">next → {{ verTxt }}</div>
+              <div class="ch-k">{{ singleSide ? '2 · 发布主侧' : '2 · 升小流量侧' }}</div>
+              <div class="ch-v">{{ singleSide ? `main → ${verTxt}` : `next → ${verTxt}` }}</div>
               <div class="ch-d">
                 <template v-if="['draft', 'pending_approval', 'approved', 'cancelled'].includes(state)">未发起</template>
                 <template v-else>
-                  一次 commit <code class="mono">{{ commit7 || '—' }}</code>（next+main）<br />
-                  sync <code class="mono">{{ nextApp }}</code>
+                  一次 commit <code class="mono">{{ commit7 || '—' }}</code>（{{ singleSide ? 'main' : 'next+main' }}）<br />
+                  sync <code class="mono">{{ singleSide ? mainApp : nextApp }}</code>
                 </template>
               </div>
               <div class="ch-b"><span class="pill" :class="n2Pill[0]">{{ n2Pill[1] }}</span></div>
             </div>
-            <div class="ch-arrow">→</div>
-            <div class="ch-node" :class="nodeCls(3)">
-              <div class="ch-k">3 · 观察窗</div>
-              <div class="ch-v">{{ obsLeftTxt }}</div>
-              <div class="ch-d">
-                <div class="win" :class="{ over: obsOver }"><i :style="{ width: obsPct + '%' }"></i></div>
-                ≥ 30 分钟 · 到点后可放行<br /><span class="tiny">截止 {{ order.observingUntil || '—' }} · 判据：{{ order.verdict || '未判' }}</span>
+            <template v-if="!singleSide">
+              <div class="ch-arrow">→</div>
+              <div class="ch-node" :class="nodeCls(3)">
+                <div class="ch-k">3 · 观察窗</div>
+                <div class="ch-v">{{ obsLeftTxt }}</div>
+                <div class="ch-d">
+                  <div class="win" :class="{ over: obsOver }"><i :style="{ width: obsPct + '%' }"></i></div>
+                  ≥ 30 分钟 · 到点后可放行<br /><span class="tiny">截止 {{ order.observingUntil || '—' }} · 判据：{{ order.verdict || '未判' }}</span>
+                </div>
+                <div class="ch-b"><span class="pill" :class="n3Pill[0]">{{ n3Pill[1] }}</span></div>
               </div>
-              <div class="ch-b"><span class="pill" :class="n3Pill[0]">{{ n3Pill[1] }}</span></div>
-            </div>
-            <div class="ch-arrow">→</div>
-            <div class="ch-node" :class="nodeCls(4)">
-              <div class="ch-k">4 · 放行升主侧</div>
-              <div class="ch-v">main → {{ verTxt }}</div>
-              <div class="ch-d">人工放行 · 唯一闸门 · 调 sync 主侧（不新 commit）<br /><code class="mono">{{ mainApp }}</code></div>
-              <div class="ch-b"><span class="pill" :class="n4Pill[0]">{{ n4Pill[1] }}</span></div>
-            </div>
+              <div class="ch-arrow">→</div>
+              <div class="ch-node" :class="nodeCls(4)">
+                <div class="ch-k">4 · 放行升主侧</div>
+                <div class="ch-v">main → {{ verTxt }}</div>
+                <div class="ch-d">人工放行 · 唯一闸门 · 调 sync 主侧（不新 commit）<br /><code class="mono">{{ mainApp }}</code></div>
+                <div class="ch-b"><span class="pill" :class="n4Pill[0]">{{ n4Pill[1] }}</span></div>
+              </div>
+            </template>
           </div>
         </div>
 
-        <!-- 准出判据 L4 -->
-        <div class="card" style="margin-top: 14px">
+        <!-- 准出判据 L4（单侧应用没有观察窗/判据） -->
+        <div v-if="!singleSide" class="card" style="margin-top: 14px">
           <div class="sec"><h2>准出判据（L4）</h2><span class="tiny">只读平台告警规则状态，平台不比阈值</span></div>
           <div class="crit">
             <span class="c-n" :class="verdictCls"></span>
@@ -398,7 +441,7 @@ function doAct(name, payload) {
 
             <template v-else-if="state === 'approved'">
               <div class="approve">
-                <div class="a-b"><b>开始发布</b><span>一次 commit 写 next+main 两侧 key → sync 小流量侧</span></div>
+                <div class="a-b"><b>开始发布</b><span>{{ singleSide ? '一次 commit 只写 main key → sync 主侧（无小流量侧/观察窗）' : '一次 commit 写 next+main 两侧 key → sync 小流量侧' }}</span></div>
                 <button v-if="caps.create" class="btn" :disabled="busy" @click="doAct('start')">开始</button>
               </div>
               <div class="foot">
@@ -441,11 +484,11 @@ function doAct(name, payload) {
               <div class="approve neutral">
                 <div class="a-b">
                   <b>{{ state === 'succeeded' ? '已成功' : state === 'promoting_main' ? '等待主侧收敛' : '回滚中' }}</b>
-                  <span>{{ state === 'succeeded' ? '本单已完成：next 与 main 两侧均已同步到目标版本' : '等待 Argo CD 收敛 / 回滚完成' }}</span>
+                  <span>{{ state === 'succeeded' ? (singleSide ? '本单已完成：主侧已同步到目标版本' : '本单已完成：next 与 main 两侧均已同步到目标版本') : '等待 Argo CD 收敛 / 回滚完成' }}</span>
                 </div>
               </div>
               <div v-if="state === 'succeeded' && caps.rollback" class="foot">
-                <button class="btn danger sm" :disabled="busy" @click="doAct('rollback')">回滚本次发布（两侧都退）</button>
+                <button class="btn danger sm" :disabled="busy" @click="doAct('rollback')">{{ singleSide ? '回滚本次发布（主侧）' : '回滚本次发布（两侧都退）' }}</button>
               </div>
             </template>
 
@@ -455,7 +498,7 @@ function doAct(name, payload) {
 
         <!-- 两侧当前 -->
         <div class="card" style="margin-top: 14px">
-          <div class="sec"><h2>两侧当前</h2></div>
+          <div class="sec"><h2>{{ singleSide ? '主侧当前' : '两侧当前' }}</h2></div>
           <div style="padding: 6px 16px 14px">
             <div v-if="!sideRows.length" class="tiny">两侧版本暂不可用（读 gitops / Argo CD 失败或未连接）</div>
             <table v-else class="sides-t">

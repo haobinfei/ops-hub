@@ -27,14 +27,33 @@ func NeedsComponentTemplate(componentCount int) bool { return componentCount > 1
 
 // CommitMessage 是 v0.11 发布单唯一一次 commit 的 message（一次写两侧 key）。
 // 例：release(serving): next+main 0.8.0 (R-1042)
+// 单侧应用（无 next 侧，ADR 0008）只写 main key，message 用 main：
+// release(authsphere): main 0.3.2 (R-1042)
 func CommitMessage(appID, version, orderID string) string {
 	return fmt.Sprintf("release(%s): next+main %s (%s)", appID, version, orderID)
 }
 
+// CommitMessageForSide 按是否单侧选择 message 的侧词（next+main / main）。
+func CommitMessageForSide(singleSide bool, appID, version, orderID string) string {
+	if singleSide {
+		return fmt.Sprintf("release(%s): main %s (%s)", appID, version, orderID)
+	}
+	return CommitMessage(appID, version, orderID)
+}
+
 // RollbackMessage 是回滚 commit 的 message（一次恢复本单写过的 key）。
 // 例：rollback(serving): next+main 0.7.0 (R-1042)
+// 单侧应用：rollback(authsphere): main 0.3.2 (R-1042)
 func RollbackMessage(appID, targetVersion, orderID string) string {
 	return fmt.Sprintf("rollback(%s): next+main %s (%s)", appID, targetVersion, orderID)
+}
+
+// RollbackMessageForSide 按是否单侧选择回滚 message 的侧词（next+main / main）。
+func RollbackMessageForSide(singleSide bool, appID, targetVersion, orderID string) string {
+	if singleSide {
+		return fmt.Sprintf("rollback(%s): main %s (%s)", appID, targetVersion, orderID)
+	}
+	return RollbackMessage(appID, targetVersion, orderID)
 }
 
 // Converged 报告 Argo CD 应用是否已收敛到目标版本（PRD §4 收敛判据）。

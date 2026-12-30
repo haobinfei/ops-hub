@@ -252,6 +252,9 @@ func (s *Server) syncAndWait(ctx context.Context, appName, expected string) (*re
 
 // finishLeg 是 start / release / retry 共用的一段：按侧做（next 要等根 App 渲染；main 不用）→ sync → 收敛
 // → 状态迁移（next 到 observing、main 到 succeeded）；失败把单转 failed 并记录执行失败。
+//
+// 单侧应用（无 next 侧，ADR 0008）：start 直接进 promoting_main，finishLeg 用 leg=main 走 main 分支，
+// 收敛后从 promoting_main 到 succeeded（不经过 observing）。
 func (s *Server) finishLeg(ctx context.Context, order *release.Order, app *release.ReleaseApp, leg, expected string, execID int64) error {
 	argoApp := app.Sides.Next.ArgoApp
 	from := release.StatePromotingNext
@@ -321,6 +324,7 @@ func (s *Server) handleReleaseStart(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "当前状态 "+order.State+" 不允许 start")
 			return
 		}
+		single := release.IsSingleSide(app)
 		sets, err := lockedKeySets(app, order)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -355,14 +359,17 @@ func (s *Server) handleReleaseStart(w http.ResponseWriter, r *http.Request) {
 			msgVer = "整组锁版"
 		}
 		res, err := s.gitWriter.CommitKeys(r.Context(), repo, newsets,
-			release.CommitMessage(app.ID, msgVer, order.ID), id.DisplayName(), id.Email)
+			release.CommitMessageForSide(single, app.ID, msgVer, order.ID), id.DisplayName(), id.Email)
 		if err != nil {
 			logx.Ctx(r.Context()).Error("发布 start 写 gitops 失败", "order", order.ID, "err", err)
 			writeErr(w, http.StatusBadGateway, "写 gitops 失败: "+err.Error())
 			return
 		}
+		// 两侧应用 start 进 promoting_next（先升小流量侧）；单侧应用直接进 promoting_main
+		// （无 next 侧，ADR 0008：一次 commit 只写 main key + 一次 sync 主侧）。
+		to := release.StartState(single)
 		if err := s.relStore.TransitionOrder(r.Context(), release.OrderTransition{
-			OrderID: order.ID, AppID: order.AppID, From: order.State, To: release.StatePromotingNext,
+			OrderID: order.ID, AppID: order.AppID, From: order.State, To: to,
 			Action: release.ActionStart, Actor: id.Email, CommitSHA: res.CommitSHA,
 			Detail: map[string]any{"before": res.Before, "commitBefore": res.BeforeSHA, "keys": keys},
 		}); err != nil {
@@ -373,18 +380,26 @@ func (s *Server) handleReleaseStart(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "更新发布单失败")
 			return
 		}
+		leg, execAction := release.LegNext, "next"
+		if single {
+			leg, execAction = release.LegMain, "main"
+		}
+		execApp := app.Sides.Next.ArgoApp
+		if leg == release.LegMain {
+			execApp = app.Sides.Main.ArgoApp
+		}
 		execID, _ := s.relStore.AddExecution(r.Context(), release.Execution{
-			OrderID: order.ID, Action: "next", CommitBefore: res.BeforeSHA, CommitSHA: res.CommitSHA,
-			ArgoApp: app.Sides.Next.ArgoApp, Status: "running",
+			OrderID: order.ID, Action: execAction, CommitBefore: res.BeforeSHA, CommitSHA: res.CommitSHA,
+			ArgoApp: execApp, Status: "running",
 		})
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "release.order.start", "release_order", order.ID, map[string]any{
-			"commit": res.CommitSHA,
+			"commit": res.CommitSHA, "singleSide": single,
 		})
-		// 写 git + 迁移状态（→ promoting_next）同步完成；等根 App 渲染与 sync 收敛在后台跑。
+		// 写 git + 迁移状态同步完成；等根 App 渲染与 sync 收敛在后台跑（单侧直接走 main 分支）。
 		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
-			return s.finishLeg(ctx, order, app, release.LegNext, releaseOrderTarget(order), execID)
+			return s.finishLeg(ctx, order, app, leg, releaseOrderTarget(order), execID)
 		})
-		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": release.StatePromotingNext, "commitSha": res.CommitSHA})
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": to, "commitSha": res.CommitSHA})
 	})(w, r)
 }
 
@@ -485,12 +500,14 @@ func (s *Server) handleReleaseRollback(w http.ResponseWriter, r *http.Request) {
 		}
 		prevVer := "上一版"
 		if len(order.Components) == 1 {
-			if v := before[app.Sides.Next.Key]; v != "" {
+			// 单侧应用没有 next key（before 里也只有 main key）
+			if v := before[app.Sides.Main.Key]; v != "" {
 				prevVer = v
 			}
 		}
+		single := release.IsSingleSide(app)
 		res, err := s.gitWriter.CommitKeys(r.Context(), repo, sets,
-			release.RollbackMessage(app.ID, prevVer, order.ID), id.DisplayName(), id.Email)
+			release.RollbackMessageForSide(single, app.ID, prevVer, order.ID), id.DisplayName(), id.Email)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, "写 gitops 失败: "+err.Error())
 			return
@@ -507,11 +524,15 @@ func (s *Server) handleReleaseRollback(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "更新发布单失败")
 			return
 		}
-		// 只 sync 已同步过的侧：observing（或 failed@next）只退小流量侧；promoting_main/succeeded/failed@main 两侧
+		// 只 sync 已同步过的侧：observing（或 failed@next）只退小流量侧；promoting_main/succeeded/failed@main 两侧；
+		// 单侧应用没有 next 侧 → 只有主侧（ADR 0008）。
 		sides := []string{release.LegNext}
 		if order.State != release.StateObserving &&
 			!(order.State == release.StateFailed && order.CurrentLeg == release.LegNext) {
 			sides = append(sides, release.LegMain)
+		}
+		if release.IsSingleSide(app) {
+			sides = []string{release.LegMain}
 		}
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "release.order.rollback", "release_order", order.ID, map[string]any{
 			"rollbackCommit": res.CommitSHA,
@@ -566,6 +587,10 @@ func (s *Server) handleReleaseRetry(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		action := release.RetryAction(order.CurrentLeg)
+		// 单侧应用只走主侧 leg（ADR 0008）：失败当前 leg 必是 main
+		if release.IsSingleSide(app) {
+			action = release.ActionRetryMain
+		}
 		to, ok := release.NextState(order.State, action)
 		if !ok {
 			writeErr(w, http.StatusConflict, "当前状态 "+order.State+" 不允许 retry")
@@ -585,7 +610,7 @@ func (s *Server) handleReleaseRetry(w http.ResponseWriter, r *http.Request) {
 		leg := release.LegNext
 		argoApp := app.Sides.Next.ArgoApp
 		execAction := "next"
-		if order.CurrentLeg == release.LegMain {
+		if order.CurrentLeg == release.LegMain || release.IsSingleSide(app) {
 			leg = release.LegMain
 			argoApp = app.Sides.Main.ArgoApp
 			execAction = "main"
