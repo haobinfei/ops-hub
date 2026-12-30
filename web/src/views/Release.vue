@@ -351,11 +351,11 @@ onMounted(async () => { await loadApps(); await loadPage(); });
                 <tr>
                   <th style="width: 90px">单号</th><th style="width: 120px">版本</th><th style="width: 110px">状态</th>
                   <th>当前卡在</th><th style="width: 100px">commit</th>
-                  <th style="width: 130px">建单人</th><th style="width: 150px">更新时间</th><th style="width: 70px"></th>
+                  <th style="width: 130px">建单人</th><th style="width: 150px">更新时间</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="o in orders" :key="o.id">
+                <tr v-for="o in orders" :key="o.id" class="clickable" title="点击查看发布单详情" @click="openOrder(o.id)">
                   <td class="mono">{{ o.id }}</td>
                   <td class="mono">
                     {{ o.versionLabel }}
@@ -368,7 +368,6 @@ onMounted(async () => { await loadApps(); await loadPage(); });
                   <td class="mono dim">{{ o.commitSha ? o.commitSha.slice(0, 7) : '—' }}</td>
                   <td class="tiny">{{ o.createdBy }}</td>
                   <td class="mono dim tiny">{{ o.updatedAt || o.createdAt }}</td>
-                  <td><button class="btn ghost sm" @click="openOrder(o.id)">详情</button></td>
                 </tr>
               </tbody>
             </table>
