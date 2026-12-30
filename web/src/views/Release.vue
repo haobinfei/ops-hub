@@ -13,7 +13,7 @@
  *   - 操作按钮按能力与状态显示（release:create / release:approve / release:rollback / release:admin）；
  *   - 所有表单控件带 id 或 name（Chrome 不对 form field 报 warning）。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import SubNav from '../components/SubNav.vue';
@@ -127,25 +127,44 @@ function stuckAt(o) {
     default: return '—';
   }
 }
+// 执行动作是异步的：写 git / 迁移状态同步完成，sync 等收敛在后台（接口 202 立即返回）。
+// 详情页在当前单处于「执行态」时每 3s 拉一次，直到离开执行态（→ observing / succeeded / failed）。
+const IN_FLIGHT_STATES = new Set(['promoting_next', 'promoting_main', 'rolling_back']);
+let detailPoll = null;
+function stopDetailPoll() {
+  if (detailPoll) { clearTimeout(detailPoll); detailPoll = null; }
+}
+function scheduleDetailPoll(id) {
+  stopDetailPoll();
+  const o = detail.value?.order;
+  if (!o || o.id !== id || !IN_FLIGHT_STATES.has(o.state)) return;
+  detailPoll = setTimeout(async () => {
+    if (!detail.value || detail.value.order.id !== id) return;
+    await openOrder(id);
+    await loadOrders();
+  }, 3000);
+}
 async function openOrder(id) {
   try {
     detail.value = await api.releaseOrder(id);
     // 两侧当前（主侧/小流量侧 的已同步版本）：详情页右栏用
     const appId = detail.value?.app?.id || detail.value?.order?.appId || curApp.value;
-    detailSides.value = null;
+    // 轮询刷新时保留旧数据（同一应用）避免闪烁；切换应用/订单才清空
+    if (!detailSides.value || detailSides.value.app !== appId) detailSides.value = null;
     api.deliverySides(appId).then((d) => {
       if (detail.value && detail.value.order.id === id) detailSides.value = d;
     }).catch(() => {});
   } catch (e) {
     toast(e.message || '读取发布单失败');
   }
+  scheduleDetailPoll(id);
 }
-function closeDetail() { detail.value = null; detailSides.value = null; }
+function closeDetail() { stopDetailPoll(); detail.value = null; detailSides.value = null; }
 
 const OK_MSG = {
   submit: '已提交审批', approve: '已批准', reject: '已驳回', cancel: '已取消',
-  start: '已提交一次 commit（两侧 key）并 sync 小流量侧', release: '已放行并 sync 主侧',
-  rollback: '已提交回滚并 sync 已同步侧', retry: '已重试', judge: '已记录判据',
+  start: '已写入两侧 key，正在等小流量侧收敛…', release: '已放行，正在等主侧收敛…',
+  rollback: '已提交回滚，正在等收敛…', retry: '已重试，正在等收敛…', judge: '已记录判据',
 };
 async function act(action, payload = {}) {
   if (!detail.value) return;
@@ -175,18 +194,21 @@ function openNewOrder() {
   newComps.value = (app?.components || []).map((c) => ({ component: c.id, version: '' }));
   newComment.value = '';
   newOpen.value = true;
-  // 预填最新版本（默认最新，可在输入框里改历史版本）
+  // 预填最新版本（默认最新，可在下拉里改历史版本；只能选已发现的版本）
   api.deliveryVersions(curApp.value).then((d) => {
     versions.value = d.versions || [];
     for (const c of newComps.value) {
-      const best = versions.value.find((v) => v.component === c.component);
+      const best = versionsFor(c.component)[0];
       if (best && !c.version) c.version = best.version;
     }
   }).catch(() => {});
 }
+function versionsFor(component) {
+  return versions.value.filter((v) => v.component === component);
+}
 async function createOrder() {
   if (!newComps.value.length) { toast('应用还没有组件'); return; }
-  if (newComps.value.some((c) => !c.version)) { toast('每个组件都要填版本'); return; }
+  if (newComps.value.some((c) => !c.version)) { toast('每个组件都要选版本'); return; }
   try {
     const o = await api.createReleaseOrder({ app: curApp.value, components: newComps.value, comment: newComment.value });
     toast(`已建单 ${o.id}`);
@@ -266,6 +288,7 @@ async function loadPage() {
 watch([() => page.value.k, curApp], () => { closeDetail(); loadPage(); });
 watch(stateFilter, () => { if (page.value.k === 'list') loadOrders(); });
 onMounted(async () => { await loadApps(); await loadPage(); });
+onBeforeUnmount(stopDetailPoll);
 </script>
 
 <template>
@@ -384,12 +407,13 @@ onMounted(async () => { await loadApps(); await loadPage(); });
             <div v-for="(c, i) in newComps" :key="c.component" class="row2" style="margin-bottom: 6px">
               <div class="fld">
                 <label :for="`rel-new-comp-${i}`">组件 {{ c.component }} 版本</label>
-                <input :id="`rel-new-comp-${i}`" v-model="c.version" list="rel-version-list" placeholder="0.8.0" />
+                <!-- 只能从版本发现器已发现的版本里选（不允许手输：不存在的版本会让 start 后 sync 永不收敛） -->
+                <select :id="`rel-new-comp-${i}`" v-model="c.version">
+                  <option v-if="!versionsFor(c.component).length" value="" disabled>暂无已发现版本，先到「可用版本」页点「立即检查」</option>
+                  <option v-for="v in versionsFor(c.component)" :key="v.version" :value="v.version">{{ v.version }}</option>
+                </select>
               </div>
             </div>
-            <datalist id="rel-version-list">
-              <option v-for="v in versions" :key="v.component + '|' + v.version" :value="v.version">{{ v.component }}</option>
-            </datalist>
             <div class="fld">
               <label for="rel-new-comment">备注</label>
               <input id="rel-new-comment" v-model="newComment" placeholder="如：修复订单超时" />

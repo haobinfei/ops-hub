@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/haobinfei/ops-hub/internal/core/authz"
 	"github.com/haobinfei/ops-hub/internal/core/release"
@@ -40,6 +41,9 @@ type releaseStore interface {
 	UpsertVersions(ctx context.Context, appID, component string, vs []release.Version) (int, error)
 	HasRunningOrder(ctx context.Context, appID string) (bool, error)
 	ListOrders(ctx context.Context, appID, state string) ([]release.Order, error)
+	// ListStaleRunningOrders 返回占并发锁的运行态（promoting_next/promoting_main/rolling_back）
+	// 且 updated_at 早于 cutoff 的单（僵死单兜底扫描用）。
+	ListStaleRunningOrders(ctx context.Context, cutoff time.Time) ([]release.Order, error)
 	GetOrder(ctx context.Context, id, appID string) (*release.Order, error)
 	CreateOrder(ctx context.Context, o release.Order) error
 	TransitionOrder(ctx context.Context, t release.OrderTransition) error
@@ -512,6 +516,19 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		for _, c := range app.Components {
 			known[c.ID] = true
 		}
+		// 版本只允许选「版本发现器已发现的」（PRD §2A.5：逐组件选版本，默认最新、可选历史）。
+		// 手填一个 chart 仓库里不存在的版本，start 会把 gitops key 写成它，Argo CD sync
+		// 永远收敛不了，发布单卡死在 promoting_next（issue #5 演练暴露，2026-12-30）。
+		versions, err := s.relStore.ListVersions(r.Context(), app.ID)
+		if err != nil {
+			logx.Ctx(r.Context()).Error("读取可用版本失败", "err", err)
+			writeErr(w, http.StatusInternalServerError, "读取可用版本失败")
+			return
+		}
+		avail := make(map[string]string, len(versions)) // component+\x00+version → digest
+		for _, v := range versions {
+			avail[v.Component+"\x00"+v.Version] = v.Digest
+		}
 		comps := make([]release.OrderComponent, 0, len(body.Components))
 		for _, c := range body.Components {
 			cid := strings.TrimSpace(c.Component)
@@ -524,7 +541,12 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, "组件不在该发布应用里："+cid)
 				return
 			}
-			comps = append(comps, release.OrderComponent{Component: cid, Version: ver})
+			digest, ok := avail[cid+"\x00"+ver]
+			if !ok {
+				writeErr(w, http.StatusBadRequest, "组件 "+cid+" 的版本 "+ver+" 不在可用版本里（只能选版本发现器已发现的版本，到「可用版本」页点「立即检查」）")
+				return
+			}
+			comps = append(comps, release.OrderComponent{Component: cid, Version: ver, Digest: digest})
 		}
 		label := comps[0].Version
 		if len(comps) > 1 {

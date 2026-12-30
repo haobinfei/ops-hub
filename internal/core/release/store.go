@@ -334,6 +334,29 @@ func (s *Store) ListOrders(ctx context.Context, appID, state string) ([]Order, e
 	return out, rows.Err()
 }
 
+// ListStaleRunningOrders 返回占并发锁的运行态（promoting_next/promoting_main/rolling_back）
+// 且 updated_at 早于 cutoff 的单（僵死单兜底扫描用）。
+// 不含 observing —— 观察窗本来就要等 30 分钟、到点由人判据，不是僵死。
+func (s *Store) ListStaleRunningOrders(ctx context.Context, cutoff time.Time) ([]Order, error) {
+	q := `SELECT ` + orderCols + ` FROM release_orders
+		WHERE state IN ('promoting_next','promoting_main','rolling_back') AND updated_at < $1
+		ORDER BY updated_at`
+	rows, err := s.pool.Query(ctx, q, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Order{}
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *o)
+	}
+	return out, rows.Err()
+}
+
 // GetOrder 按 id 取单；appID 非空时校验归属（不一致按不存在处理，不泄露存在性）。
 func (s *Store) GetOrder(ctx context.Context, id, appID string) (*Order, error) {
 	row := s.pool.QueryRow(ctx, `SELECT `+orderCols+` FROM release_orders
