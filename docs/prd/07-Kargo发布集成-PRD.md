@@ -404,7 +404,7 @@ draft ──submit──▶ pending_approval ──approve──▶ approved
 | DELETE | `/api/v1/release-apps/{id}` | `release:admin` | 归档（软删：`enabled=false`；有未结束单时拒绝） |
 | POST | `/api/v1/release-apps/check` | `release:admin` | **落地检查**：body 为应用定义草稿，实时查「仓库可读 + 两侧 key 存在 + Argo CD 应用存在 + 注解」，返回逐项 `ok/warn/bad` |
 | POST | `/api/v1/release-apps/repo-files` | `release:admin` | **连接仓库**：body `{repo:{url, branch, auth}}`（`auth` 可带一次性明文或已保存凭据引用）；只读探测 `repoURL@branch` 连通性 + 按过滤规则解析出候选生效文件列表（v0.10：递归 `*.yaml`/`*.yml`、排除 `.git/` `templates/` `charts/`、只留含 `chartVersion` 键、路径含 `secret`/`credential` 不列、上限 200；v0.13：单文件 ≤ 1MB、超大的跳过并记 `skipped`、整体解析超时 15s）；成功返回 `{connected:true, files:[<相对仓库根路径>], skipped:[{path,reason}], defaultBranch}`；失败返回 `reason: 凭据缺失｜凭据不可解密（主密钥缺失）｜凭据无效(401)｜仓库不存在｜分支不存在`。不写库 |
-| POST | `/api/v1/release-apps/scan` | `release:admin` | **从仓库读取组件**：body `{repo:{url, branch, file, auth}, id}`，`file` 必须是 `repo-files` 返回过的路径；只读所选生效文件（读 `<file>` 的 `chartVersion` 结构）+ Argo CD 注解，返回组件草稿（components / 两侧 key / Argo CD 应用名 / 推断的 versionMode），不写库 |
+| POST | `/api/v1/release-apps/scan` | `release:admin` | **从仓库读取组件**：body `{repo:{url, branch, file, auth}, id}`，`file` 必须是 `repo-files` 返回过的路径；只读所选生效文件（读 `<file>` 的 `chartVersion` 结构）+ Argo CD 注解，返回组件草稿（components / 两侧 key / Argo CD 应用名 / 推断的 versionMode），不写库。**带 `id` 时只保留顶层 key == app id 的 chartVersion 结构**（文件里只发现别的应用如 serving → 400 说明，不把别的应用的组件返回给新应用） |
 
 > 按 id 的入口（详情 / 各 action）**不走 `?app=`**：单号全局唯一，`load` 时校验 `app_id` 与当前身份可见范围一致，不一致返回 `ErrNotFound`（与不存在同形，不泄露「存在但不归你」）。
 

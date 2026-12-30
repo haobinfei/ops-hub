@@ -225,6 +225,24 @@ func (s *Server) handleReleaseScan(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "生效文件解析失败")
 			return
 		}
+		// 按 app id 过滤：生效文件里可能有别的应用的 chartVersion 结构（gitops values.yaml 里
+		// 只有 serving），不能把它当成新建应用（如 authsphere）的组件返回。不匹配 → 400 说清楚。
+		if appID := strings.TrimSpace(body.ID); appID != "" && len(res.Components) > 0 {
+			filtered := release.FilterScannedByApp(res.Components, appID)
+			if len(filtered) == 0 {
+				ids := []string{}
+				seen := map[string]bool{}
+				for _, c := range res.Components {
+					if id := release.ScannedAppID(c); id != "" && !seen[id] {
+						seen[id] = true
+						ids = append(ids, id)
+					}
+				}
+				writeErr(w, http.StatusBadRequest, "生效文件里没有 app id 为 "+appID+" 的 chartVersion 结构（文件里发现的是："+strings.Join(ids, ", ")+"）")
+				return
+			}
+			res.Components = filtered
+		}
 		writeJSON(w, http.StatusOK, res)
 	})(w, r)
 }

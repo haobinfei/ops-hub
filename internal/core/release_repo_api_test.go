@@ -149,6 +149,14 @@ func TestReleaseScanFromEffectiveFile(t *testing.T) {
 		t.Fatalf("hint 应为 locked：%v", resp["versionModeHint"])
 	}
 
+	// 应用 id 与文件里的 chartVersion 结构不匹配（authsphere vs serving）→ 400，
+	// 不能把 serving 的组件当成 authsphere 的返回（2026-12-30 用户反馈）
+	rec = relReq(t, s, "POST", "/api/v1/release-apps/scan",
+		`{"repo":{"url":"github.com/x/gitops","branch":"master","file":"values.yaml","auth":{"mode":"ssh","secret":"K"}},"id":"authsphere"}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "没有 app id 为 authsphere") || !strings.Contains(rec.Body.String(), "serving") {
+		t.Fatalf("id 不匹配应 400 并说明文件里发现的是 serving：%d %s", rec.Code, rec.Body.String())
+	}
+
 	// 生效文件不在候选列表（values-secrets.yaml 含 secret 被过滤）→ 400
 	rec = relReq(t, s, "POST", "/api/v1/release-apps/scan",
 		`{"repo":{"url":"github.com/x/gitops","branch":"master","file":"values-secrets.yaml","auth":{"mode":"ssh","secret":"K"}}}`)

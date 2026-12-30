@@ -107,3 +107,29 @@ func TestSideKeyTemplate(t *testing.T) {
 		t.Fatalf("单组件不应模板化：%s", got)
 	}
 }
+
+func TestFilterScannedByApp(t *testing.T) {
+	comps := []ScannedComponent{
+		{ID: "serving", NextKey: "serving.chartVersion.next", MainKey: "serving.chartVersion.main"},
+		{ID: "api", NextKey: "zhulong.chartVersion.next.api", MainKey: "zhulong.chartVersion.main.api"},
+		{ID: "a", NextKey: "platform.a.chartVersion.next", MainKey: "platform.a.chartVersion.main"},
+	}
+	if got := FilterScannedByApp(comps, ""); len(got) != 3 {
+		t.Fatalf("appID 为空应原样返回：%+v", got)
+	}
+	if got := FilterScannedByApp(comps, "serving"); len(got) != 1 || got[0].ID != "serving" {
+		t.Fatalf("应只留 serving：%+v", got)
+	}
+	if got := FilterScannedByApp(comps, "zhulong"); len(got) != 1 || got[0].ID != "api" {
+		t.Fatalf("应只留 zhulong 的组件：%+v", got)
+	}
+	if got := FilterScannedByApp(comps, "platform"); len(got) != 1 || got[0].ID != "a" {
+		t.Fatalf("应只留 platform.a：%+v", got)
+	}
+	if got := FilterScannedByApp(comps, "authsphere"); len(got) != 0 {
+		t.Fatalf("authsphere 不应匹配任何组件：%+v", got)
+	}
+	if ScannedAppID(comps[0]) != "serving" || ScannedAppID(comps[1]) != "zhulong" || ScannedAppID(comps[2]) != "platform" {
+		t.Fatal("ScannedAppID 取顶层 key 不对")
+	}
+}
