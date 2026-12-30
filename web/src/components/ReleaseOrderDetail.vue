@@ -253,7 +253,7 @@ function doAct(name, payload) {
 
         <!-- 准出判据 L4 -->
         <div class="card" style="margin-top: 14px">
-          <div class="sec"><h2>准出判据（L4）</h2><span class="tiny">只读夜莺规则状态，平台不比阈值</span></div>
+          <div class="sec"><h2>准出判据（L4）</h2><span class="tiny">只读平台告警规则状态，平台不比阈值</span></div>
           <div class="crit">
             <span class="c-n" :class="verdictCls"></span>
             <span class="c-t">L4 准出判据</span>
@@ -262,7 +262,7 @@ function doAct(name, payload) {
           <div class="note" :class="order.verdict === 'PASS' ? 'ok' : order.verdict === 'FAIL' ? 'danger' : 'warn'" style="margin: 10px 16px 14px">
             {{ verdictNote }}
             <template v-if="order.verdict === 'INCONCLUSIVE'">；样本不足不算通过（10% 流量下样本涨得慢）</template>
-            <div class="tiny" style="margin-top: 4px">自动读夜莺规则状态与样本量待接入 —— 当前由审批人在右侧按钮人工记录判定。</div>
+            <div class="tiny" style="margin-top: 4px">自动读平台告警规则状态与样本量待接入 —— 当前由审批人在右侧按钮人工记录判定。</div>
           </div>
         </div>
 

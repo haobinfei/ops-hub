@@ -25,14 +25,14 @@
 | 晋级写入（改生效版本） | **ops-hub 执行器** | **一次发布 = 一次 commit**：同时写 `serving.chartVersion.next` 与 `serving.chartVersion.main` → push（两侧 key 同一次提交，commit sha 记入 `release_executions`）；「什么时候生效」交给下面的两次 sync（替代 Kargo Promotion） |
 | 部署收敛（Sync） | Argo CD | **业务两侧 Application 关闭自动同步**（去掉 `syncPolicy.automated`，v0.11）；ops-hub 持写 token 调 `POST /api/v1/applications/{name}/sync`：**先 sync 小流量侧，观察通过并人工放行后再 sync 主侧（两次 sync）**；状态判定仍只读 status。根 `gitops` Application 保持 automated（只负责把 values 渲染成子 Application 的 targetRevision） |
 | 发布单、审批、豁免 | **ops-hub** | 状态机与审批留痕在平台库 |
-| 门禁（L3 建单 / L4 准出） | **ops-hub** | 判据只读夜莺规则状态，不自己比阈值 |
+| 门禁（L3 建单 / L4 准出） | **ops-hub** | 判据只读平台告警规则状态，不自己比阈值 |
 | 页面入口 | **ops-hub** | 业务方只看 ops-hub；Kargo UI 不再是任何流程的必要入口 |
 
 **边界红线**（继承 effi 的架构约束，继续机检）：
 
 1. 平台不调 kube-apiserver；对 Argo CD **只读 status + 仅调 sync**（业务两侧 Application，只在审批闸门之后由执行器触发），**不调 rollback、不删资源、不改 Application 对象**。
 2. 平台**不直接改集群对象**；对 gitops 的写入只走 ops-hub 执行器这一条路径（带 commit 留痕、author 为操作人），不调 Kargo。
-3. 平台代码里不出现指标阈值常量（p99 / 5xx 等），判据读夜莺规则状态。
+3. 平台代码里不出现指标阈值常量（p99 / 5xx 等），判据读平台告警规则状态。
 4. 权重 90/10 是 git 常量，任何代码路径不改它。
 5. 业务 Application 的 `syncPolicy.automated` 必须为空（关闭自动同步，`selfHeal` 随之失效，见 ADR 0007）；根 `gitops` Application 保持 automated。
 
@@ -309,7 +309,7 @@ approved → start：一次 commit 写 serving.chartVersion.{next,main} = 0.8.0�
      └─ 单进入 observing
 ⑦ 观察窗（≥30min）
      └─ 平台并排展示两侧：目标版本（git key）与已同步版本（Argo CD sync.revision）—— 观察期主侧：git 已是 0.8.0、集群仍是 0.7.0
-     └─ Pod 就绪、告警状态、L4 准出判据：读夜莺规则状态 + 样本量 → PASS / FAIL / INCONCLUSIVE
+     └─ Pod 就绪、告警状态、L4 准出判据：读平台告警规则状态 + 样本量 → PASS / FAIL / INCONCLUSIVE
 ⑧ 人工放行（唯一闸门）
      └─ 判据 PASS 且审批人确认 → **不再写 git、不新 commit**：**sync #2** POST /api/v1/applications/test-serving/sync（写 token）
      └─ 等 Argo CD test-serving 收敛（Synced + Healthy + revision=0.8.0）→ 单 succeeded
@@ -362,7 +362,7 @@ draft ──submit──▶ pending_approval ──approve──▶ approved
 | ops-hub 状态 | 平台 / 外部事实 | 怎么判 |
 |---|---|---|
 | `promoting_next` | `release_executions` 最新一条 `action=next, status=running` | 执行器 push 成功（记下 commit sha）→ 调 sync(`test-serving-next`) → 只读轮询：`Synced` + `Healthy` + `sync.revision == 目标版本` |
-| `observing` | 无（平台概念） | 观察窗计时 + 夜莺规则查询 |
+| `observing` | 无（平台概念） | 观察窗计时 + 告警规则状态查询 |
 | `promoting_main` | `release_executions` 最新一条 `action=main` | 只调 sync(`test-serving`)（不写 git）→ 同上的收敛判定 |
 | `succeeded` | next 与 main 已收敛 + 观察窗 PASS | 执行记录成功 + Argo CD Health |
 | `failed` | `release_executions.status=failed` | 记录错误消息（push 被拒 / 收敛超时 / 判据 FAIL） |
@@ -391,7 +391,7 @@ draft ──submit──▶ pending_approval ──approve──▶ approved
 | POST | `/api/v1/releases/{id}/release` | `release:approve` | 放行升 main（唯一闸门）：**只调 sync 主侧（不写 git、不新 commit）**；异步（转 promoting_main 后返回 202） |
 | POST | `/api/v1/releases/{id}/rollback` | `release:rollback` | 回滚：一次回滚 commit 恢复本单写过的 key + sync 已同步过的侧；异步（转 rolling_back 后返回 202） |
 | POST | `/api/v1/releases/{id}/retry` | `release:create` | 重试失败步骤；异步（转 promoting_next / promoting_main 后返回 202） |
-| POST | `/api/v1/releases/{id}/judge` | `release:approve` | **重判 L4**（观察窗到点判 `INCONCLUSIVE` 时用）：重读夜莺规则状态 + 样本量，写 `verdict` + 事件；PASS 才允许放行，FAIL 只可回滚 |
+| POST | `/api/v1/releases/{id}/judge` | `release:approve` | **重判 L4**（观察窗到点判 `INCONCLUSIVE` 时用）：重读平台告警规则状态 + 样本量，写 `verdict` + 事件；PASS 才允许放行，FAIL 只可回滚 |
 | GET | `/api/v1/releases/{id}/events` | `release:read` | 事件流水（谁、何时、做了什么、commit 是哪条） |
 | GET | `/api/v1/delivery/versions?app=` | `release:read` | **可用版本**（发现器结果 + 每组件是否已生效于 next/main，读 gitops） |
 | GET | `/api/v1/delivery/argo-apps` | `release:admin` | **Argo CD Application 列表**（向导「绑定 Argo CD 应用」下拉：`name` / `project` / `namespace` / `releaseUnit`（`platform.io/release-unit` 注解）/ `targetRevision`；`?releaseUnit=` 可按发布单元过滤）。不再手填猜名（猜错运行期 sync 403） |
@@ -614,7 +614,7 @@ CREATE TABLE release_versions (
 | 层 | 做什么 | 执行位置 | 本版落地 |
 |---|---|---|---|
 | L3 发布门禁 | 九条风险规则 + 连接池预算 + 资源余量 | `submit` 时跑 | 从 effi `risk/` 移植算法（结构按 `release_orders.components` 重定义） |
-| L4 准出判据 | 夜莺规则状态 + 样本量 → `PASS/FAIL/INCONCLUSIVE` | 观察窗结束 / 放行前 | 只读规则状态；无阈值常量 |
+| L4 准出判据 | 平台告警规则状态 + 样本量 → `PASS/FAIL/INCONCLUSIVE` | 观察窗结束 / 放行前 | 只读规则状态；无阈值常量 |
 
 `FAIL` 时「放行升 main」置灰；`INCONCLUSIVE` 不算通过（样本量不足）：**单停在 `observing`（不转 `failed`）**，页面给「重判」（`POST /api/v1/releases/{id}/judge`），后台每 5 分钟自动重判，直到 PASS / FAIL；期间可回滚。
 
@@ -714,7 +714,7 @@ CREATE TABLE release_versions (
 |---|---|---|
 | M1 只读 | 版本发现器 + 读 gitops values.yaml 生效值 + Argo CD 只读 client；`/release-apps` + `/delivery/versions` + `/delivery/sides`；发布域「版本」「版本对照」两页；**应用切换器** | 页面显示的版本与 `git show master:values.yaml` / `kubectl get applications` 一致；切换应用后数据跟着变 |
 | M2 发布单 + 审批 | `release_orders/events` 表（含 `app_id`）+ 状态机 + `submit/approve`；L3 门禁移植；**按应用隔离 + 团队可见性** | 能建单、审批不写 git；A 应用的单在 B 应用上下文里看不到 |
-| M3 执行 | **前置**：gitops 仓把业务两侧 Application（`85-test-serving` / `90-serving-next` 及后续接入应用的每一对）的 `syncPolicy.automated` 去掉、根 `gitops` 保持 automated；Argo CD 建本地账号 `ops-hub-release` + 写 token（RBAC 仅 `get`+`sync`）；执行器 git 写入（**一次 commit 写两侧 key**，yaml Node set）；调 sync API 两次（next / main）+ 收敛轮询；观察窗 + 夜莺判据；回滚（回滚 commit + sync 已同步侧） | 一次真实 0.8.0 发布全流程在平台完成，`git log` 里有**一条** `release(serving): next+main 0.8.0 (R-1042)`；`test-serving-next` 与 `test-serving` 各被平台 sync 一次；不调 sync 时集群不会自己变 |
+| M3 执行 | **前置**：gitops 仓把业务两侧 Application（`85-test-serving` / `90-serving-next` 及后续接入应用的每一对）的 `syncPolicy.automated` 去掉、根 `gitops` 保持 automated；Argo CD 建本地账号 `ops-hub-release` + 写 token（RBAC 仅 `get`+`sync`）；执行器 git 写入（**一次 commit 写两侧 key**，yaml Node set）；调 sync API 两次（next / main）+ 收敛轮询；观察窗 + 告警规则判据；回滚（回滚 commit + sync 已同步侧） | 一次真实 0.8.0 发布全流程在平台完成，`git log` 里有**一条** `release(serving): next+main 0.8.0 (R-1042)`；`test-serving-next` 与 `test-serving` 各被平台 sync 一次；不调 sync 时集群不会自己变 |
 | M4 收尾 | `release:approve/rollback` 角色配置；旁路修改对账；gitops 写凭据只留 ops-hub；Kargo 停用收尾（M3 已 `kargoServingCd.enabled: false`；本轮删 101 模板；100-kargo 保留或卸载）；effi deployment 下线 | 发布动作只留 ops-hub 一条路径；gitops 里无 Kargo Stage 参与发布 |
 | M5 多应用接入 + 建应用向导 | `release_apps` 表（含 `repo` jsonb）+ `/api/v1/release-apps` CRUD + `/api/v1/release-apps/scan`（读仓库带出组件）+ `/check`；4 步新建/编辑向导；执行器按应用级仓库写入；接入第 2 个应用（`versionMode: locked` 多组件） | 页面上连接仓库 → 从仓库文件列表选生效文件 → 读组件 → 保存 → 建单 → 发布全程不手改配置；两个应用（可不同 gitops 仓）互不串台 |
 | M6 组件独立晋级 | `versionMode: independent` 支持；每组件独立 key + Argo CD 应用对；按组件聚合判据 | 某组件 FAIL 只挡该组件主侧 |
