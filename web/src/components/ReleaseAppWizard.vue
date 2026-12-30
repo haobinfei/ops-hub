@@ -423,7 +423,6 @@ async function save() {
             <select :id="`rw-comp-type-${i}`" v-model="c.versionSource.type">
               <option value="helm">helm（Nexus chart）</option>
               <option value="image">image（镜像 tag）</option>
-              <option value="git">git（仓库 tag）</option>
             </select></div>
           <div class="fld"><label :for="`rw-comp-chart-${i}`">{{ srcLabel(c) }}</label>
             <input :id="`rw-comp-chart-${i}`" v-model="c.versionSource.chart" :placeholder="srcPlaceholder(c)" /></div>
@@ -437,8 +436,7 @@ async function save() {
         <button class="btn ghost sm" @click="addComponent">＋ 添加组件</button>
         <div class="tiny" style="margin-top: 8px; line-height: 1.6">
           版本源地址填第三列（标签随类型变）：helm 填 Nexus chart 名（匿名读，仓库地址走平台 env RELEASE_HELM_REPO_URL）；
-          image 填 &lt;registry&gt;/&lt;namespace&gt;/&lt;name&gt;（Docker Registry v2 tags/list，私有仓 token 走 RELEASE_REGISTRY_TOKEN）；
-          git 填仓库地址（git ls-remote --tags，非公开仓 token 走 RELEASE_GITHUB_TOKEN）。
+          image 填 &lt;registry&gt;/&lt;namespace&gt;/&lt;name&gt;（Docker Registry v2 tags/list，私有仓 token 走 RELEASE_REGISTRY_TOKEN）。
           发现器每 5m 扫一次，或到「可用版本」页点「立即检查」。
         </div>
       </template>
