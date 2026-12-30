@@ -388,7 +388,7 @@ draft ──submit──▶ pending_approval ──approve──▶ approved
 | POST | `/api/v1/releases/{id}/approve` | `release:approve` | 批准 |
 | POST | `/api/v1/releases/{id}/reject` | `release:approve` | 驳回 |
 | POST | `/api/v1/releases/{id}/start` | `release:create` | 升 next：**一次 commit 写两侧 key**（next+main）+ **调 sync 小流量侧**；**异步**：commit 与转 promoting_next 同步完成，等根 App 渲染 + sync 收敛在后台（返回 202） |
-| POST | `/api/v1/releases/{id}/release` | `release:approve` | 放行升 main（唯一闸门）：**只调 sync 主侧（不写 git、不新 commit）**；异步（转 promoting_main 后返回 202） |
+| POST | `/api/v1/releases/{id}/release` | `release:approve` | 放行升 main（唯一闸门）：**只调 sync 主侧（不写 git、不新 commit）**；异步（转 promoting_main 后返回 202）。闸门：判据 `PASS`；**L4 自动判据未接入前**，verdict 未判且观察窗已到点（`observingUntil` ≤ now）也可由审批人直接放行；`FAIL` / `INCONCLUSIVE` 拒绝（只能重判/回滚） |
 | POST | `/api/v1/releases/{id}/rollback` | `release:rollback` | 回滚：一次回滚 commit 恢复本单写过的 key + sync 已同步过的侧；异步（转 rolling_back 后返回 202） |
 | POST | `/api/v1/releases/{id}/retry` | `release:create` | 重试失败步骤；异步（转 promoting_next / promoting_main 后返回 202） |
 | POST | `/api/v1/releases/{id}/judge` | `release:approve` | **重判 L4**（观察窗到点判 `INCONCLUSIVE` 时用）：重读平台告警规则状态 + 样本量，写 `verdict` + 事件；PASS 才允许放行，FAIL 只可回滚 |
@@ -616,7 +616,7 @@ CREATE TABLE release_versions (
 | L3 发布门禁 | 九条风险规则 + 连接池预算 + 资源余量 | `submit` 时跑 | 从 effi `risk/` 移植算法（结构按 `release_orders.components` 重定义） |
 | L4 准出判据 | 平台告警规则状态 + 样本量 → `PASS/FAIL/INCONCLUSIVE` | 观察窗结束 / 放行前 | 只读规则状态；无阈值常量 |
 
-`FAIL` 时「放行升 main」置灰；`INCONCLUSIVE` 不算通过（样本量不足）：**单停在 `observing`（不转 `failed`）**，页面给「重判」（`POST /api/v1/releases/{id}/judge`），后台每 5 分钟自动重判，直到 PASS / FAIL；期间可回滚。
+`FAIL` 时「放行升 main」置灰；`INCONCLUSIVE` 不算通过（样本量不足）：**单停在 `observing`（不转 `failed`）**，页面给「重判」（`POST /api/v1/releases/{id}/judge`），后台每 5 分钟自动重判，直到 PASS / FAIL；期间可回滚。**L4 自动判据接入前**：观察窗到点（`observingUntil` ≤ now）且 verdict 未判时，审批人可直接点「放行」（verdict 留空，人工确认即闸门）；`FAIL` / `INCONCLUSIVE` 仍置灰。
 
 ---
 

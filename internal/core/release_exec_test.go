@@ -298,6 +298,43 @@ func TestReleaseFlowJudgePassThenReleaseSyncsMainOnly(t *testing.T) {
 	}
 }
 
+// L4 自动判据未接入前：观察窗到点后审批人可直接放行（verdict 留空）；
+// 未到点 409；FAIL / INCONCLUSIVE 即便到点也禁止（只能重判或回滚）。
+func TestReleaseDirectNeedsObserveWindowOrPass(t *testing.T) {
+	s, f, _, ar := newExecTestServer(t) // s.now 固定为 2026-12-29 21:00 UTC
+	ar.apps["test-serving"].TargetRevision = "0.8.0"
+
+	// 观察窗已到点（20:30）、verdict 未判 → 可直接放行（只 sync 主侧）
+	seedOrder(f, "R-60", release.StateObserving)
+	f.orders["R-60"].ObservingUntil = "2026-12-29 20:30"
+	rec := relReq(t, s, "POST", "/api/v1/releases/R-60/release", "")
+	if rec.Code != http.StatusAccepted || decodeBody(t, rec)["state"] != release.StatePromotingMain {
+		t.Fatalf("到点后未判也可直接放行：%d %s", rec.Code, rec.Body.String())
+	}
+	s.releaseWG.Wait()
+	if got := f.orders["R-60"].State; got != release.StateSucceeded {
+		t.Fatalf("直接放行后应收敛到 succeeded，实际 %s", got)
+	}
+	if len(ar.synced) != 1 || ar.synced[0] != "test-serving" {
+		t.Fatalf("放行应只 sync 主侧：%v", ar.synced)
+	}
+
+	// 观察窗未到点（21:30）、verdict 未判 → 409
+	seedOrder(f, "R-61", release.StateObserving)
+	f.orders["R-61"].ObservingUntil = "2026-12-29 21:30"
+	if rec := relReq(t, s, "POST", "/api/v1/releases/R-61/release", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("观察窗未到点应 409，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// INCONCLUSIVE 即使到点也禁止放行
+	seedOrder(f, "R-62", release.StateObserving)
+	f.orders["R-62"].ObservingUntil = "2026-12-29 20:00"
+	f.orders["R-62"].Verdict = release.VerdictInconclusive
+	if rec := relReq(t, s, "POST", "/api/v1/releases/R-62/release", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("INCONCLUSIVE 应 409，得到 %d", rec.Code)
+	}
+}
+
 func TestReleaseJudgeFailMovesToFailedAndBlocksRelease(t *testing.T) {
 	s, f, _, _ := newExecTestServer(t)
 	seedOrder(f, "R-11", release.StateObserving)
