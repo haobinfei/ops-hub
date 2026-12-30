@@ -103,16 +103,18 @@ func main() {
 		ReleaseSecretKey:        os.Getenv("RELEASE_SECRET_KEY"),
 		ReleaseSecretKeyVersion: envInt("RELEASE_SECRET_KEY_VERSION", 1),
 		// 发布域：Argo CD 只读 token + 仅 sync 的写 token；committer 身份
-		ArgoCDURL:            os.Getenv("ARGOCD_URL"),
-		ArgoCDToken:          os.Getenv("ARGOCD_TOKEN"),
-		ArgoCDSyncToken:      os.Getenv("ARGOCD_SYNC_TOKEN"),
-		GitOpsCommitter:      os.Getenv("RELEASE_GITOPS_COMMITTER"),
-		HelmRepoURL:          os.Getenv("RELEASE_HELM_REPO_URL"),
-		ReleaseGitHubToken:   os.Getenv("RELEASE_GITHUB_TOKEN"),
-		ReleaseRegistryToken: os.Getenv("RELEASE_REGISTRY_TOKEN"),
-		ReleaseScanInterval:  envDuration("RELEASE_SCAN_INTERVAL", 5*time.Minute),
-		ReleaseGitopsSSHKey:  os.Getenv("RELEASE_GITOPS_SSH_KEY"),
-		ReleaseGitopsToken:   os.Getenv("RELEASE_GITOPS_TOKEN"),
+		ArgoCDURL:               os.Getenv("ARGOCD_URL"),
+		ArgoCDToken:             os.Getenv("ARGOCD_TOKEN"),
+		ArgoCDSyncToken:         os.Getenv("ARGOCD_SYNC_TOKEN"),
+		GitOpsCommitter:         os.Getenv("RELEASE_GITOPS_COMMITTER"),
+		HelmRepoURL:             os.Getenv("RELEASE_HELM_REPO_URL"),
+		ReleaseGitHubToken:      os.Getenv("RELEASE_GITHUB_TOKEN"),
+		ReleaseRegistryToken:    os.Getenv("RELEASE_REGISTRY_TOKEN"),
+		ReleaseRegistryUsername: os.Getenv("RELEASE_REGISTRY_USERNAME"),
+		ReleaseRegistryPassword: os.Getenv("RELEASE_REGISTRY_PASSWORD"),
+		ReleaseScanInterval:     envDuration("RELEASE_SCAN_INTERVAL", 5*time.Minute),
+		ReleaseGitopsSSHKey:     os.Getenv("RELEASE_GITOPS_SSH_KEY"),
+		ReleaseGitopsToken:      os.Getenv("RELEASE_GITOPS_TOKEN"),
 	}, pool)
 	if err != nil {
 		logx.Fatalf("初始化 core 失败: %v", err)

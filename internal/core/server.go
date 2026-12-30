@@ -91,9 +91,12 @@ type Config struct {
 	// HelmRepoURL 是版本发现器读的 helm 仓库地址（Nexus，匿名；为空时 refresh 返回 503）。
 	HelmRepoURL string
 	// 版本发现器的 git / image 源凭据（可选，空则匿名）与周期（默认 5m）。
-	ReleaseGitHubToken   string
-	ReleaseRegistryToken string
-	ReleaseScanInterval  time.Duration
+	// image 源：Token 是静态 Bearer；Username/Password 走 Basic → token 服务（ACR 需要后者）。
+	ReleaseGitHubToken      string
+	ReleaseRegistryToken    string
+	ReleaseRegistryUsername string
+	ReleaseRegistryPassword string
+	ReleaseScanInterval     time.Duration
 	// 发布域平台固定 key（v0.14）：应用未填凭据时的兜底，等价 PRD 的「平台级 git 凭据」。
 	// SSH 用 RELEASE_GITOPS_SSH_KEY（gitops 仓写 deploy key）；HTTPS 用 RELEASE_GITOPS_TOKEN。
 	ReleaseGitopsSSHKey string
@@ -193,19 +196,23 @@ func New(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		// 模型建议：生成器不可用时（HOLMES_URL 空）传 nil，
 		// Service.CanGenerate() 为 false，页面把生成按钮置灰并说明原因。
 		// **列表与采纳不受影响** —— 已生成的建议还等着人看。
-		model:               model.New(pool, newModelGenerator()),
-		iac:                 iac.NewStore(pool),
-		artifacts:           openArtifacts(),
-		mux:                 http.NewServeMux(),
-		db:                  pool,
-		cache:               newIdentityCache(30 * time.Second),
-		agentNonces:         newNonceCache(),
-		relStore:            release.NewStore(pool),
-		nextOrderID:         defaultOrderID,
-		repoSource:          &release.GitRepoSource{},
-		helmFetcher:         &release.HTTPHelmIndexFetcher{},
-		gitTagFetcher:       &release.GitCLITagFetcher{Token: cfg.ReleaseGitHubToken},
-		imageTagFetcher:     &release.HTTPRegistryTagFetcher{Token: cfg.ReleaseRegistryToken},
+		model:         model.New(pool, newModelGenerator()),
+		iac:           iac.NewStore(pool),
+		artifacts:     openArtifacts(),
+		mux:           http.NewServeMux(),
+		db:            pool,
+		cache:         newIdentityCache(30 * time.Second),
+		agentNonces:   newNonceCache(),
+		relStore:      release.NewStore(pool),
+		nextOrderID:   defaultOrderID,
+		repoSource:    &release.GitRepoSource{},
+		helmFetcher:   &release.HTTPHelmIndexFetcher{},
+		gitTagFetcher: &release.GitCLITagFetcher{Token: cfg.ReleaseGitHubToken},
+		imageTagFetcher: &release.HTTPRegistryTagFetcher{
+			Token:    cfg.ReleaseRegistryToken,
+			Username: cfg.ReleaseRegistryUsername,
+			Password: cfg.ReleaseRegistryPassword,
+		},
 		releaseScanInterval: cfg.ReleaseScanInterval,
 		now:                 time.Now,
 	}
