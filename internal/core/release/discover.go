@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -188,9 +189,16 @@ type ImageTagFetcher interface {
 }
 
 // HTTPRegistryTagFetcher 调 Docker Registry v2 的 tags/list（GET /v2/<name>/tags/list）。
+//
+// 认证：
+//   - Token：直接作为 Bearer 发（静态 token）
+//   - Username/Password：先带 Basic 试；遇到 401 + `WWW-Authenticate: Bearer realm=...`
+//     挑战时走 token 服务（Basic 换 access_token 再带 Bearer 重试）——ACR 即如此
 type HTTPRegistryTagFetcher struct {
-	Token string // 可选 Bearer token
-	HC    *http.Client
+	Token    string // 可选：静态 Bearer token
+	Username string // 可选：registry 账号（Basic / token 服务认证）
+	Password string
+	HC       *http.Client
 }
 
 // FetchTags 请求 {host}/v2/{name}/tags/list 并解析 tags。
@@ -208,16 +216,38 @@ func (f *HTTPRegistryTagFetcher) FetchTags(ctx context.Context, imageRepo string
 	if !ok {
 		return nil, fmt.Errorf("镜像 repo 需形如 <registry>/<namespace>/<name>：%s", imageRepo)
 	}
-	return f.getTags(ctx, scheme+host+"/v2/"+name+"/tags/list")
-}
+	u := scheme + host + "/v2/" + name + "/tags/list"
 
-func (f *HTTPRegistryTagFetcher) getTags(ctx context.Context, u string) ([]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
+	auth := ""
+	if f.Token != "" {
+		auth = "Bearer " + f.Token
+	} else if f.Username != "" {
+		auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(f.Username+":"+f.Password))
+	}
+	tags, challenge, err := f.getTags(ctx, u, auth)
+	if err == nil {
+		return tags, nil
+	}
+	if challenge == "" {
 		return nil, err
 	}
-	if f.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+f.Token)
+	// 401 带 Bearer 挑战 → 去 token 服务换 access_token，再带 Bearer 重试一次
+	tok, terr := f.bearerToken(ctx, challenge, name)
+	if terr != nil {
+		return nil, terr
+	}
+	tags, _, err = f.getTags(ctx, u, "Bearer "+tok)
+	return tags, err
+}
+
+// getTags 发一次 tags/list；401 时把 WWW-Authenticate（挑战）一起返回，让调用方决定是否走 token 流程。
+func (f *HTTPRegistryTagFetcher) getTags(ctx context.Context, u, auth string) (tags []string, challenge string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
 	hc := f.HC
 	if hc == nil {
@@ -225,19 +255,104 @@ func (f *HTTPRegistryTagFetcher) getTags(ctx context.Context, u string) ([]strin
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, resp.Header.Get("WWW-Authenticate"),
+			fmt.Errorf("拉取镜像 tag 失败（%s）: %s", resp.Status, strings.TrimSpace(string(readN(resp.Body, 200))))
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("拉取镜像 tag 失败（%s）: %s", resp.Status, strings.TrimSpace(string(readN(resp.Body, 200))))
+		return nil, "", fmt.Errorf("拉取镜像 tag 失败（%s）: %s", resp.Status, strings.TrimSpace(string(readN(resp.Body, 200))))
 	}
 	var payload struct {
 		Tags []string `json:"tags"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return payload.Tags, nil
+	return payload.Tags, "", nil
+}
+
+// bearerToken 按 `WWW-Authenticate: Bearer realm="...",service="...",scope="..."` 挑战，
+// 拿账号密码（或匿名）去 token 服务换 access_token。
+func (f *HTTPRegistryTagFetcher) bearerToken(ctx context.Context, challenge, repoName string) (string, error) {
+	realm, service, scope := parseBearerChallenge(challenge)
+	if realm == "" {
+		return "", fmt.Errorf("registry 要求认证，但挑战里没有 Bearer realm（%s）；请配 RELEASE_REGISTRY_USERNAME / RELEASE_REGISTRY_PASSWORD 或 RELEASE_REGISTRY_TOKEN", challenge)
+	}
+	if scope == "" {
+		scope = "repository:" + repoName + ":pull"
+	}
+	q := url.Values{}
+	if service != "" {
+		q.Set("service", service)
+	}
+	q.Set("scope", scope)
+	u := realm
+	if strings.Contains(realm, "?") {
+		u += "&" + q.Encode()
+	} else {
+		u += "?" + q.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
+	if f.Username != "" {
+		req.SetBasicAuth(f.Username, f.Password)
+	}
+	hc := f.HC
+	if hc == nil {
+		hc = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("registry token 服务返回 %s: %s", resp.Status, strings.TrimSpace(string(readN(resp.Body, 200))))
+	}
+	var payload struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		return "", err
+	}
+	tok := payload.Token
+	if tok == "" {
+		tok = payload.AccessToken
+	}
+	if tok == "" {
+		return "", fmt.Errorf("registry token 服务未返回 token")
+	}
+	return tok, nil
+}
+
+// parseBearerChallenge 解析 `Bearer realm="...",service="...",scope="..."`（值可带或不带引号）。
+func parseBearerChallenge(h string) (realm, service, scope string) {
+	h = strings.TrimSpace(h)
+	if len(h) < 7 || !strings.EqualFold(h[:7], "bearer ") {
+		return "", "", ""
+	}
+	for _, part := range strings.Split(h[7:], ",") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		v := strings.Trim(strings.TrimSpace(kv[1]), `"`)
+		switch strings.ToLower(strings.TrimSpace(kv[0])) {
+		case "realm":
+			realm = v
+		case "service":
+			service = v
+		case "scope":
+			scope = v
+		}
+	}
+	return realm, service, scope
 }
 
 func readN(r io.Reader, n int64) []byte {

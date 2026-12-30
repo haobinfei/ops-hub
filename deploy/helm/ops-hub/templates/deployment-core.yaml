@@ -249,6 +249,19 @@ spec:
                   name: {{ .Values.opsHub.auth.adminSecret }}
                   key: RELEASE_REGISTRY_TOKEN
                   optional: true
+            # 镜像版本源 Basic / token 服务认证（ACR 需要用户名密码换 access_token）
+            - name: RELEASE_REGISTRY_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: RELEASE_REGISTRY_USERNAME
+                  optional: true
+            - name: RELEASE_REGISTRY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.opsHub.auth.adminSecret }}
+                  key: RELEASE_REGISTRY_PASSWORD
+                  optional: true
             - name: RELEASE_SCAN_INTERVAL
               value: {{ .Values.opsHub.core.releaseScanInterval | default "5m" | quote }}
             - name: RELEASE_GITOPS_COMMITTER

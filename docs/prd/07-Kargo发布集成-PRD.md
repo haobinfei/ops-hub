@@ -424,7 +424,7 @@ draft ──submit──▶ pending_approval ──approve──▶ approved
 
 | 部件 | 读/写 | 做什么 | 复用 |
 |---|---|---|---|
-| **版本发现器** | 读外部 | 按 `releaseApps.components[].versionSource` 拉版本列表：helm → Nexus helm 索引（`index.yaml` 或 REST 搜索）；image → registry tag API + digest；git → `git ls-remote --tags`。按 semver 约束过滤后 upsert `release_versions`；凭据：Nexus helm **匿名读**，镜像仓 / 私有 git tag 需要时走平台 env（`RELEASE_REGISTRY_TOKEN` / `RELEASE_GITHUB_TOKEN`），不进 `release_app_credentials` | 新代码（`net/http` + 现有 semver 或简单解析） |
+| **版本发现器** | 读外部 | 按 `releaseApps.components[].versionSource` 拉版本列表：helm → Nexus helm 索引（`index.yaml` 或 REST 搜索）；image → registry tag API + digest；git → `git ls-remote --tags`。按 semver 约束过滤后 upsert `release_versions`；凭据：Nexus helm **匿名读**，镜像仓 / 私有 git tag 需要时走平台 env（`RELEASE_REGISTRY_USERNAME`/`PASSWORD` 或 `RELEASE_REGISTRY_TOKEN` / `RELEASE_GITHUB_TOKEN`），不进 `release_app_credentials` | 新代码（`net/http` + 现有 semver 或简单解析） |
 | **gitops 写入器** | 读+写 git | 按应用 `repo.{url,branch,file}` 克隆 → 改生效 key → commit → push；读 branch 当前 values 做「两侧版本对照」「读组件」「写前校验」 | `internal/iac/exec/git.go`（已有 `checkout` + `runGit`：token 走 `-c http.extraHeader=Authorization: Basic …`，**不入 URL 不入日志**）；需补 `commit` / `push` 与 yaml Node 级 set（`gopkg.in/yaml.v3` 已是依赖） |
 | **Argo CD 客户端** | 读 status + **调 sync** | 收敛判定：`GET {ARGOCD_URL}/api/v1/applications/{name}` 取 `status.sync.status` / `status.sync.revision` / `status.health.status`；写动作只有 **`POST /api/v1/applications/{name}/sync`**（业务两侧、只在审批闸门之后），用单独的写 token（`ARGOCD_SYNC_TOKEN`）；**不调 rollback、不删资源、不改 Application 对象** | 新代码（`net/http` + Bearer token） |
 
@@ -483,7 +483,8 @@ draft ──submit──▶ pending_approval ──approve──▶ approved
 | `RELEASE_GITOPS_ALLOWED_HOSTS` | 允许向导填的 gitops 域名白名单（防 SSRF / 写错地址） | `github.com,gitlab.ss-vip.cn` |
 | `RELEASE_GITOPS_USER` | HTTPS basic 用户名（现有 `runGit` 约定） | `oauth2` / `x-access-token` |
 | `RELEASE_GITOPS_COMMITTER` | committer 身份 | `ops-hub <release-bot@ss-vip.cn>` |
-| `RELEASE_REGISTRY_TOKEN` | （可选）版本发现器读镜像 tag 的凭据（按 host map，如 `reg.example.com=user:token`）；走 env，不进库 | 可空 |
+| `RELEASE_REGISTRY_TOKEN` | （可选）版本发现器读镜像 tag 的静态 Bearer token；走 env，不进库 | 可空 |
+| `RELEASE_REGISTRY_USERNAME` / `RELEASE_REGISTRY_PASSWORD` | （可选）镜像版本源的 registry 账号密码：Basic 试 → 401 带 `WWW-Authenticate: Bearer` 挑战时去 token 服务换 `access_token` 再重试（ACR `registry.cn-hangzhou.aliyuncs.com` 用这组）；走 env，不进库 | 可空（gitops 复用 `imagePullSecret` 的 ACR 账号） |
 | `RELEASE_GITHUB_TOKEN` | （可选）版本源为 git 仓（私有 github）时 `git ls-remote` 的凭据 | 可空 |
 | `ARGOCD_URL` | Argo CD API 地址（集群内 `http://argocd-server.argocd`，server 带 `--insecure` 已核） | — |
 | `ARGOCD_TOKEN` | 只读 API token（状态轮询 / 页面） | Secret 注入 |

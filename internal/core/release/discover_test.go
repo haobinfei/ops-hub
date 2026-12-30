@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -145,5 +146,50 @@ func TestHTTPRegistryTagFetcher(t *testing.T) {
 	}
 	if _, err := f.FetchTags(context.Background(), "justname"); err == nil {
 		t.Fatal("非法镜像 repo 应报错")
+	}
+}
+
+func TestHTTPRegistryTagFetcherBearerChallenge(t *testing.T) {
+	var srv *httptest.Server
+	var tokenCalled bool
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/ns/b/tags/list":
+			if r.Header.Get("Authorization") == "Bearer issued-token" {
+				_, _ = w.Write([]byte(`{"name":"ns/b","tags":["1.0.0","1.1.0"]}`))
+				return
+			}
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="reg.example.com",scope="repository:ns/b:pull"`, srv.URL))
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED","message":"authentication required"}]}`))
+		case "/token":
+			u, p, ok := r.BasicAuth()
+			if !ok || u != "user" || p != "pw" ||
+				r.URL.Query().Get("service") != "reg.example.com" ||
+				r.URL.Query().Get("scope") != "repository:ns/b:pull" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			tokenCalled = true
+			_, _ = w.Write([]byte(`{"access_token":"issued-token"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	f := &HTTPRegistryTagFetcher{Username: "user", Password: "pw"}
+	tags, err := f.FetchTags(context.Background(), srv.URL+"/ns/b")
+	if err != nil {
+		t.Fatalf("FetchTags: %v", err)
+	}
+	if !tokenCalled || len(tags) != 2 || tags[0] != "1.0.0" {
+		t.Fatalf("token 换票流程不对：called=%v tags=%v", tokenCalled, tags)
+	}
+
+	// 没配账号密码（匿名）→ token 服务 401 → 报错
+	f2 := &HTTPRegistryTagFetcher{}
+	if _, err := f2.FetchTags(context.Background(), srv.URL+"/ns/b"); err == nil {
+		t.Fatal("匿名且需要认证应报错")
 	}
 }
