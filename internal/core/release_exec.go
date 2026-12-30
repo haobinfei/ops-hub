@@ -194,6 +194,44 @@ func argoConverged(st *release.ArgoAppStatus, expected string) bool {
 	return release.Converged(st.SyncStatus, st.HealthStatus, st.Revision, expected)
 }
 
+// releaseRootArgoApp 是根 gitops Application 名（自动同步：负责把 gitops 仓 values 渲染成各业务
+// Application 的 spec）。业务侧 Application 关了自动同步（ADR 0007），所以调 sync 前必须先等根
+// App 同步到我们刚 push 的 commit，否则会拿旧 spec 同步出「Synced+Healthy 的假收敛」。
+const releaseRootArgoApp = "gitops"
+
+// waitRootRender 等根 gitops Application 同步到指定 commit（status.sync.revision == commit）。
+//
+// 为什么必须等（2026-12-30 authsphere 回滚踩到）：回滚 commit 推完立刻调 sync 时根 App 还没同步，
+// 子 Application 仍是旧 spec → 把旧版本又同步一遍并 Synced+Healthy「假收敛」→ 单判 rolled_back
+// 但集群没回滚；随后根 App 才把 spec 改回去 → OutOfSync（autoSync 关着，没人再 sync）。
+func (s *Server) waitRootRender(ctx context.Context, commit string) error {
+	if commit == "" {
+		return nil
+	}
+	cli, err := s.argoOrErr()
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(s.convergeTimeout())
+	for {
+		st, gerr := cli.GetApp(ctx, releaseRootArgoApp)
+		if gerr == nil && st != nil && st.Revision == commit {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if gerr != nil {
+				return errors.New("等待根 " + releaseRootArgoApp + " 渲染 commit " + commit + " 超时: " + gerr.Error())
+			}
+			return errors.New("等待根 " + releaseRootArgoApp + " 渲染 commit " + commit + " 超时")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(s.pollInterval()):
+		}
+	}
+}
+
 // waitTargetRevision 等根 gitops Application 把子 Application 的 targetRevision 渲染成目标版本。
 // （关自动同步的只有业务两侧；根 gitops 仍 automated，本函数只是等它把 values 渲染下来）
 func (s *Server) waitTargetRevision(ctx context.Context, appName, expected string) (*release.ArgoAppStatus, error) {
@@ -250,12 +288,15 @@ func (s *Server) syncAndWait(ctx context.Context, appName, expected string) (*re
 	}
 }
 
-// finishLeg 是 start / release / retry 共用的一段：按侧做（next 要等根 App 渲染；main 不用）→ sync → 收敛
+// finishLeg 是 start / release / retry 共用的一段：等根 App 渲染 → sync → 收敛
 // → 状态迁移（next 到 observing、main 到 succeeded）；失败把单转 failed 并记录执行失败。
+//
+// commit：刚 push 的新 commit sha（start 传 res.CommitSHA），非空时先等根 gitops App 渲染到该 commit
+// 再 sync（防旧 spec 假收敛）；release / retry 不写 git，传空。
 //
 // 单侧应用（无 next 侧，ADR 0008）：start 直接进 promoting_main，finishLeg 用 leg=main 走 main 分支，
 // 收敛后从 promoting_main 到 succeeded（不经过 observing）。
-func (s *Server) finishLeg(ctx context.Context, order *release.Order, app *release.ReleaseApp, leg, expected string, execID int64) error {
+func (s *Server) finishLeg(ctx context.Context, order *release.Order, app *release.ReleaseApp, leg, expected, commit string, execID int64) error {
 	argoApp := app.Sides.Next.ArgoApp
 	from := release.StatePromotingNext
 	actor := "system"
@@ -280,6 +321,12 @@ func (s *Server) finishLeg(ctx context.Context, order *release.Order, app *relea
 			Action: release.ActionFail, Actor: actor, Detail: map[string]any{"error": msg},
 		})
 		return err
+	}
+	if commit != "" {
+		// 刚写进 gitops 的 commit：等根 App 同步到它（子 Application spec 才是新的）再 sync
+		if err := s.waitRootRender(ctx, commit); err != nil {
+			return fail(err, nil)
+		}
 	}
 	if leg == release.LegNext {
 		if _, err := s.waitTargetRevision(ctx, argoApp, expected); err != nil {
@@ -397,7 +444,7 @@ func (s *Server) handleReleaseStart(w http.ResponseWriter, r *http.Request) {
 		})
 		// 写 git + 迁移状态同步完成；等根 App 渲染与 sync 收敛在后台跑（单侧直接走 main 分支）。
 		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
-			return s.finishLeg(ctx, order, app, leg, releaseOrderTarget(order), execID)
+			return s.finishLeg(ctx, order, app, leg, releaseOrderTarget(order), res.CommitSHA, execID)
 		})
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": to, "commitSha": res.CommitSHA})
 	})(w, r)
@@ -446,7 +493,7 @@ func (s *Server) handleReleaseRelease(w http.ResponseWriter, r *http.Request) {
 		_ = s.audit.Record(r.Context(), id.Email, id.ID, "release.order.release", "release_order", order.ID, nil)
 		// 只 sync 主侧（不写 git）；等收敛在后台跑。
 		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
-			return s.finishLeg(ctx, order, app, release.LegMain, releaseOrderTarget(order), execID)
+			return s.finishLeg(ctx, order, app, release.LegMain, releaseOrderTarget(order), "", execID)
 		})
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": release.StatePromotingMain})
 	})(w, r)
@@ -539,15 +586,28 @@ func (s *Server) handleReleaseRollback(w http.ResponseWriter, r *http.Request) {
 		})
 		// 回滚 commit + 迁移（→ rolling_back）同步完成；只 sync 已同步过的侧、等收敛在后台跑。
 		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
-			return s.finishRollback(ctx, order, app, before, sides)
+			return s.finishRollback(ctx, order, app, before, sides, res.CommitSHA)
 		})
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": release.StateRollingBack, "rollbackCommit": res.CommitSHA})
 	})(w, r)
 }
 
-// finishRollback 依次 sync 已同步过的侧并等收敛 → rolling_back 收尾到 rolled_back / failed。
-// 在后台 goroutine 里跑（goReleaseExec）。
-func (s *Server) finishRollback(ctx context.Context, order *release.Order, app *release.ReleaseApp, before map[string]string, sides []string) error {
+// finishRollback 等根 gitops App 渲染回滚 commit → 依次 sync 已同步过的侧并等收敛
+// → rolling_back 收尾到 rolled_back / failed。在后台 goroutine 里跑（goReleaseExec）。
+//
+// commit（回滚 commit sha）非空时必须先等根 App 同步到它：不等会拿回滚前的旧 spec 再 sync 一遍，
+// Synced+Healthy「假收敛」后判 rolled_back，但集群没回滚（2026-12-30 authsphere 回滚踩到）。
+func (s *Server) finishRollback(ctx context.Context, order *release.Order, app *release.ReleaseApp, before map[string]string, sides []string, commit string) error {
+	if err := s.waitRootRender(ctx, commit); err != nil {
+		fctx, cancel := finalizeCtx(ctx)
+		_ = s.relStore.TransitionOrder(fctx, release.OrderTransition{
+			OrderID: order.ID, AppID: order.AppID, From: release.StateRollingBack,
+			To: release.StateFailed, Action: release.ActionFail, Actor: "system",
+			Detail: map[string]any{"error": err.Error()},
+		})
+		cancel()
+		return err
+	}
 	for _, leg := range sides {
 		argoApp := app.Sides.Next.ArgoApp
 		expected := before[app.Sides.Next.Key]
@@ -621,7 +681,7 @@ func (s *Server) handleReleaseRetry(w http.ResponseWriter, r *http.Request) {
 		})
 		// 重试不重写 git：只重新 sync 该侧 / 等收敛，在后台跑。
 		s.goReleaseExec(r.Context(), func(ctx context.Context) error {
-			return s.finishLeg(ctx, order, app, leg, releaseOrderTarget(order), execID)
+			return s.finishLeg(ctx, order, app, leg, releaseOrderTarget(order), "", execID)
 		})
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": to})
 	})(w, r)

@@ -30,6 +30,8 @@ type fakeGitWriter struct {
 	readErr   error
 	commitErr error
 	onCommit  func(sets map[string]string)
+	// ar：非空时在 commit 后把根 gitops App 的 revision 推到新 commit（模拟根 App 同步）
+	ar *fakeArgo
 }
 
 func (f *fakeGitWriter) CommitKeys(_ context.Context, _ release.Repo, sets map[string]string, msg, authorName, authorEmail string) (release.CommitResult, error) {
@@ -46,6 +48,9 @@ func (f *fakeGitWriter) CommitKeys(_ context.Context, _ release.Repo, sets map[s
 		f.onCommit(sets)
 	}
 	n := len(f.committed)
+	if f.ar != nil {
+		f.ar.advanceRoot(fmt.Sprintf("sha-%d", n))
+	}
 	return release.CommitResult{
 		BeforeSHA: fmt.Sprintf("before-%d", n),
 		CommitSHA: fmt.Sprintf("sha-%d", n),
@@ -65,10 +70,16 @@ func (f *fakeGitWriter) ReadValues(_ context.Context, _ release.Repo, keys []str
 }
 
 type fakeArgo struct {
-	apps     map[string]*release.ArgoAppStatus
-	synced   []string
-	syncErr  error
-	getCalls int
+	apps   map[string]*release.ArgoAppStatus
+	synced []string
+	// syncedAtRootRev 记录每次 Sync 时根 gitops App 的 revision（验「先等根渲染再 sync」）
+	syncedAtRootRev []string
+	syncErr         error
+	getCalls        int
+	// rootPending/rootLag：模拟根 gitops App 尚未同步新 commit —— commit 后根 App 的
+	// revision 要等 rootLag 次 GetApp("gitops") 才更新（默认 0 立即生效）
+	rootPending string
+	rootLag     int
 	// listApps 显式指定 ListApps 返回值；nil 时按 apps 的 key 生成（名字升序）
 	listApps []release.ArgoAppInfo
 }
@@ -90,8 +101,28 @@ func (f *fakeArgo) ListApps(_ context.Context) ([]release.ArgoAppInfo, error) {
 	return out, nil
 }
 
+// advanceRoot 记录根 App 应同步到的 commit；rootLag>0 时延迟若干次查询才生效。
+func (f *fakeArgo) advanceRoot(sha string) {
+	if f.rootLag <= 0 {
+		if st, ok := f.apps[releaseRootArgoApp]; ok {
+			st.Revision = sha
+		}
+		return
+	}
+	f.rootPending = sha
+}
+
 func (f *fakeArgo) GetApp(_ context.Context, name string) (*release.ArgoAppStatus, error) {
 	f.getCalls++
+	if name == releaseRootArgoApp && f.rootPending != "" && f.rootLag > 0 {
+		f.rootLag--
+		if f.rootLag == 0 {
+			if st, ok := f.apps[name]; ok {
+				st.Revision = f.rootPending
+			}
+			f.rootPending = ""
+		}
+	}
 	st, ok := f.apps[name]
 	if !ok {
 		return nil, fmt.Errorf("Application %s 不存在", name)
@@ -109,6 +140,11 @@ func (f *fakeArgo) Sync(_ context.Context, name string, prune bool) error {
 		return fmt.Errorf("Application %s 不存在", name)
 	}
 	f.synced = append(f.synced, name)
+	rootRev := ""
+	if root, ok := f.apps[releaseRootArgoApp]; ok {
+		rootRev = root.Revision
+	}
+	f.syncedAtRootRev = append(f.syncedAtRootRev, rootRev)
 	st.SyncStatus = "Synced"
 	st.HealthStatus = "Healthy"
 	st.Revision = st.TargetRevision
@@ -129,8 +165,12 @@ func newExecTestServer(t *testing.T) (*Server, *fakeReleaseStore, *fakeGitWriter
 	ar := &fakeArgo{apps: map[string]*release.ArgoAppStatus{
 		"test-serving-next": {Name: "test-serving-next", SyncStatus: "OutOfSync", HealthStatus: "Healthy", Revision: "0.7.0", TargetRevision: "0.7.0"},
 		"test-serving":      {Name: "test-serving", SyncStatus: "OutOfSync", HealthStatus: "Healthy", Revision: "0.7.0", TargetRevision: "0.7.0"},
+		// 根 gitops App：commit 后由 onCommit 把 status.sync.revision 推到新 commit
+		"gitops": {Name: "gitops", SyncStatus: "Synced", HealthStatus: "Healthy", Revision: "sha-0", TargetRevision: "master"},
 	}}
-	// 模拟根 gitops App 渲染：commit 改了哪个 key，就把对应 Application 的 targetRevision 翻过去
+	// 模拟根 gitops App 渲染：commit 改了哪个 key，就把对应 Application 的 targetRevision 翻过去；
+	// 同时把根 App 的 revision 推到刚产生的 commit，模拟「根 App 已同步该 commit」。
+	gw.ar = ar
 	gw.onCommit = func(sets map[string]string) {
 		if v, ok := sets["serving.chartVersion.next"]; ok {
 			ar.apps["test-serving-next"].TargetRevision = v
@@ -712,5 +752,103 @@ func TestDeliverySidesSingleSide(t *testing.T) {
 	}
 	if main["key"] != "solo.chartVersion.main" || main["target"] != "1.0.0" || main["synced"] != "1.0.0" {
 		t.Fatalf("单侧 main 不对：%v", main)
+	}
+}
+
+// 回归（2026-12-30 authsphere 回滚踩坑）：根 gitops App 还没把回滚 commit 渲染成子 Application
+// 的 spec 时就调 sync，会拿旧 spec 同步出 Synced+Healthy 的「假收敛」→ 判 rolled_back 但集群没回滚。
+// 修法：finishLeg / finishRollback 在 sync 前先等根 App 的 status.sync.revision == 刚 push 的 commit。
+func TestReleaseRollbackWaitsRootRenderBeforeSync(t *testing.T) {
+	s, f, gw, ar := newExecTestServer(t)
+	seedOrder(f, "R-30", release.StateSucceeded)
+	gw.values["serving.chartVersion.next"] = "0.8.0"
+	gw.values["serving.chartVersion.main"] = "0.8.0"
+	ar.apps["test-serving-next"].TargetRevision = "0.8.0"
+	ar.apps["test-serving"].TargetRevision = "0.8.0"
+	ar.apps["test-serving-next"].Revision = "0.8.0"
+	ar.apps["test-serving"].Revision = "0.8.0"
+	f.events["R-30"] = []release.Event{{
+		OrderID: "R-30", Action: "start",
+		Detail: map[string]any{"before": map[string]any{
+			"serving.chartVersion.next": "0.7.0",
+			"serving.chartVersion.main": "0.7.0",
+		}},
+	}}
+	// 根 App 要查询 4 次后才把 revision 推到回滚 commit
+	ar.rootLag = 4
+
+	rec := relReq(t, s, "POST", "/api/v1/releases/R-30/rollback", "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("rollback: %d %s", rec.Code, rec.Body.String())
+	}
+	s.releaseWG.Wait()
+	if got := f.orders["R-30"].State; got != release.StateRolledBack {
+		t.Fatalf("回滚应 rolled_back，实际 %s", got)
+	}
+	if len(ar.synced) != 2 {
+		t.Fatalf("回滚应 sync 两侧：%v", ar.synced)
+	}
+	for i, rev := range ar.syncedAtRootRev {
+		if rev != "sha-1" {
+			t.Fatalf("第 %d 次 sync 时根 App 还在 %q（应已渲染回滚 commit sha-1）", i+1, rev)
+		}
+	}
+}
+
+// 根 App 一直渲染不出来（超时）→ 单转 failed 且绝不能在旧 spec 上 sync（否则假收敛成 rolled_back）。
+func TestReleaseRollbackFailsWithoutSyncWhenRootNeverRenders(t *testing.T) {
+	s, f, gw, ar := newExecTestServer(t)
+	seedOrder(f, "R-31", release.StateSucceeded)
+	gw.values["serving.chartVersion.next"] = "0.8.0"
+	gw.values["serving.chartVersion.main"] = "0.8.0"
+	ar.apps["test-serving-next"].TargetRevision = "0.8.0"
+	ar.apps["test-serving"].TargetRevision = "0.8.0"
+	ar.apps["test-serving-next"].Revision = "0.8.0"
+	ar.apps["test-serving"].Revision = "0.8.0"
+	f.events["R-31"] = []release.Event{{
+		OrderID: "R-31", Action: "start",
+		Detail: map[string]any{"before": map[string]any{
+			"serving.chartVersion.next": "0.7.0",
+			"serving.chartVersion.main": "0.7.0",
+		}},
+	}}
+	usingLargeLag := 1_000_000
+	ar.rootLag = usingLargeLag
+
+	rec := relReq(t, s, "POST", "/api/v1/releases/R-31/rollback", "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("rollback: %d %s", rec.Code, rec.Body.String())
+	}
+	s.releaseWG.Wait()
+	if got := f.orders["R-31"].State; got != release.StateFailed {
+		t.Fatalf("根 App 未渲染应 failed，实际 %s", got)
+	}
+	if len(ar.synced) != 0 {
+		t.Fatalf("根 App 未渲染时不应 sync（防假收敛）：%v", ar.synced)
+	}
+	if len(gw.committed) != 1 {
+		t.Fatalf("回滚 commit 仍应已落地：%d", len(gw.committed))
+	}
+}
+
+// start 同理：刚 push 的新 commit 也要先等根 App 渲染到它再 sync。
+func TestReleaseStartWaitsRootRenderBeforeSync(t *testing.T) {
+	s, f, gw, ar := newExecTestServer(t)
+	seedOrder(f, "R-32", release.StateApproved)
+	ar.rootLag = 4
+
+	rec := relReq(t, s, "POST", "/api/v1/releases/R-32/start", "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
+	}
+	s.releaseWG.Wait()
+	if got := f.orders["R-32"].State; got != release.StateObserving {
+		t.Fatalf("start 应到 observing，实际 %s", got)
+	}
+	if len(gw.committed) != 1 || len(ar.synced) != 1 {
+		t.Fatalf("应 1 commit 1 sync：commit=%d sync=%v", len(gw.committed), ar.synced)
+	}
+	if ar.syncedAtRootRev[0] != "sha-1" {
+		t.Fatalf("sync 时根 App 还在 %q（应已渲染 start commit sha-1）", ar.syncedAtRootRev[0])
 	}
 }
