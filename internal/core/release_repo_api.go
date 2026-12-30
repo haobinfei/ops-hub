@@ -172,6 +172,13 @@ func (s *Server) handleReleaseScan(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "缺少生效文件（先从仓库文件列表里选）")
 			return
 		}
+		// 读组件必须带应用 id：扫描按 app id 过滤 chartVersion 结构；不带 id 会把文件里
+		// 别的应用的组件（gitops values.yaml 只有 serving）返回给新应用（2026-12-30 用户反馈）。
+		appID := strings.TrimSpace(body.ID)
+		if appID == "" {
+			writeErr(w, http.StatusBadRequest, "缺少应用 id：读组件按 app id 过滤 chartVersion 结构，请先填应用 id")
+			return
+		}
 		target = normalizeRepoPath(target)
 		if body.Repo.Auth.Mode == "" {
 			body.Repo.Auth.Mode = release.AuthModeSSH
@@ -227,7 +234,7 @@ func (s *Server) handleReleaseScan(w http.ResponseWriter, r *http.Request) {
 		}
 		// 按 app id 过滤：生效文件里可能有别的应用的 chartVersion 结构（gitops values.yaml 里
 		// 只有 serving），不能把它当成新建应用（如 authsphere）的组件返回。不匹配 → 400 说清楚。
-		if appID := strings.TrimSpace(body.ID); appID != "" && len(res.Components) > 0 {
+		if len(res.Components) > 0 {
 			filtered := release.FilterScannedByApp(res.Components, appID)
 			if len(filtered) == 0 {
 				ids := []string{}
