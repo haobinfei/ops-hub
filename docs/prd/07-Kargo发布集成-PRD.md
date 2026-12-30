@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | v0.13 · 2026-12-29（v0.4 方案 B；v0.5 建应用向导；v0.6 仓库应用级 + 读组件；v0.7 仓库凭据；v0.8 先连接仓库 → 从仓库文件列表选生效文件；v0.9 凭据加密入平台库 + 主密钥走 env（ADR 0006）；v0.10 SSH 默认 / 文件列表过滤 / 生效文件不手填 / 改凭据留空语义 / 主密钥缺失降级；v0.11 关闭业务 Application 自动同步 + 平台持 sync token：一次 commit 写两侧 key + 两次 sync（next 先、main 后）；回滚 = 一次 commit 恢复两侧 key + sync 已同步侧；v0.12 未决项收口：Kargo 资产置 enabled:false / 多组件单文件嵌套 key / 未变组件不写 commit / ?app= 取第一个可见应用 / 观察窗 INCONCLUSIVE 停 observing 可重判；v0.13 未决项收口：应用名复用现有 id（App 注解是 platform.io/release-unit）/ independent 落点辅助发现（M5）/ 版本源凭据（Nexus 匿名读、镜像&git 走平台 env）/ 读写凭据先一份 / 选文件不校验 key / 文件解析单文件 ≤1MB、整体 15s；v0.14 执行动作异步（202 受理、后台等收敛；僵死运行态单兜底扫描）、建单版本只能选版本发现器已发现的） |
+| 版本 | v0.13 · 2026-12-29（v0.4 方案 B；v0.5 建应用向导；v0.6 仓库应用级 + 读组件；v0.7 仓库凭据；v0.8 先连接仓库 → 从仓库文件列表选生效文件；v0.9 凭据加密入平台库 + 主密钥走 env（ADR 0006）；v0.10 SSH 默认 / 文件列表过滤 / 生效文件不手填 / 改凭据留空语义 / 主密钥缺失降级；v0.11 关闭业务 Application 自动同步 + 平台持 sync token：一次 commit 写两侧 key + 两次 sync（next 先、main 后）；回滚 = 一次 commit 恢复两侧 key + sync 已同步侧；v0.12 未决项收口：Kargo 资产置 enabled:false / 多组件单文件嵌套 key / 未变组件不写 commit / ?app= 取第一个可见应用 / 观察窗 INCONCLUSIVE 停 observing 可重判；v0.13 未决项收口：应用名复用现有 id（App 注解是 platform.io/release-unit）/ independent 落点辅助发现（M5）/ 版本源凭据（Nexus 匿名读、镜像&git 走平台 env）/ 读写凭据先一份 / 选文件不校验 key / 文件解析单文件 ≤1MB、整体 15s；v0.14 执行动作异步（202 受理、后台等收敛；僵死运行态单兜底扫描）、建单版本只能选版本发现器已发现的、向导绑定 Argo CD 应用改为查列表选择） |
 | 应用登记 | 页面「新建发布应用」4 步向导 → 落 `release_apps` 表；`releaseApps` 配置仅作初始种子（§2A.3） |
 | 文档性质 | **设计草案**：确认「ops-hub 怎么自己写 gitops 生效文件完成晋级」的流程、状态机、接口与页面结构，以及「发布应用」怎么在页面上新建/管理 |
 | 关系 | 取代 effi-platform 的发布执行链路（`gitwrite` 退役）；保留其九条风险规则与连接池预算算法 |
@@ -394,6 +394,7 @@ draft ──submit──▶ pending_approval ──approve──▶ approved
 | POST | `/api/v1/releases/{id}/judge` | `release:approve` | **重判 L4**（观察窗到点判 `INCONCLUSIVE` 时用）：重读夜莺规则状态 + 样本量，写 `verdict` + 事件；PASS 才允许放行，FAIL 只可回滚 |
 | GET | `/api/v1/releases/{id}/events` | `release:read` | 事件流水（谁、何时、做了什么、commit 是哪条） |
 | GET | `/api/v1/delivery/versions?app=` | `release:read` | **可用版本**（发现器结果 + 每组件是否已生效于 next/main，读 gitops） |
+| GET | `/api/v1/delivery/argo-apps` | `release:admin` | **Argo CD Application 列表**（向导「绑定 Argo CD 应用」下拉：`name` / `project` / `namespace` / `releaseUnit`（`platform.io/release-unit` 注解）/ `targetRevision`；`?releaseUnit=` 可按发布单元过滤）。不再手填猜名（猜错运行期 sync 403） |
 | POST | `/api/v1/delivery/versions/refresh?app=` | `release:create` | 立即重扫版本源（写 `release_versions`） |
 | GET | `/api/v1/delivery/sides?app=` | `release:read` | 两侧**目标版本（git key）** + **已同步版本（Argo CD `status.sync.revision`）** + 权重常量标记 |
 | GET | `/api/v1/release-apps/{id}` | `release:read` | 单个应用的完整定义（向导编辑用） |

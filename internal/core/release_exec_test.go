@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 	"time"
 
@@ -68,6 +69,25 @@ type fakeArgo struct {
 	synced   []string
 	syncErr  error
 	getCalls int
+	// listApps 显式指定 ListApps 返回值；nil 时按 apps 的 key 生成（名字升序）
+	listApps []release.ArgoAppInfo
+}
+
+// ListApps 返回 Application 列表（给 /api/v1/delivery/argo-apps 用例）。
+func (f *fakeArgo) ListApps(_ context.Context) ([]release.ArgoAppInfo, error) {
+	if f.listApps != nil {
+		return f.listApps, nil
+	}
+	names := make([]string, 0, len(f.apps))
+	for n := range f.apps {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]release.ArgoAppInfo, 0, len(names))
+	for _, n := range names {
+		out = append(out, release.ArgoAppInfo{Name: n})
+	}
+	return out, nil
 }
 
 func (f *fakeArgo) GetApp(_ context.Context, name string) (*release.ArgoAppStatus, error) {
@@ -441,6 +461,35 @@ func TestReleaseStartContinuesAfterClientCancel(t *testing.T) {
 	}
 	if ex := f.execs["R-40"]; len(ex) != 1 || ex[0].Status != "succeeded" {
 		t.Fatalf("执行记录应 succeeded：%+v", ex)
+	}
+}
+
+// 向导「绑定 Argo CD 应用」：从 Argo CD 现查列表（不再手填猜名）。
+func TestListArgoAppsForWizard(t *testing.T) {
+	s, _, _, ar := newExecTestServer(t)
+	ar.listApps = []release.ArgoAppInfo{
+		{Name: "portal", Project: "default", Namespace: "portal"},
+		{Name: "test-serving", Project: "gitops", Namespace: "serving", ReleaseUnit: "serving"},
+		{Name: "test-serving-next", Project: "gitops", Namespace: "serving-next", ReleaseUnit: "serving"},
+	}
+	rec := relReq(t, s, "GET", "/api/v1/delivery/argo-apps", "")
+	if rec.Code != 200 {
+		t.Fatalf("应 200，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+	apps, _ := decodeBody(t, rec)["apps"].([]any)
+	if len(apps) != 3 {
+		t.Fatalf("应返回 3 个 Application：%s", rec.Body.String())
+	}
+	// 按 releaseUnit 过滤（向导按应用 id 推荐同发布单元的两侧 Application）
+	rec = relReq(t, s, "GET", "/api/v1/delivery/argo-apps?releaseUnit=serving", "")
+	apps, _ = decodeBody(t, rec)["apps"].([]any)
+	if len(apps) != 2 {
+		t.Fatalf("releaseUnit=serving 应 2 个：%s", rec.Body.String())
+	}
+	// 非管理员 → 403
+	s2, _ := newRelServer(t, []string{authz.ReleaseRead}, nil)
+	if rec := relReq(t, s2, "GET", "/api/v1/delivery/argo-apps", ""); rec.Code != 403 {
+		t.Fatalf("无 release:admin 应 403，得到 %d", rec.Code)
 	}
 }
 
