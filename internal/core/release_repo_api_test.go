@@ -157,9 +157,16 @@ func TestReleaseScanFromEffectiveFile(t *testing.T) {
 		t.Fatalf("id 不匹配应 400 并说明文件里发现的是 serving：%d %s", rec.Code, rec.Body.String())
 	}
 
+	// 缺应用 id → 400（读组件按 app id 过滤；不传会把文件里别的应用的组件返回给新应用）
+	rec = relReq(t, s, "POST", "/api/v1/release-apps/scan",
+		`{"repo":{"url":"github.com/x/gitops","branch":"master","file":"values.yaml","auth":{"mode":"ssh","secret":"K"}}}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "缺少应用 id") {
+		t.Fatalf("缺应用 id 应 400：%d %s", rec.Code, rec.Body.String())
+	}
+
 	// 生效文件不在候选列表（values-secrets.yaml 含 secret 被过滤）→ 400
 	rec = relReq(t, s, "POST", "/api/v1/release-apps/scan",
-		`{"repo":{"url":"github.com/x/gitops","branch":"master","file":"values-secrets.yaml","auth":{"mode":"ssh","secret":"K"}}}`)
+		`{"repo":{"url":"github.com/x/gitops","branch":"master","file":"values-secrets.yaml","auth":{"mode":"ssh","secret":"K"}},"id":"serving"}`)
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "不在仓库文件列表") {
 		t.Fatalf("不在列表的文件应被拒：%d %s", rec.Code, rec.Body.String())
 	}

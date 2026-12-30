@@ -164,6 +164,8 @@ async function connect() {
 async function scan() {
   if (!connected.value) { toast('还没连上仓库：先点「连接仓库」'); return; }
   if (!form.repo.file) { toast('先从仓库文件列表里选生效文件'); return; }
+  // 读组件按应用 id 过滤 chartVersion 结构（防止把文件里别的应用的组件读进来）
+  if (!form.id) { toast('先填「应用 id」：读组件按应用 id 过滤 chartVersion 结构'); return; }
   busy.value = true;
   try {
     const d = await api.releaseScan({ ...repoPayload(), id: form.id, file: form.repo.file });
@@ -387,8 +389,9 @@ async function save() {
           <div class="fld">
             <label>下一步</label>
             <div style="display: flex; gap: 8px; align-items: center">
-              <button class="btn ghost sm" :disabled="busy || !form.repo.file" @click="scan">从仓库读取组件</button>
-              <span class="tiny">{{ scanMsg }}</span>
+              <button class="btn ghost sm" :disabled="busy || !form.repo.file || !form.id" @click="scan">从仓库读取组件</button>
+              <span v-if="!form.id" class="tiny">先填「应用 id」（按它过滤 chartVersion 结构）</span>
+              <span v-else class="tiny">{{ scanMsg }}</span>
             </div>
           </div>
         </div>
