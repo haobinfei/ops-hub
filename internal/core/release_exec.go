@@ -54,6 +54,16 @@ func (s *Server) nowFn() time.Time {
 	return time.Now()
 }
 
+// observingExpired 报告观察窗是否已到点。observingUntil 是 DB 返回的 'YYYY-MM-DD HH:MM'（UTC，分钟精度）；
+// 解析失败（空串等）按未到点处理（宁可不放行）。
+func (s *Server) observingExpired(o *release.Order) bool {
+	t, err := time.ParseInLocation("2006-01-02 15:04", o.ObservingUntil, time.UTC)
+	if err != nil {
+		return false
+	}
+	return !s.nowFn().UTC().Before(t)
+}
+
 // execTimeout 是一次执行段（后台等收敛）的上下文超时：
 // 最坏路径 = waitTargetRevision(convergeTimeout) + syncAndWait(convergeTimeout)，再留 30s 收尾。
 func (s *Server) execTimeout() time.Duration {
@@ -393,8 +403,14 @@ func (s *Server) handleReleaseRelease(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "当前状态 "+order.State+" 不允许 release")
 			return
 		}
-		if order.Verdict != release.VerdictPass {
-			writeErr(w, http.StatusConflict, "判据未 PASS（当前："+order.Verdict+"），请先重判")
+		// 放行闸门：PASS 可放行；FAIL / INCONCLUSIVE 禁止放行（只能重判或回滚）；
+		// L4 自动判据未接入前：观察窗到点后审批人可直接放行（verdict 留空，审批人确认即闸门）。
+		if order.Verdict == release.VerdictFail || order.Verdict == release.VerdictInconclusive {
+			writeErr(w, http.StatusConflict, "判据 "+order.Verdict+"，不放行主侧（只能重判或回滚）")
+			return
+		}
+		if order.Verdict != release.VerdictPass && !s.observingExpired(order) {
+			writeErr(w, http.StatusConflict, "判据未 PASS 且观察窗未到点（截止 "+order.ObservingUntil+"），到点后可直接放行")
 			return
 		}
 		if err := s.relStore.TransitionOrder(r.Context(), release.OrderTransition{

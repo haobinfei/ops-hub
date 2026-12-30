@@ -90,6 +90,23 @@ const obsLeftTxt = computed(() => {
   if (s === 'failed') return (order.value.currentLeg || 'next') === 'main' ? '已完成' : '未完成';
   return '—';
 });
+const obsReached = computed(() => !!obsWindow.value && nowMs.value >= obsWindow.value.until);
+// 放行闸门：PASS 可放行；FAIL / INCONCLUSIVE 禁止（只能重判或回滚）；
+// L4 自动判据未接入前：观察窗到点后审批人可直接放行（verdict 可留空，审批人确认即闸门）。
+const releaseReady = computed(() => {
+  const v = order.value.verdict;
+  if (v === 'PASS') return true;
+  if (v === 'FAIL' || v === 'INCONCLUSIVE') return false;
+  return obsReached.value;
+});
+const releaseHint = computed(() => {
+  const v = order.value.verdict;
+  if (v === 'PASS') return '判据 PASS · 放行后只调 sync 主侧（不新 commit）';
+  if (v === 'FAIL') return '判据 FAIL · 不放行主侧，只能回滚或重判';
+  if (v === 'INCONCLUSIVE') return '判据 INCONCLUSIVE 不算通过 · 需重判 PASS 才可放行（或回滚）';
+  if (obsReached.value) return '观察窗已到点 · 审批人确认即可直接放行（判据未判）';
+  return '等待观察窗到点后可放行（判据未接入，未判可按审批人确认直接放行）';
+});
 const stepText = computed(() => {
   const s = state.value;
   if (['succeeded', 'failed', 'rolled_back'].includes(s)) return '第 4 / 4 步';
@@ -393,9 +410,9 @@ function doAct(name, payload) {
               <div class="approve">
                 <div class="a-b">
                   <b>放行升主侧</b>
-                  <span>{{ order.verdict === 'PASS' ? '判据 PASS · 放行后只调 sync 主侧（不新 commit）' : '判据未 PASS，等待观察窗到点且样本量足够' }}</span>
+                  <span>{{ releaseHint }}</span>
                 </div>
-                <button v-if="caps.approve" class="btn" :disabled="busy || order.verdict !== 'PASS'" @click="doAct('release')">放行</button>
+                <button v-if="caps.approve" class="btn" :disabled="busy || !releaseReady" @click="doAct('release')">放行</button>
               </div>
               <div class="foot">
                 <button v-if="caps.approve" class="btn ghost sm" :disabled="busy" @click="doAct('judge', { verdict: 'PASS' })">判据 PASS</button>
