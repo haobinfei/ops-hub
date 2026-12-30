@@ -83,6 +83,12 @@ func (s *Server) handleDeliverySides(w http.ResponseWriter, r *http.Request) {
 
 		views := []releaseCompSidesView{}
 		keys := []string{}
+		// 目标版本（git key）需要读仓库：先准备好 repo 再拼 keys（单侧不读 next key）
+		repo, status, msg := s.releaseAppRepo(r.Context(), app)
+		if status != 0 {
+			writeErr(w, status, msg)
+			return
+		}
 		add := func(k string) string {
 			if k != "" {
 				keys = append(keys, k)
@@ -98,23 +104,23 @@ func (s *Server) handleDeliverySides(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		} else {
+			single := release.IsSingleSide(app)
 			for _, c := range app.Components {
 				nk := add(release.ExpandKeyTemplate(app.Sides.Next.Key, c.ID))
 				mk := add(release.ExpandKeyTemplate(app.Sides.Main.Key, c.ID))
+				nextView := releaseSideView{Key: nk, ArgoApp: app.Sides.Next.ArgoApp}
+				if single {
+					// 单侧应用（无 next 侧，ADR 0008）：next 侧留空对象，前端显示「—（单侧）」
+					nextView = releaseSideView{}
+				}
 				views = append(views, releaseCompSidesView{
 					Component: c.ID,
-					Next:      releaseSideView{Key: nk, ArgoApp: app.Sides.Next.ArgoApp},
+					Next:      nextView,
 					Main:      releaseSideView{Key: mk, ArgoApp: app.Sides.Main.ArgoApp},
 				})
 			}
 		}
 
-		// 目标版本（git key）：需要读仓库（凭据解析与 repo-files 同一套）
-		repo, status, msg := s.releaseAppRepo(r.Context(), app)
-		if status != 0 {
-			writeErr(w, status, msg)
-			return
-		}
 		vals, err := s.gitWriter.ReadValues(r.Context(), repo, keys)
 		if err != nil {
 			logx.Ctx(r.Context()).Error("读两侧目标版本失败", "err", err)

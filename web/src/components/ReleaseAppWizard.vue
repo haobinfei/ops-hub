@@ -4,7 +4,8 @@
  *
  * 第 1 步 基本信息与 gitops 仓库（连接仓库 → 从仓库文件列表选生效文件 → 从仓库读取组件）
  * 第 2 步 组件与版本模式（versionMode）
- * 第 3 步 两侧落点（key + Argo CD 应用；locked 多组件为 <component> 模板；independent 每组件一对）
+ * 第 3 步 落点（key + Argo CD 应用；locked 多组件为 <component> 模板；independent 每组件一对）
+ *   单侧应用（无 next 侧，ADR 0008）：扫描 nextKey 为空 → next 两格自动留空并禁用，只填主侧
  * 第 4 步 确认与落地检查（9 项，保存前必须除 owner 外全 ok）
  *
  * 约定：凭据明文只在保存请求里提交一次；编辑时留空 = 不改（服务端不会删凭据）。
@@ -18,7 +19,7 @@ const emit = defineEmits(['close', 'saved']);
 
 const editing = computed(() => !!(props.app && props.app.id));
 const step = ref(0);
-const STEPS = ['仓库连接与生效文件', '组件与版本模式', '两侧落点', '确认与落地检查'];
+const STEPS = ['仓库连接与生效文件', '组件与版本模式', '落点（key + Argo CD 应用）', '确认与落地检查'];
 
 const form = reactive({
   id: '',
@@ -184,6 +185,9 @@ async function scan() {
     form.components = comps.map((c) => ({ id: c.id, versionSource: { type: 'helm', chart: c.id, constraint: '' } }));
     const hint = d.versionModeHint || 'locked';
     form.versionMode = hint;
+    // 单侧判定（ADR 0008）：values 的 chartVersion 下没有 next 键 → 扫描器 nextKey 为空；
+    // 本次扫描结果里没有任何组件有 next key = 单侧应用，向导把 next 两格留空并标「仅主侧」。
+    const singleSide = comps.length > 0 && comps.every((c) => !c.nextKey);
     if (hint === 'independent') {
       form.componentSides = comps.map((c) => ({
         component: c.id,
@@ -196,20 +200,24 @@ async function scan() {
       const tpl = (k, cid) => (k && k.endsWith('.' + cid) ? k.slice(0, -cid.length) + '<component>' : k);
       const picked = pickArgoApps(form.id || 'app');
       form.sides = {
-        next: { key: tpl(first.nextKey, first.id), argoApp: picked?.next || `${form.id || 'app'}-next` },
+        next: singleSide
+          ? { key: '', argoApp: '' }
+          : { key: tpl(first.nextKey, first.id), argoApp: picked?.next || `${form.id || 'app'}-next` },
         main: { key: tpl(first.mainKey, first.id), argoApp: picked?.main || `${form.id || 'app'}` },
       };
       form.componentSides = [];
     } else if (comps.length === 1) {
       const picked = pickArgoApps(form.id || comps[0].id);
       form.sides = {
-        next: { key: comps[0].nextKey, argoApp: picked?.next || `${form.id || comps[0].id}-next` },
+        next: singleSide
+          ? { key: '', argoApp: '' }
+          : { key: comps[0].nextKey, argoApp: picked?.next || `${form.id || comps[0].id}-next` },
         main: { key: comps[0].mainKey, argoApp: picked?.main || `${form.id || comps[0].id}` },
       };
       form.componentSides = [];
     }
     scanned.value = true;
-    scanMsg.value = `已读取 ${comps.length} 个组件（${hint}）`;
+    scanMsg.value = `已读取 ${comps.length} 个组件（${hint}${singleSide ? ' · 仅主侧（无 next 侧）' : ''}）`;
   } catch (e) {
     scanMsg.value = `读取组件失败：${e.message}`;
     toast(scanMsg.value);
@@ -263,9 +271,15 @@ const checks = computed(() => {
       if (!cs || !cs.next.key || !cs.main.key) keysOk = false;
     }
   } else {
-    if (!argoOKName(form.sides.next.argoApp) || !argoOKName(form.sides.main.argoApp)) argoOk = false;
-    if (!form.sides.next.key || !form.sides.main.key) keysOk = false;
-    if (form.components.length > 1 && (!form.sides.next.key.includes('<component>') || !form.sides.main.key.includes('<component>'))) keysOk = false;
+    // 单侧（无 next 侧，ADR 0008）：next 两格全空 = 单侧，只校验 main；next 只能全空或全填，半填 bad。
+    const nextEmpty = !form.sides.next.key && !form.sides.next.argoApp;
+    const nextFull = !!form.sides.next.key && !!form.sides.next.argoApp;
+    if (!argoOKName(form.sides.main.argoApp) || !(nextEmpty || nextFull)) argoOk = false;
+    if (!form.sides.main.key || !(nextEmpty || nextFull)) keysOk = false;
+    if (form.components.length > 1) {
+      if (!form.sides.main.key.includes('<component>')) keysOk = false;
+      if (nextFull && !form.sides.next.key.includes('<component>')) keysOk = false;
+    }
   }
   c.argo = argoOk ? 'ok' : 'bad';
   c.keys = keysOk ? 'ok' : 'bad';
@@ -273,6 +287,8 @@ const checks = computed(() => {
   return c;
 });
 const canSave = computed(() => Object.entries(checks.value).every(([k, v]) => k === 'owner' || v === 'ok'));
+// 向导当前是否单侧（locked 且 next 两格全空）
+const singleSideWizard = computed(() => form.versionMode !== 'independent' && !form.sides.next.key && !form.sides.next.argoApp);
 
 const cfgText = computed(() => {
   const a = form.repo.auth;
@@ -285,13 +301,15 @@ const cfgText = computed(() => {
     .join('\n');
   const sides = form.versionMode === 'independent'
     ? `    componentSides:\n${form.componentSides.map((cs) => `      - { component: ${cs.component}, next: ${cs.next.key || '<next.key>'}, main: ${cs.main.key || '<main.key>'} }`).join('\n')}`
-    : `    sides:\n      next: { key: ${form.sides.next.key || '<next.key>'}, argoApp: ${form.sides.next.argoApp || '<next-app>'} }\n      main: { key: ${form.sides.main.key || '<main.key>'}, argoApp: ${form.sides.main.argoApp || '<main-app>'} }`;
+    : (singleSideWizard.value
+      ? `    sides:\n      next: { key: '', argoApp: '' }   # 无 next 侧（单侧发布）\n      main: { key: ${form.sides.main.key || '<main.key>'}, argoApp: ${form.sides.main.argoApp || '<main-app>'} }`
+      : `    sides:\n      next: { key: ${form.sides.next.key || '<next.key>'}, argoApp: ${form.sides.next.argoApp || '<next-app>'} }\n      main: { key: ${form.sides.main.key || '<main.key>'}, argoApp: ${form.sides.main.argoApp || '<main-app>'} }`);
   return `releaseApps:\n  - id: ${form.id || '<app-id>'}\n    name: ${form.name || '<name>'}\n    owner: ${form.owner || ''}\n    versionMode: ${form.versionMode}\n    gitops:\n      repoURL: ${form.repo.url || '<repoURL>'}\n      branch: ${form.repo.branch || 'master'}\n      file: ${form.repo.file || '<从仓库文件列表选>'}\n      auth: ${authLine}\n    components:\n${comps || '      []'}\n${sides}`;
 });
 
 const CHECK_LABELS = {
   repo: 'gitops 仓库', conn: '仓库可访问', file: '生效文件（来自仓库文件列表）', auth: '仓库凭据',
-  id: '应用 id', comps: '组件', argo: 'Argo CD 应用', keys: '两侧生效 key', owner: '归属团队',
+  id: '应用 id', comps: '组件', argo: 'Argo CD 应用', keys: '落点生效 key', owner: '归属团队',
 };
 
 async function save() {
@@ -473,15 +491,19 @@ async function save() {
           </div>
         </template>
         <template v-else>
+          <div v-if="singleSideWizard" class="tiny" style="margin-bottom: 8px">
+            <span class="pill idle">仅主侧（无小流量侧）</span>
+            生效文件里没有 <code class="mono">chartVersion.next</code> 键 → 扫描器把 next 侧留空：单侧发布不经过小流量侧/观察窗/放行，start 后一次 commit 只写 main key + 一次 sync 主侧。
+          </div>
           <div class="row2">
-            <div class="fld"><label for="rw-next-key">小流量侧（next）key *</label>
-              <input id="rw-next-key" v-model="form.sides.next.key" placeholder="serving.chartVersion.next" /></div>
-            <div class="fld"><label for="rw-next-app">next Argo CD 应用 *</label>
-              <select v-if="argoApps.length" id="rw-next-app" v-model="form.sides.next.argoApp">
+            <div class="fld"><label for="rw-next-key">小流量侧（next）key{{ singleSideWizard ? '（单侧留空）' : ' *' }}</label>
+              <input id="rw-next-key" v-model="form.sides.next.key" :disabled="singleSideWizard" placeholder="serving.chartVersion.next" /></div>
+            <div class="fld"><label for="rw-next-app">next Argo CD 应用{{ singleSideWizard ? '（单侧留空）' : ' *' }}</label>
+              <select v-if="argoApps.length" id="rw-next-app" v-model="form.sides.next.argoApp" :disabled="singleSideWizard">
                 <option value="" disabled>从 Argo CD 选择 next 侧 Application</option>
                 <option v-for="n in argoNames(form.sides.next.argoApp)" :key="n" :value="n">{{ argoLabel(n) }}</option>
               </select>
-              <input v-else id="rw-next-app" v-model="form.sides.next.argoApp" placeholder="test-serving-next" /></div>
+              <input v-else id="rw-next-app" v-model="form.sides.next.argoApp" :disabled="singleSideWizard" placeholder="test-serving-next" /></div>
           </div>
           <div class="row2">
             <div class="fld"><label for="rw-main-key">主侧（main）key *</label>

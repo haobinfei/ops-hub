@@ -285,8 +285,18 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 发布单的一次发布只产生 **一个 git commit**（同时把 `next` 与 `main` 两侧生效 key 写成目标版本）+ **两次 Argo CD sync**：先 sync 小流量侧 Application，观察通过并人工放行后再 sync 主侧 Application。业务 Application 的 `syncPolicy.automated` 已关闭（ADR 0007），`succeeded` 后才「两次 commit + 自动同步」的老模型作废。
 
 - git key 是**目标版本**，Argo CD `status.sync.revision` 是**已同步版本**；`observing` 期间主侧两者不同（目标 0.8.0 / 已同步 0.7.0）——页面与判据都按「已同步版本」。
+- 单侧应用（无 next 侧，见「单侧发布」）退化为**一次提交、一次同步**：一次 commit 只写 `main` key + 一次 sync 主侧（ADR 0008）。
 - 权威位置：`docs/prd/07-Kargo发布集成-PRD.md` §2 / §5.2、`docs/adr/0007-关闭业务应用自动同步由平台触发sync.md`
 
 ### 同步闸门（sync gate）
 
 审批放行真正起作用的位置（v0.11）：平台持 `ARGOCD_SYNC_TOKEN` 调 `POST /api/v1/applications/{name}/sync` 的两次时机（start 后 sync 小流量侧；`release:approve` 后 sync 主侧）。gitops 的 commit 只写「目标状态」，不调 sync 不会生效；红线「平台只读 status」相应改为「只读 status + 仅调 sync」。
+
+### 单侧发布（single-side release）
+
+**没有小流量侧（next 侧）的发布应用**的发布方式：`values.yaml` 的 `chartVersion` 下没有 `next` 键 → 扫描器 `NextKey` 留空、发布应用 `sides.next` 两个字段都为空（`release.IsSingleSide`）；有 `next` 键即两侧应用（判定只看键在不在，不看值是否相等）。
+
+- 流程退化为：`approved --start--> promoting_main --main_converged--> succeeded`，**不经过** `promoting_next` 与 `observing`，没有观察窗、L4 判据、人工放行；start 仍需人工触发，一次 commit 只写 `main` key + 一次 sync 主侧。
+- 失败 / 重试 / 回滚只涉主侧（`current_leg=main`，`retry_main`，回滚只恢复 main 旧值 + 只 sync 主侧）；commit message 单侧用 `main`（`release(authsphere): main 0.3.2 (...)`）。
+- 落地检查：`sides.next` 全空合法（只校验 main），半填判 bad；`independent` 暂不支持单侧。
+- 权威决策：`docs/adr/0008-支持无next侧发布.md`；权威位置：`internal/core/release/scan.go`、`state.go`（`StartState`）、`types.go`（`IsSingleSide`）、`checks.go`、`internal/core/release_exec.go`

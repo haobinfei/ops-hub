@@ -116,3 +116,24 @@ func TestRetryAction(t *testing.T) {
 		t.Fatal("空 leg 应保守回 next")
 	}
 }
+
+// 单侧应用（无 next 侧，ADR 0008）：start 直接到 promoting_main；不经过 promoting_next / observing。
+func TestStartStateSingleSide(t *testing.T) {
+	if got := StartState(false); got != StatePromotingNext {
+		t.Fatalf("两侧应用 start 应到 promoting_next，实际 %s", got)
+	}
+	if got := StartState(true); got != StatePromotingMain {
+		t.Fatalf("单侧应用 start 应到 promoting_main，实际 %s", got)
+	}
+	// 单侧路径的后续迁移：promoting_main + main_converged → succeeded；
+	// 失败 + retry_main → promoting_main；失败 + rollback → rolling_back。
+	if got, ok := NextState(StartState(true), ActionMainConverged); !ok || got != StateSucceeded {
+		t.Fatalf("单侧收敛应到 succeeded：%q ok=%v", got, ok)
+	}
+	if got, ok := NextState(StateFailed, ActionRetryMain); !ok || got != StatePromotingMain {
+		t.Fatalf("单侧失败 retry_main 应回 promoting_main：%q ok=%v", got, ok)
+	}
+	if _, ok := NextState(StateApproved, ActionRelease); ok {
+		t.Fatal("approved 不能直接 release（单侧也不需要 release）")
+	}
+}

@@ -77,20 +77,29 @@ func ScanComponents(content []byte) (ScanResult, error) {
 						mainN = cv.Content[i+1]
 					}
 				}
-				if (nextN != nil && nextN.Kind == yaml.ScalarNode) || (mainN != nil && mainN.Kind == yaml.ScalarNode) {
+				// 有没有 next 侧只看 chartVersion 下有没有 next 键（单侧发布判定，ADR 0008）：
+				// 没有 next 键 → NextKey 留空，向导按「仅主侧（无小流量侧）」展示。
+				nextScalar := nextN != nil && nextN.Kind == yaml.ScalarNode
+				mainScalar := mainN != nil && mainN.Kind == yaml.ScalarNode
+				if nextScalar || mainScalar {
 					// 单组件（serving）或 <app>.<component>.chartVersion（independent）
 					id := path[len(path)-1]
 					if !seen[id] {
 						seen[id] = true
-						res.Components = append(res.Components, ScannedComponent{
-							ID:      id,
-							NextKey: prefix + ".chartVersion.next",
-							MainKey: prefix + ".chartVersion.main",
-						})
+						sc := ScannedComponent{ID: id}
+						if nextScalar {
+							sc.NextKey = prefix + ".chartVersion.next"
+						}
+						if mainScalar {
+							sc.MainKey = prefix + ".chartVersion.main"
+						}
+						res.Components = append(res.Components, sc)
 					}
 					return
 				}
 				// 多组件：chartVersion.{next,main} 下是按组件 id 的映射
+				nextMap := nextN != nil && nextN.Kind == yaml.MappingNode
+				mainMap := mainN != nil && mainN.Kind == yaml.MappingNode
 				ids := map[string]bool{}
 				for _, sideN := range []*yaml.Node{nextN, mainN} {
 					if sideN != nil && sideN.Kind == yaml.MappingNode {
@@ -104,11 +113,14 @@ func ScanComponents(content []byte) (ScanResult, error) {
 						continue
 					}
 					seen[id] = true
-					res.Components = append(res.Components, ScannedComponent{
-						ID:      id,
-						NextKey: prefix + ".chartVersion.next." + id,
-						MainKey: prefix + ".chartVersion.main." + id,
-					})
+					sc := ScannedComponent{ID: id}
+					if nextMap {
+						sc.NextKey = prefix + ".chartVersion.next." + id
+					}
+					if mainMap {
+						sc.MainKey = prefix + ".chartVersion.main." + id
+					}
+					res.Components = append(res.Components, sc)
 				}
 				return
 			}

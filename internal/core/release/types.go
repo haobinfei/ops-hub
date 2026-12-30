@@ -12,6 +12,8 @@
 // 都是不碰 IO 的纯函数（便于单测）。持久层与 HTTP 见同包 store.go 与 core 的 release_api.go。
 package release
 
+import "strings"
+
 // 版本模式：只有两种（不要用 shape: single|multi 把两种维度混成一个枚举）。
 const (
 	VersionModeLocked      = "locked"      // 一组组件版本锁在一张单（含单组件退化）
@@ -93,6 +95,17 @@ type SideTarget struct {
 type Sides struct {
 	Next SideTarget `json:"next"`
 	Main SideTarget `json:"main"`
+}
+
+// IsSingleSide 报告该应用是否「无 next 侧（单侧）」（ADR 0008）。
+// 判定只看锁定的两侧落点：versionMode=locked 且 sides.next 两个字段都为空 = 单侧。
+// 半填（只填 key 或只填 argoApp）不算单侧，体现在落地检查里判 bad。
+// 扫描器按 values 文件里有没有 chartVersion.next 键决定 NextKey 是否为空，向导据此留空。
+func IsSingleSide(app *ReleaseApp) bool {
+	if app == nil || app.VersionMode != VersionModeLocked {
+		return false
+	}
+	return strings.TrimSpace(app.Sides.Next.Key) == "" && strings.TrimSpace(app.Sides.Next.ArgoApp) == ""
 }
 
 // ComponentSide 是 independent 应用里一个组件的两侧落点（按组件 id 对应）。

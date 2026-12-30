@@ -74,3 +74,15 @@ func TestValidators(t *testing.T) {
 		t.Fatal("auth mode 只认 ssh / token / basic")
 	}
 }
+
+func TestCommitMessagesSingleSide(t *testing.T) {
+	if got := CommitMessageForSide(false, "serving", "0.8.0", "R-1042"); got != "release(serving): next+main 0.8.0 (R-1042)" {
+		t.Fatalf("两侧 message 不符：%s", got)
+	}
+	if got := CommitMessageForSide(true, "authsphere", "0.3.2", "R-1042"); got != "release(authsphere): main 0.3.2 (R-1042)" {
+		t.Fatalf("单侧 message 不符：%s", got)
+	}
+	if got := RollbackMessageForSide(true, "authsphere", "0.3.1", "R-1042"); got != "rollback(authsphere): main 0.3.1 (R-1042)" {
+		t.Fatalf("单侧回滚 message 不符：%s", got)
+	}
+}
