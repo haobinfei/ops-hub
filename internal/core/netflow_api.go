@@ -38,8 +38,9 @@ import (
 	"github.com/haobinfei/ops-hub/internal/platform/logx"
 )
 
-// netflowMaxFlows 单次上报条数上限。与 agent 侧 MAX_FLOWS 同值：agent 也会截断，
-// 这里只是最后一道防线（老 agent / 手写请求）。
+// netflowMaxFlows 单次上报条数上限。agent 侧按这个值分片上报（post_netflows
+// 里 chunks），单片不会超过 —— 这里只是防滥用护栏；触发即异常（老版本 /
+// 手写请求），截断保服务但必须留日志。
 const netflowMaxFlows = 2000
 
 // netflowProxyComms 代理进程的 comm 黑名单：这些进程发起的连接是代理转发的
@@ -110,6 +111,10 @@ func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(edges) > netflowMaxFlows {
+			// 正常不该发生（agent 分片上报单片不超限）。截断保服务，但静默丢弃
+			// 就是「少了一些调用边」查不到原因的来源 —— 必须留日志。
+			logx.Ctx(r.Context()).Errorf("四元组上报超过单次上限 %d，截断丢弃 %d 条（agent=%s）",
+				netflowMaxFlows, len(edges)-netflowMaxFlows, agentID)
 			edges = edges[:netflowMaxFlows]
 		}
 

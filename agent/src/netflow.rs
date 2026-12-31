@@ -269,6 +269,10 @@ pub fn module(
 // 短连接多的时候也够把重连折叠进 count。
 pub const WINDOW_SEC: u64 = 60;
 
+/// 单次上报的分片大小，与平台侧 netflowMaxFlows 对齐。窗口内超过这个数的边
+/// 按 count 降序分片上报 —— 平台护栏只是单片上限，正常数据一条不少。
+pub const MAX_FLOWS_PER_POST: usize = 2000;
+
 // ---------------------------------------------------------------------------
 // Linux / eBPF 实现
 // ---------------------------------------------------------------------------
@@ -321,6 +325,76 @@ pub fn collect(window_sec: u64) -> Result<Vec<Flow>, String> {
         }
     }
     Ok(aggregate(&events))
+}
+
+/// 常驻采集会话：BPF 加载并挂载一次，之后按窗口切面聚合，永不摘除。
+///
+/// 旧实现（2026-12-31 真机定位）每个窗口「加载→挂载→读 60s→函数返回自动
+/// detach→线程再 sleep 60s」，占空比只有 50%：脱挂那一分钟里内核里的连接
+/// 事件整窗丢失 —— 这就是「拓扑少了一些调用边」的主因（bpftool 每 20s
+/// 采样，程序挂载数以 60s 周期在 0/1 之间交替）。常驻后事件一条不漏，
+/// 窗口只是聚合的切面，不再有监听空窗。
+///
+/// 开关状态由调用方处理：`running()` 为假时从这里返回（drop 链接 = detach，
+/// 零内核开销），线程层歇一个窗口再重进；上报与否由 `on_flows` 自行判断。
+/// 挂载失败（无 CAP_BPF 等）按 Err 返回，线程层按窗口重试。
+#[cfg(target_os = "linux")]
+pub fn session(
+    window_sec: u64,
+    running: impl Fn() -> bool,
+    mut on_flows: impl FnMut(Vec<Flow>, u64),
+) -> Result<(), String> {
+    use aya::maps::RingBuf;
+    use aya::programs::RawTracePoint;
+    use aya::Ebpf;
+    use std::time::{Duration, Instant};
+
+    const OBJ: &[u8] = include_bytes!("../bpf/netflow.bpf.o");
+
+    let mut bpf = Ebpf::load(OBJ).map_err(|e| format!("加载 BPF 对象失败: {e}"))?;
+    let prog: &mut RawTracePoint = bpf
+        .program_mut("netflow_inet_sock_set_state")
+        .ok_or("BPF 对象里没有 netflow_inet_sock_set_state")?
+        .try_into()
+        .map_err(|e| format!("取程序失败: {e}"))?;
+    prog.load().map_err(|e| format!("BPF 程序校验失败: {e}"))?;
+    // 链接必须活到函数结束：drop 即 detach，旧 bug 的根源就是它随函数返回提前释放
+    let _link = prog
+        .attach("inet_sock_set_state")
+        .map_err(|e| format!("挂载 inet_sock_set_state 失败: {e}"))?;
+
+    let map = bpf.take_map("events").ok_or("找不到 events ringbuf")?;
+    let mut ring = RingBuf::try_from(map).map_err(|e| format!("打开 ringbuf 失败: {e}"))?;
+
+    // BPF 里用的是 bpf_ktime_get_ns()（CLOCK_MONOTONIC），换算成 unix 毫秒：
+    // 跨机器 aggregation 必须用同一个时间轴，否则一台机器的「开机 800 秒」跟
+    // 另一台的「开机 900 秒」对不上。
+    let offset = mono_to_wall_offset_ms();
+
+    loop {
+        if !running() {
+            // 平台开关关闭：detach 返回，线程层歇一个窗口再来。不在挂载状态下
+            // 干等 —— tracepoint 挂着对全机 TCP 都有观测开销，「关」就要关干净。
+            return Ok(());
+        }
+        let window_start_ms = now_ms();
+        let deadline = Instant::now() + Duration::from_secs(window_sec);
+        let mut events: Vec<FlowEvent> = Vec::new();
+        while Instant::now() < deadline {
+            let mut got = false;
+            while let Some(item) = ring.next() {
+                if let Some(mut ev) = FlowEvent::parse(&item) {
+                    ev.ts_ms = ev.ts_ms.saturating_add_signed(offset);
+                    events.push(ev);
+                }
+                got = true;
+            }
+            if !got {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        on_flows(aggregate(&events), window_start_ms);
+    }
 }
 
 /// CLOCK_MONOTONIC（毫秒）相对 CLOCK_REALTIME（毫秒）的偏移。`wall - mono`。

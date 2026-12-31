@@ -165,23 +165,28 @@ pub fn run(cfg: Config) {
         let client = client.clone();
         let netflow_on = netflow_on.clone();
         thread::spawn(move || {
-            // 先等一个窗口再上报：刚启动时此刻没有历史数据，急着发只会发空。
-            thread::sleep(Duration::from_secs(netflow::WINDOW_SEC));
+            // BPF 常驻采集（ADR 0010 追记）：一次挂载、永不摘除，窗口只是聚合切面。
+            // 旧实现 collect 60s + sleep 60s，一半时间没在监听，连接事件整窗丢失
+            // （2026-12-31 真机 bpftool 采样定位的「少边」主因）。
+            // 平台开关在 on_flows 里判 —— 关闭时 session 会 detach 返回，零内核开销，
+            // 重新打开下一个窗口即生效，无需重启 agent。
             loop {
-                if netflow_on.load(std::sync::atomic::Ordering::Relaxed) {
-                    let window_start_ms = netflow::now_ms();
-                    match netflow::collect(netflow::WINDOW_SEC) {
-                        Ok(flows) => {
-                            if !flows.is_empty() {
-                                if let Err(e) = post_netflows(&client, &flows, window_start_ms) {
-                                    eprintln!("上报四元组失败（{} 条已丢弃）: {e}", flows.len());
-                                }
-                            }
+                match netflow::session(
+                    netflow::WINDOW_SEC,
+                    || netflow_on.load(std::sync::atomic::Ordering::Relaxed),
+                    |flows, window_start_ms| {
+                        if flows.is_empty() {
+                            return;
                         }
-                        Err(e) => eprintln!("四元组采集失败: {e}"),
-                    }
+                        if let Err(e) = post_netflows(&client, &flows, window_start_ms) {
+                            eprintln!("上报四元组失败（{} 条已丢弃）: {e}", flows.len());
+                        }
+                    },
+                ) {
+                    // 返回 Ok = 平台开关关闭（detach）；Err = 挂载失败（无 CAP_BPF 等）。
+                    // 两种情况都歇一个窗口再重试，与旧版逐窗报错的可观测性一致。
+                    Ok(()) | Err(_) => thread::sleep(Duration::from_secs(netflow::WINDOW_SEC)),
                 }
-                thread::sleep(Duration::from_secs(netflow::WINDOW_SEC));
             }
         });
     }
@@ -616,31 +621,47 @@ fn post_netflows(
     flows: &[netflow::Flow],
     window_start_ms: u64,
 ) -> Result<(), String> {
-    // flow_to_json 逐条序列化后手工拼数组：键序稳定、无中间 Value 分配，
-    // 与平台侧的契约测试（netflow_api_test.go）锁同一份格式。
-    let items: Vec<String> = flows.iter().map(netflow::flow_to_json).collect();
-    let body = format!(
-        "{{\"window_sec\":{},\"window_start_ms\":{},\"flows\":[{}]}}",
-        netflow::WINDOW_SEC,
-        window_start_ms,
-        items.join(",")
-    );
-    let mut last = String::new();
-    for i in 0..2 {
-        match client.post(
-            "/api/v1/agent/netflows",
-            "",
-            &body,
-            Duration::from_secs(20),
-        ) {
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                last = e;
-                if i == 0 {
-                    thread::sleep(Duration::from_millis(500));
+    // 按连接数降序：万一哪一层截断，丢的是 count 最小的长尾（一次性连接），
+    // 不是随机子集；顺带让请求内容确定 —— 旧版是哈希序，同样的数据每次顺序都不同。
+    let mut sorted: Vec<&netflow::Flow> = flows.iter().collect();
+    sorted.sort_by(|a, b| b.count.cmp(&a.count));
+
+    // 平台侧单次上限（netflowMaxFlows）只是防滥用护栏：这里按片上报，
+    // 正常数据一条不少，只有单片请求才会触到上限。
+    for chunk in sorted.chunks(netflow::MAX_FLOWS_PER_POST) {
+        // flow_to_json 逐条序列化后手工拼数组：键序稳定、无中间 Value 分配，
+        // 与平台侧的契约测试（netflow_api_test.go）锁同一份格式。
+        let items: Vec<String> = chunk.iter().map(|f| netflow::flow_to_json(f)).collect();
+        let body = format!(
+            "{{\"window_sec\":{},\"window_start_ms\":{},\"flows\":[{}]}}",
+            netflow::WINDOW_SEC,
+            window_start_ms,
+            items.join(",")
+        );
+        let mut last = String::new();
+        let mut ok = false;
+        for i in 0..2 {
+            match client.post(
+                "/api/v1/agent/netflows",
+                "",
+                &body,
+                Duration::from_secs(20),
+            ) {
+                Ok(_) => {
+                    ok = true;
+                    break;
+                }
+                Err(e) => {
+                    last = e;
+                    if i == 0 {
+                        thread::sleep(Duration::from_millis(500));
+                    }
                 }
             }
         }
+        if !ok {
+            return Err(format!("{} 条的分片上报失败: {}", chunk.len(), last));
+        }
     }
-    Err(last)
+    Ok(())
 }
