@@ -137,6 +137,7 @@ type Server struct {
 	// 否则请求落到另一个副本就查不到重复。
 	agentNonces *nonceCache
 	// 发布域：存储接口（测试注入 fake）、主密钥、单号生成器（测试注入确定性单号）、仓库读取。
+	nfIdent             *netflowIdentity // 四元组拓扑的身份快照（VM kube-state-metrics）
 	relStore            releaseStore
 	relKey              *release.MasterKey
 	nextOrderID         func() string
@@ -286,6 +287,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startReleaseScan(ctx)
 	s.startReleaseStaleSweep(ctx)
 	s.startNetflowPrune(ctx)
+	s.startNetflowIdentity(ctx)
 }
 
 func (s *Server) routes() {
@@ -390,9 +392,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/agent/poll", s.handleAgentPoll)
 	s.mux.HandleFunc("POST /api/v1/agent/tasks/{id}/log", s.handleAgentTaskLog)
 	s.mux.HandleFunc("POST /api/v1/agent/tasks/{id}/finish", s.handleAgentTaskFinish)
-	// 节点四元组上报（ADR 0010），以及最小只读查询
+	// 节点四元组上报（ADR 0010），最小只读查询与业务拓扑聚合
 	s.mux.HandleFunc("POST /api/v1/agent/netflows", s.handleAgentNetflows)
 	s.mux.HandleFunc("GET /api/v1/netflows", s.handleListNetflows)
+	s.mux.HandleFunc("GET /api/v1/netflow-topology", s.handleNetflowTopology)
 
 	// 作业域
 	s.mux.HandleFunc("GET /api/v1/jobs", s.handleListJobs)

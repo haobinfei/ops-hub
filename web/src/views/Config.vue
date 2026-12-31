@@ -36,6 +36,7 @@ async function load() {
       await loadRca();
     } else if (tab.value === 'netflow') {
       await loadNetflow();
+      await loadNetflowTopo();
     }
   } catch (e) {
     err.value = e.message || '加载失败';
@@ -204,7 +205,7 @@ async function loadNetflowData() {
 
 function nfAutoToggle(on) {
   if (nfTimer) { clearInterval(nfTimer); nfTimer = null; }
-  if (on) nfTimer = setInterval(loadNetflowData, 30000);
+  if (on) nfTimer = setInterval(() => { loadNetflowData(); loadNetflowTopo(); }, 30000);
 }
 watch(nfAuto, nfAutoToggle);
 // 切走页签停自动刷新，定时器不留后台
@@ -220,6 +221,31 @@ const nfSince = () => {
 // 时间按浏览器本地时区显示。不能直接截 ISO 字符串：后端返回 RFC3339 带
 // 时区标记（Z 或 +08:00），slice 截断会把 UTC 当成「没有时区的本地时间」，
 // 时区差 8 小时的假象就是这么来的（真机页面上看到过 06:12 = UTC 的 14:12）。
+// ---------- 服务拓扑（身份聚合，GET /api/v1/netflow-topology） ----------
+// 原始边列表看「哪个 IP 连了谁」，这张表看「哪个服务调用了哪个服务」。
+// 身份来自 VM 的 kube-state-metrics 快照（5 分钟刷新），与采集窗口相互独立。
+const nfTopo = ref(null);
+const nfTopoErr = ref('');
+const nfTopoLoading = ref(false);
+
+async function loadNetflowTopo() {
+  nfTopoLoading.value = true;
+  nfTopoErr.value = '';
+  try {
+    const f = nfFilter.value;
+    const q = new URLSearchParams();
+    if (f.host.trim()) q.set('host', f.host.trim());
+    q.set('since_minutes', String(f.since_minutes));
+    const d = await api.netflowTopology(q.toString());
+    nfTopo.value = d.edges || [];
+  } catch (e) {
+    nfTopoErr.value = e.message || '查询失败';
+    nfTopo.value = null;
+  } finally {
+    nfTopoLoading.value = false;
+  }
+}
+
 const fmtTs = (s) => {
   if (!s) return '—';
   const d = new Date(s);
@@ -422,6 +448,43 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
 
       <div class="card">
         <div class="sec">
+          <h2>服务拓扑</h2>
+          <span class="tiny">最近 {{ nfSince() }} · {{ (nfTopo && nfTopo.length) || 0 }} 条业务边 · 身份按 Pod/Service 归属（VM 快照）</span>
+        </div>
+        <StateBlock v-if="nfTopoLoading && !nfTopo" kind="loading" variant="card" :rows="3" />
+        <StateBlock v-else-if="nfTopoErr" kind="error" :title="nfTopoErr">
+          <button class="btn ghost sm" @click="loadNetflowTopo">重试</button>
+        </StateBlock>
+        <StateBlock v-else-if="nfTopo && !nfTopo.length" kind="empty"
+                    title="没有可聚合的边" desc="原始边列表里有数据但没有拓扑时，通常是 VM 快照未配置或 IP 匹配不上。" />
+        <table v-else-if="nfTopo">
+          <thead>
+            <tr>
+              <th style="width:220px">源（发起方）</th>
+              <th style="width:220px">目的（接收方）</th>
+              <th style="width:70px">端口</th>
+              <th style="width:70px">方向</th>
+              <th style="width:90px">连接次数</th>
+              <th style="width:70px">状态</th>
+              <th style="width:150px">最近活跃</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(e, i) in nfTopo" :key="i">
+              <td class="mono tiny">{{ e.src }}</td>
+              <td class="mono tiny">{{ e.dst }}<span v-if="e.dst_kind === 'service'" class="pill ok" style="margin-left:6px">svc</span></td>
+              <td>{{ e.dst_port }}</td>
+              <td><span class="pill" :class="e.direction === 'out' ? 'ok' : 'off'">{{ nfDir(e.direction) }}</span></td>
+              <td>{{ e.count }}</td>
+              <td><span class="pill" :class="e.active ? 'ok' : 'off'">{{ e.active ? '活跃' : '空闲' }}</span></td>
+              <td class="tiny">{{ fmtTs(e.last_seen) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="sec">
           <h2>最近采集的边</h2>
           <span class="tiny">最近 {{ nfSince() }} 活跃过 · {{ (nfData && nfData.length) || 0 }} 条 · 活跃 = 15 分钟内有流量，空闲边小时后仍保留，7 天没动静才清理</span>
         </div>
@@ -435,7 +498,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
             <option :value="1440">近 1 天</option>
             <option :value="4320">近 3 天</option>
           </select>
-          <button class="btn ghost sm" :disabled="nfLoading" @click="loadNetflowData">查询</button>
+          <button class="btn ghost sm" :disabled="nfLoading || nfTopoLoading" @click="loadNetflowData(); loadNetflowTopo()">查询</button>
           <label class="nf-auto">
             <input v-model="nfAuto" type="checkbox" /> 30s 自动刷新
           </label>
