@@ -42,6 +42,17 @@ import (
 // 这里只是最后一道防线（老 agent / 手写请求）。
 const netflowMaxFlows = 2000
 
+// netflowProxyComms 代理进程的 comm 黑名单：这些进程发起的连接是代理转发的
+// 下半段（如 Cilium L7 策略把业务流量重定向到本节点 envoy，envoy 再连后端），
+// 不是业务服务之间的调用，留着会污染拓扑。原始的「业务 → Service」出向边
+// 会被独立采集到（socket 的 daddr 不被 DNAT 改写），所以丢弃不丢业务信息。
+// comm 是 16 字节的线程名，按精确匹配；发现新的代理形态就往这里加。
+var netflowProxyComms = map[string]bool{
+	"cilium-envoy": true,
+	"envoy":        true, // istio sidecar / 独立 envoy
+	"kube-proxy":   true,
+}
+
 // netflowReqWire 上报体。字段与 agent/src/netflow.rs 的 flow_to_json 对应。
 type netflowReqWire struct {
 	WindowSec     int64 `json:"window_sec"`
@@ -153,6 +164,12 @@ func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if e.SrcPort < 0 || e.SrcPort > 65535 || e.DstPort < 0 || e.DstPort > 65535 {
+				dropped++
+				continue
+			}
+			if netflowProxyComms[e.Comm] {
+				// 代理转发的下半段：丢弃（dropped 里计数，agent 日志/页面看不到
+				// 这些行是刻意的，不是丢了业务调用）
 				dropped++
 				continue
 			}
