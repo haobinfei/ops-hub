@@ -414,7 +414,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
       <div class="card">
         <div class="sec">
           <h2>最近采集的边</h2>
-          <span class="tiny">最近 {{ nfSince() }} 活跃 · {{ (nfData && nfData.length) || 0 }} 条 · 出向 = 本机主动发起的连接</span>
+          <span class="tiny">最近 {{ nfSince() }} 活跃过 · {{ (nfData && nfData.length) || 0 }} 条 · 活跃 = 15 分钟内有流量，空闲边小时后仍保留，7 天没动静才清理</span>
         </div>
         <div class="nf-filters">
           <input v-model="nfFilter.host" placeholder="按主机名过滤" @keyup.enter="loadNetflowData" />
@@ -443,6 +443,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
             <tr>
               <th style="width:130px">主机</th>
               <th style="width:70px">方向</th>
+              <th style="width:70px">状态</th>
               <th style="width:200px">源</th>
               <th style="width:200px">目的</th>
               <th style="width:70px">次数</th>
@@ -454,6 +455,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
             <tr v-for="(e, i) in nfData" :key="i">
               <td>{{ e.hostname }}</td>
               <td><span class="pill" :class="e.direction === 'out' ? 'ok' : 'off'">{{ nfDir(e.direction) }}</span></td>
+              <td><span class="pill" :class="e.active ? 'ok' : 'off'">{{ e.active ? '活跃' : '空闲' }}</span></td>
               <td class="mono tiny">{{ e.src_ip }}<template v-if="e.src_port">:{{ e.src_port }}</template></td>
               <td class="mono tiny">{{ e.dst_ip }}:{{ e.dst_port }}</td>
               <td>{{ e.count }}</td>

@@ -258,7 +258,16 @@ func truncateRunes(s string, max int) string {
 
 // ---------- 只读查询 ----------
 
+// netflowActiveAfter 活跃判定阈值：last_seen 距今不超过它 = 活跃。
+// 15 分钟 = 15 个采集窗口，容忍分钟级的低频调用（批处理、定时任务）；
+// 小时级的调用会进「空闲」而不是消失 —— 拓扑上抹掉会让低频依赖闪烁。
+const netflowActiveAfter = 15 * time.Minute
+
 // NetflowEdge 返回给页面的边（当前状态，非历史窗口）。
+//
+// Active 是派生字段（now()-last_seen < netflowActiveAfter），**不物化**：
+// 行里只存事实（last_seen），状态在查询时算 —— 物化 bool 要定时任务刷，
+// 有时滞还多一份维护。
 type NetflowEdge struct {
 	Hostname  string    `json:"hostname"`
 	Proto     string    `json:"proto"`
@@ -271,6 +280,7 @@ type NetflowEdge struct {
 	FirstSeen time.Time `json:"first_seen"` // 这条边第一次出现（新依赖信号）
 	LastSeen  time.Time `json:"last_seen"`  // 最近一次见到（每窗口刷新）
 	WindowSec int       `json:"window_sec"`
+	Active    bool      `json:"active"` // 活跃（≤15min 有流量）/ 空闲
 	PID       int       `json:"pid"`
 	UID       int       `json:"uid"`
 	Comm      string    `json:"comm"`
@@ -304,9 +314,12 @@ func (s *Server) handleListNetflows(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 过滤条件走位置参数、不拼字符串：host 与 dst 都是用户输入。
+		// active 在 SQL 里算而不是 Go 里算：一个 SELECT 表达式，阈值与
+		// netflowActiveAfter 一处定义（15 分钟），页面拿去渲染 pill。
 		rows, err := s.db.Query(r.Context(), `
 			SELECT hostname, proto, direction, src_ip, src_port, dst_ip, dst_port,
-			       count, first_seen, last_seen, window_sec, pid, uid, comm, cgroup_id
+			       count, first_seen, last_seen, window_sec, pid, uid, comm, cgroup_id,
+			       (last_seen > now() - interval '15 minutes') AS active
 			FROM core_agent_netflows
 			WHERE last_seen > now() - make_interval(mins => $1::int)
 			  AND ($2::text = '' OR hostname = $2)
@@ -325,7 +338,7 @@ func (s *Server) handleListNetflows(w http.ResponseWriter, r *http.Request) {
 			var e NetflowEdge
 			if err := rows.Scan(&e.Hostname, &e.Proto, &e.Direction, &e.SrcIP, &e.SrcPort,
 				&e.DstIP, &e.DstPort, &e.Count, &e.FirstSeen, &e.LastSeen, &e.WindowSec,
-				&e.PID, &e.UID, &e.Comm, &e.CgroupID); err != nil {
+				&e.PID, &e.UID, &e.Comm, &e.CgroupID, &e.Active); err != nil {
 				logx.Ctx(r.Context()).Error("扫描四元组失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "查询失败")
 				return
