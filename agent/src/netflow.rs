@@ -335,9 +335,11 @@ pub fn collect(window_sec: u64) -> Result<Vec<Flow>, String> {
 /// 采样，程序挂载数以 60s 周期在 0/1 之间交替）。常驻后事件一条不漏，
 /// 窗口只是聚合的切面，不再有监听空窗。
 ///
-/// 开关状态由调用方处理：`running()` 为假时从这里返回（drop 链接 = detach，
-/// 零内核开销），线程层歇一个窗口再重进；上报与否由 `on_flows` 自行判断。
-/// 挂载失败（无 CAP_BPF 等）按 Err 返回，线程层按窗口重试。
+/// 开关状态由调用方处理：`running()` 在**加载之前**就检查 —— 关着连内核都不碰
+/// （tracepoint 挂着对全机 TCP 都有观测开销，「关」就要关干净），挂载后每窗口
+/// 边界再查一次，关了同样返回（drop 链接 = detach）。线程层歇一个窗口再重进；
+/// 上报与否由 `on_flows` 自行判断。挂载失败（无 CAP_BPF 等）按 Err 返回，
+/// 线程层按窗口重试。
 #[cfg(target_os = "linux")]
 pub fn session(
     window_sec: u64,
@@ -351,6 +353,10 @@ pub fn session(
 
     const OBJ: &[u8] = include_bytes!("../bpf/netflow.bpf.o");
 
+    // 开关关着就到不了这里：加载/挂载都发生在 running() 为真的前提下
+    if !running() {
+        return Ok(());
+    }
     let mut bpf = Ebpf::load(OBJ).map_err(|e| format!("加载 BPF 对象失败: {e}"))?;
     let prog: &mut RawTracePoint = bpf
         .program_mut("netflow_inet_sock_set_state")
