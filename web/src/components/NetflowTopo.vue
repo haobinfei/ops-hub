@@ -22,6 +22,9 @@ const props = defineProps({
   loading: { type: Boolean, default: false },
   sinceMinutes: { type: Number, default: 15 },
   snapshotAt: { type: String, default: '' },   // 身份快照时间（VM kube-state-metrics，5 分钟刷新）
+  // 服务目录里应用绑定的命名空间（GET /api/v1/assets，platform.io/app_id 标签的 Deployment 分布）。
+  // 「只看应用命名空间」的范围来源；空 = 服务目录拉不到，开关禁用。
+  appNamespaces: { type: Array, default: () => [] },
 });
 const emit = defineEmits(['refresh']);
 
@@ -53,6 +56,7 @@ const snapshotAgo = computed(() => fmtAgo(parseTs(props.snapshotAt)));
 const view = ref('graph');                    // graph | table
 const ns = ref(''); const search = ref('');
 const activeOnly = ref(false), showTrace = ref(true), showUnknown = ref(true);
+const appNsOnly = ref(false);
 const animate = ref(typeof matchMedia === 'function' ? !matchMedia('(prefers-reduced-motion: reduce)').matches : true);
 const labels = ref(true);
 const selected = ref(null), focus = ref(false);
@@ -67,6 +71,13 @@ const stats = computed(() => ({
 }));
 const nsList = computed(() =>
   [...new Set(props.edges.flatMap((e) => [nsOf(e.src), nsOf(e.dst)]).filter(Boolean))].sort());
+const appNSSet = computed(() => new Set(props.appNamespaces));
+// 下拉分组：应用绑定的命名空间排前面（服务目录口径），其余（中间件/系统）收进「其他」
+const nsListSplit = computed(() => {
+  const app = [], other = [];
+  for (const n of nsList.value) (appNSSet.value.has(n) ? app : other).push(n);
+  return { app, other };
+});
 const sel = computed(() => (selected.value ? nodes.value.find((n) => n.id === selected.value) || null : null));
 const ups = computed(() => (sel.value ? aggr.value.filter((e) => e.dst === sel.value.id) : []));
 const downs = computed(() => (sel.value ? aggr.value.filter((e) => e.src === sel.value.id) : []));
@@ -105,6 +116,10 @@ function derive(reason) {
     if (!showUnknown.value && (e.src_kind === 'unknown' || e.dst_kind === 'unknown')) return false;
     if (activeOnly.value && !e.active) return false;  // active 由服务端按 last_seen 算好
     if (ns.value && nsOf(e.src) !== ns.value && nsOf(e.dst) !== ns.value) return false;
+    // 「只看应用命名空间」：只保留发起方在服务目录应用命名空间里的边。
+    // 目的端不限制 —— MySQL/Redis 这些直连依赖正是这张拓扑的价值所在；
+    // hostNetwork 调用方显示为节点（无命名空间），开着开关时会被滤掉。
+    if (appNsOnly.value && appNSSet.value.size && !appNSSet.value.has(nsOf(e.src))) return false;
     if (q && !e.src.toLowerCase().includes(q) && !e.dst.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -551,7 +566,7 @@ function onResize() { if (autoFit) fit(); }
 
 // ---------- watchers：数据 → derive；过滤 → derive；开关 → syncDom ----------
 watch(() => props.edges, () => derive('data'), { immediate: true });
-watch([ns, search, activeOnly, showTrace, showUnknown], () => derive('filter'));
+watch([ns, search, activeOnly, showTrace, showUnknown, appNsOnly], () => derive('filter'));
 watch([animate, labels], () => syncDom());
 watch([nodes, aggr], () => { syncDom(); if (autoFit) fit(); }, { flush: 'post' });
 watch(view, async (v) => {
@@ -607,12 +622,21 @@ onBeforeUnmount(() => {
       <template v-if="view === 'graph'">
         <select v-model="ns">
           <option value="">全部命名空间</option>
-          <option v-for="n in nsList" :key="n" :value="n">{{ n }}</option>
+          <optgroup v-if="nsListSplit.app.length" label="应用命名空间（服务目录）">
+            <option v-for="n in nsListSplit.app" :key="n" :value="n">{{ n }}</option>
+          </optgroup>
+          <optgroup v-if="nsListSplit.other.length" label="其他">
+            <option v-for="n in nsListSplit.other" :key="n" :value="n">{{ n }}</option>
+          </optgroup>
         </select>
         <input v-model="search" type="text" placeholder="搜索服务 / IP" />
         <label><input v-model="activeOnly" type="checkbox" /> 只看活跃</label>
         <label><input v-model="showTrace" type="checkbox" /> 链路边</label>
         <label><input v-model="showUnknown" type="checkbox" /> 未识别 IP</label>
+        <label :title="appNamespaces.length ? '发起方在服务目录应用命名空间里；目的端（MySQL/Redis 等）不限制'
+                       : '服务目录为空或拉取失败，无法判定应用命名空间'">
+          <input v-model="appNsOnly" type="checkbox" :disabled="!appNamespaces.length" /> 只看应用命名空间
+        </label>
         <label><input v-model="animate" type="checkbox" /> 流量动画</label>
         <label><input v-model="labels" type="checkbox" /> 端口标签</label>
       </template>
@@ -744,6 +768,8 @@ onBeforeUnmount(() => {
             <p class="nf-none">
               点节点看上下游；悬停连线看端口明细。身份来自 VM kube-state-metrics 快照，与采集窗口相互独立；
               同名的工作负载（作为调用方）与 Service（作为被调方）合并成一个节点。
+              「只看应用命名空间」的范围来自服务目录（platform.io/app_id 标签的 Deployment），
+              hostNetwork 调用方按节点显示、不在其中。
             </p>
           </template>
         </div>

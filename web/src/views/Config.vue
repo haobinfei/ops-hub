@@ -38,6 +38,7 @@ async function load() {
     } else if (tab.value === 'netflow') {
       await loadNetflow();
       await loadNetflowTopo();
+      loadAppNamespaces();
     }
   } catch (e) {
     err.value = e.message || '加载失败';
@@ -229,6 +230,24 @@ const nfTopo = ref(null);
 const nfSnapAt = ref('');
 const nfTopoErr = ref('');
 const nfTopoLoading = ref(false);
+
+// 服务目录里应用绑定的命名空间（「服务」页同源：platform.io/app_id 标签的 Deployment）。
+// 拓扑「只看应用命名空间」的范围来源；只拉一次，tab 反复切不重复打接口。
+// 拉取失败不阻塞拓扑本身 —— 下次进 tab 会重试。
+const appNamespaces = ref([]);
+let appNSLoaded = false;
+async function loadAppNamespaces() {
+  if (appNSLoaded) return;
+  appNSLoaded = true;
+  try {
+    const d = await api.listAssets();
+    const set = new Set();
+    for (const a of d.apps || []) for (const ns of a.namespaces || []) if (ns) set.add(ns);
+    appNamespaces.value = [...set].sort();
+  } catch {
+    appNSLoaded = false;
+  }
+}
 
 async function loadNetflowTopo() {
   nfTopoLoading.value = true;
@@ -465,6 +484,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
                      :loading="nfTopoLoading"
                      :since-minutes="nfFilter.since_minutes"
                      :snapshot-at="nfSnapAt"
+                     :app-namespaces="appNamespaces"
                      @refresh="loadNetflowTopo" />
       </div>
 
