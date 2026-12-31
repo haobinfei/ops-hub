@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>服务动态拓扑 · 原型</title>
+<style>
+:root{
+  --bg:#F7F8FA; --surface:#FFFFFF; --surface-2:#F3F5F9; --border:#E3E7EE; --border-2:#CFD6E2;
+  --text:#111827; --text-2:#5A6472; --text-3:#69707E;
+  --brand:#2457D6; --brand-soft:#E8EEFF;
+  --ok:#0E7A5F; --warn:#9A5B08; --danger:#C0392B;
+  --k-service:#2457D6; --k-pod:#0E7A5F; --k-host:#A8690B; --k-unknown:#7A828E; --k-trace:#7B3FC4;
+  --edge:#9AA5B5; --edge-active:#2457D6; --edge-new:#C0392B; --edge-trace:#7B3FC4;
+  --grid:rgba(17,24,39,.07);
+  --mono:ui-monospace,SFMono-Regular,Menlo,"Cascadia Code",monospace;
+  --ease:cubic-bezier(.2,.8,.2,1);
+}
+:root[data-theme=dark]{
+  --bg:#0F1217; --surface:#161A21; --surface-2:#1C212A; --border:#262C36; --border-2:#343B47;
+  --text:#E6E9EE; --text-2:#A7B0BD; --text-3:#7C8694;
+  --brand:#6C93FF; --brand-soft:#1D2740;
+  --ok:#3DD6A3; --warn:#E0A94A; --danger:#F0736A;
+  --k-service:#6C93FF; --k-pod:#3DD6A3; --k-host:#E0A94A; --k-unknown:#8A93A1; --k-trace:#B38CF5;
+  --edge:#465061; --edge-active:#6C93FF; --edge-new:#F0736A; --edge-trace:#B38CF5;
+  --grid:rgba(255,255,255,.05);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:var(--bg);color:var(--text);font-size:13px;line-height:1.55;overflow:hidden}
+button,select,input{font-family:inherit;font-size:12.5px;color:inherit}
+.app{display:flex;flex-direction:column;height:100vh}
+
+/* ---------- 顶栏 ---------- */
+.bar{height:52px;flex:none;display:flex;align-items:center;gap:16px;padding:0 18px;
+  background:var(--surface);border-bottom:1px solid var(--border)}
+.bar h1{font-size:15px;font-weight:600;margin:0;white-space:nowrap}
+.bar .sub{color:var(--text-3);font-size:12px;white-space:nowrap}
+.stats{display:flex;gap:14px;margin-left:auto;font-size:12px;color:var(--text-2);white-space:nowrap}
+.stats b{color:var(--text);font-weight:600;font-family:var(--mono)}
+.stats .ok b{color:var(--ok)} .stats .bad b{color:var(--danger)}
+.live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);white-space:nowrap}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--border-2)}
+.live.on i{background:var(--ok);animation:pulse 1.6s infinite}
+
+/* ---------- 工具条 ---------- */
+.tools{flex:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 18px;
+  background:var(--surface);border-bottom:1px solid var(--border)}
+.tools select,.tools input{height:30px;padding:0 9px;border:1px solid var(--border-2);border-radius:6px;background:var(--surface);color:var(--text)}
+.tools input[type=text]{width:170px}
+.tools label{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-2);cursor:pointer;user-select:none}
+.tools .sp{flex:1}
+.btn{height:30px;padding:0 11px;border:1px solid var(--border-2);border-radius:6px;background:var(--surface);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--surface-2)}
+.btn.pri{background:var(--brand);border-color:var(--brand);color:#fff}
+.seg{display:inline-flex;border:1px solid var(--border-2);border-radius:6px;overflow:hidden}
+.seg button{height:28px;padding:0 11px;border:0;background:var(--surface);cursor:pointer}
+.seg button.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
+
+/* ---------- 主体 ---------- */
+main{flex:1;min-height:0;display:flex}
+.canvas{position:relative;flex:1;min-width:0;overflow:hidden}
+#svg{width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+#svg.panning{cursor:grabbing}
+#svg .node{cursor:pointer}
+.legend{position:absolute;left:14px;bottom:12px;display:flex;flex-direction:column;gap:5px;
+  padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--surface);opacity:.94;
+  font-size:11px;color:var(--text-2);pointer-events:none}
+.legend .row{display:flex;align-items:center;gap:7px}
+.legend .dot{width:9px;height:9px;border-radius:50%}
+.legend .ln{width:26px;height:0;border-top:2px solid var(--edge-active)}
+.legend .ln.idle{border-top:2px dashed var(--edge)}
+.legend .ln.new{border-top-color:var(--edge-new)}
+.legend .ln.trace{border-top:2px dotted var(--edge-trace)}
+.hint{position:absolute;right:14px;bottom:12px;font-size:11px;color:var(--text-3);
+  background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 10px;opacity:.94;pointer-events:none}
+
+/* ---------- SVG 图元 ---------- */
+.node .card{fill:var(--surface);stroke:var(--border-2);stroke-width:1.2}
+.node text{pointer-events:none}
+.node .nm{font-size:12.5px;font-weight:600;fill:var(--text)}
+.node .ns{font-size:11px;fill:var(--text-3)}
+.node .kd{font-size:10.5px;fill:var(--text-3)}
+.node .io{font-size:10.5px;fill:var(--text-2);font-family:var(--mono)}
+.node .dot{fill:var(--k-unknown)}
+.node.k-service .dot{fill:var(--k-service)} .node.k-pod .dot{fill:var(--k-pod)}
+.node.k-host .dot{fill:var(--k-host)} .node.k-trace .dot{fill:var(--k-trace)}
+.node .ring{fill:none;stroke:var(--k-unknown);stroke-width:1.5;opacity:0}
+.node.k-service .ring{stroke:var(--k-service)} .node.k-pod .ring{stroke:var(--k-pod)}
+.node.k-host .ring{stroke:var(--k-host)} .node.k-trace .ring{stroke:var(--k-trace)}
+.node.on .ring{animation:ring 1.8s var(--ease) infinite}
+.node.idle{opacity:.62}
+.node.idle .card{stroke-dasharray:4 3}
+.node.hl .card{stroke:var(--brand)}
+.node.sel .card{stroke:var(--brand);stroke-width:2}
+.node.dim{opacity:.16}
+.node.enter{animation:pop .45s var(--ease)}
+.node .nb rect{fill:var(--danger)}
+.node .nb text{font-size:9.5px;font-weight:700;fill:#fff;letter-spacing:.4px}
+
+.edge .line{fill:none;stroke:var(--edge);stroke-width:1.4}
+.edge.active .line{stroke:var(--edge-active)}
+.edge.idle .line{stroke-dasharray:4 4;opacity:.6}
+.edge.trace .line{stroke:var(--edge-trace);stroke-dasharray:2 3}
+.edge.new .line{stroke:var(--edge-new)}
+.edge.hl .line{stroke-width:2.8}
+.edge.dim{opacity:.1}
+.edge .hit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:pointer}
+.edge .elabel{font-size:10px;fill:var(--text-2);font-family:var(--mono);paint-order:stroke;
+  stroke:var(--surface);stroke-width:4px;stroke-linejoin:round;pointer-events:none}
+.edge .pt{fill:var(--edge-active)}
+.edge.new .pt{fill:var(--edge-new)}
+.edge.trace .pt{fill:var(--edge-trace)}
+.mk-active{fill:var(--edge-active)} .mk-idle{fill:var(--edge)} .mk-new{fill:var(--edge-new)} .mk-trace{fill:var(--edge-trace)}
+
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(14,122,95,.5)}70%{box-shadow:0 0 0 6px rgba(14,122,95,0)}100%{box-shadow:0 0 0 0 rgba(14,122,95,0)}}
+@keyframes ring{0%{opacity:.7;transform:scale(1)}100%{opacity:0;transform:scale(2.6)}}
+@keyframes pop{from{opacity:0}to{opacity:1}}
+.ring,.dot{transform-box:fill-box;transform-origin:center}
+
+/* ---------- 右侧面板 ---------- */
+.panel{flex:none;width:348px;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--border)}
+.panel h3{font-size:12px;font-weight:600;color:var(--text-3);margin:0 0 8px;letter-spacing:.3px}
+.detail{flex:1;min-height:0;overflow:auto;padding:14px 16px}
+.detail .title{font-size:15px;font-weight:600;word-break:break-all}
+.detail .chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 12px}
+.chip{padding:1px 8px;border-radius:999px;background:var(--surface-2);color:var(--text-2);font-size:11px}
+.chip.ok{color:var(--ok)} .chip.bad{color:var(--danger)}
+.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+.kv div{padding:8px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+.kv b{display:block;font-size:16px;font-family:var(--mono);font-weight:600}
+.kv span{font-size:11px;color:var(--text-3)}
+.acts{display:flex;gap:8px;margin-bottom:14px}
+.acts .btn{height:28px;font-size:12px}
+.rel{list-style:none;margin:0 0 14px;padding:0}
+.rel li{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;cursor:pointer}
+.rel li:hover{background:var(--surface-2);border-color:var(--border-2)}
+.rel .n{flex:1;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rel .n small{color:var(--text-3)}
+.rel .m{font-family:var(--mono);font-size:11px;color:var(--text-2);white-space:nowrap}
+.rel .s{width:7px;height:7px;border-radius:50%;background:var(--border-2);flex:none}
+.rel .s.on{background:var(--ok)}
+.rel .tag{font-size:10px;color:var(--danger);font-weight:700}
+.empty{color:var(--text-3);font-size:12px;padding:6px 0 12px}
+.bar2{height:4px;border-radius:2px;background:var(--surface-2);margin-top:4px;overflow:hidden}
+.bar2 i{display:block;height:100%;background:var(--brand)}
+.events{flex:none;height:186px;border-top:1px solid var(--border);padding:12px 16px;overflow:auto}
+.events ul{list-style:none;margin:0;padding:0}
+.events li{display:flex;gap:8px;font-size:11.5px;padding:3px 0;color:var(--text-2)}
+.events li .t{font-family:var(--mono);color:var(--text-3);flex:none}
+.events li.new .x{color:var(--danger);font-weight:600}
+.events li.gone .x{color:var(--text-3);text-decoration:line-through}
+.events li.wake .x{color:var(--ok)}
+
+/* ---------- 表格视图（对照：原来的「条目」） ---------- */
+.tablewrap{position:absolute;inset:0;overflow:auto;background:var(--surface);display:none}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:8px 14px;border-bottom:1px solid var(--border);white-space:nowrap}
+th{position:sticky;top:0;background:var(--surface-2);color:var(--text-3);font-weight:600}
+td.mono{font-family:var(--mono)}
+.pill{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;background:var(--surface-2);color:var(--text-2)}
+.pill.ok{color:var(--ok)} .pill.bad{color:var(--danger)}
+
+/* ---------- 悬浮提示 / 错误 ---------- */
+.tip{position:fixed;z-index:50;max-width:340px;padding:9px 11px;border:1px solid var(--border-2);border-radius:8px;
+  background:var(--surface);box-shadow:0 8px 24px rgba(16,24,40,.14);font-size:11.5px;pointer-events:none;display:none}
+.tip .h{font-weight:600;margin-bottom:5px;word-break:break-all}
+.tip .r{display:flex;gap:10px;color:var(--text-2)}
+.tip .r b{color:var(--text);font-family:var(--mono);font-weight:600}
+.tip .p{margin-top:5px;padding-top:5px;border-top:1px dashed var(--border)}
+.err{position:fixed;left:50%;top:60px;transform:translateX(-50%);z-index:99;max-width:70vw;padding:8px 14px;border-radius:8px;
+  background:var(--danger);color:#fff;font-size:12px;display:none;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="bar">
+    <h1>服务动态拓扑</h1>
+    <span class="sub">原型 · 数据形状同 GET /api/v1/netflow-topology</span>
+    <div class="stats" id="stats"></div>
+    <span class="live" id="live"><i></i><span id="liveText">实时模拟中</span></span>
+    <button class="btn" id="theme">暗色</button>
+  </div>
+
+  <div class="tools">
+    <div class="seg" id="viewSeg">
+      <button data-view="graph" class="on">拓扑图</button>
+      <button data-view="table">表格</button>
+    </div>
+    <select id="since">
+      <option value="15">近 15 分钟</option>
+      <option value="60" selected>近 1 小时</option>
+      <option value="360">近 6 小时</option>
+      <option value="1440">近 1 天</option>
+      <option value="4320">近 3 天</option>
+    </select>
+    <select id="ns"><option value="">全部命名空间</option></select>
+    <input type="text" id="search" placeholder="搜索服务 / IP" />
+    <label><input type="checkbox" id="activeOnly" /> 只看活跃</label>
+    <label><input type="checkbox" id="showTrace" checked /> 链路边</label>
+    <label><input type="checkbox" id="showUnknown" checked /> 未识别 IP</label>
+    <label><input type="checkbox" id="animate" checked /> 流量动画</label>
+    <label><input type="checkbox" id="labels" checked /> 端口标签</label>
+    <span class="sp"></span>
+    <button class="btn" id="inject">＋ 注入新依赖</button>
+    <button class="btn" id="relayout">重新布局</button>
+    <button class="btn" id="fit">适应画布</button>
+    <button class="btn pri" id="toggleLive">暂停实时</button>
+  </div>
+
+  <main>
+    <div class="canvas" id="canvas">
+      <svg id="svg">
+        <defs>
+          <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+            <circle cx="2" cy="2" r="1.1" fill="var(--grid)" />
+          </pattern>
+          <marker id="m-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L9,5 L0,9 z" class="mk-active"/></marker>
+          <marker id="m-idle" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L9,5 L0,9 z" class="mk-idle"/></marker>
+          <marker id="m-new" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L9,5 L0,9 z" class="mk-new"/></marker>
+          <marker id="m-trace" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L9,5 L0,9 z" class="mk-trace"/></marker>
+        </defs>
+        <g id="vp">
+          <rect x="-8000" y="-8000" width="20000" height="20000" fill="url(#dots)" />
+          <g id="gEdges"></g>
+          <g id="gNodes"></g>
+        </g>
+      </svg>
+      <div class="tablewrap" id="tablewrap"></div>
+      <div class="legend">
+        <div class="row"><span class="dot" style="background:var(--k-service)"></span>Service（ClusterIP）</div>
+        <div class="row"><span class="dot" style="background:var(--k-pod)"></span>工作负载（Pod 归属）</div>
+        <div class="row"><span class="dot" style="background:var(--k-host)"></span>节点自身</div>
+        <div class="row"><span class="dot" style="background:var(--k-unknown)"></span>未识别 IP</div>
+        <div class="row"><span class="ln"></span>活跃 · 粒子=流量</div>
+        <div class="row"><span class="ln idle"></span>空闲（15 分钟无流量）</div>
+        <div class="row"><span class="ln new"></span>新增依赖（10 分钟内）</div>
+        <div class="row"><span class="ln trace"></span>链路追踪服务图</div>
+      </div>
+      <div class="hint">拖节点移动 · 滚轮缩放 · 拖空白平移 · 双击空白适应 · 点节点看上下游 · Esc 取消</div>
+    </div>
+
+    <aside class="panel">
+      <div class="detail" id="detail"></div>
+      <div class="events">
+        <h3>动态事件</h3>
+        <ul id="events"></ul>
+      </div>
+    </aside>
+  </main>
+</div>
+<div class="tip" id="tip"></div>
+<div class="err" id="err"></div>
+
+<script>
+'use strict';
+// 错误直接顶到页面上：原型是单文件，出错时不能靠控制台
+window.addEventListener('error', (e) => { const b = document.getElementById('err'); b.style.display = 'block'; b.textContent = 'JS 错误: ' + e.message + ' @' + (e.lineno || ''); });
+
+// =====================================================================
+// 模拟数据：字段与后端 NetflowTopoEdge 完全一致（src/src_kind/dst/dst_kind/
+// dst_port/direction/count/edges/active/first_seen/last_seen/sample_comm）
+// =====================================================================
+const PORT_NAME = { 3306:'MySQL', 5432:'PostgreSQL', 6379:'Redis', 9092:'Kafka', 9200:'Elasticsearch',
+  27017:'MongoDB', 5672:'RabbitMQ', 587:'SMTP', 443:'HTTPS', 80:'HTTP', 8080:'HTTP', 9090:'Prometheus', 9100:'Node exporter' };
+const KIND_LABEL = { service:'Service', pod:'工作负载', host:'节点', trace:'链路服务', unknown:'未识别 IP' };
+const NEW_MS = 10 * 60 * 1000;      // first_seen 在 10 分钟内算「新增依赖」
+const ACTIVE_MS = 15 * 60 * 1000;   // 与后端一致：last_seen > now() - 15min 记活跃
+const W = 220, H = 58, GX = 112, GY = 22;
+
+const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
+function E(src, src_kind, dst, dst_kind, dst_port, count, o = {}) {
+  return { src, src_kind, dst, dst_kind, dst_port, direction: o.dir || 'out', count, edges: o.edges || 1,
+    first_seen: minsAgo(o.first ?? 4320), last_seen: minsAgo(o.last ?? 1), sample_comm: o.comm || '' };
+}
+let RAW = [
+  E('prod/api-gateway', 'pod', 'prod/order-svc', 'service', 8080, 1840, { comm: 'envoy' }),
+  E('prod/api-gateway', 'pod', 'prod/checkout-api', 'service', 8080, 1210, { comm: 'envoy' }),
+  E('prod/api-gateway', 'pod', 'prod/user-svc', 'service', 8080, 640, { comm: 'envoy' }),
+  E('prod/checkout-api', 'pod', 'prod/order-svc', 'service', 8080, 890, { comm: 'java' }),
+  E('prod/checkout-api', 'pod', 'prod/payment-svc', 'service', 8080, 760, { comm: 'java' }),
+  E('prod/checkout-api', 'pod', 'middleware/redis', 'service', 6379, 5320, { comm: 'java' }),
+  E('prod/checkout-api', 'pod', '10.20.3.17', 'unknown', 3306, 410, { comm: 'java' }),
+  E('prod/order-svc', 'pod', 'prod/payment-svc', 'service', 8080, 520, { comm: 'java' }),
+  E('prod/order-svc', 'pod', 'prod/inventory-svc', 'service', 8080, 330, { comm: 'java' }),
+  E('prod/order-svc', 'pod', 'middleware/kafka', 'service', 9092, 2480, { comm: 'java' }),
+  E('prod/order-svc', 'pod', '10.20.3.17', 'unknown', 3306, 980, { comm: 'java' }),
+  E('prod/payment-svc', 'pod', 'middleware/redis', 'service', 6379, 2150, { comm: 'go' }),
+  E('prod/payment-svc', 'pod', '10.20.3.21', 'unknown', 5432, 360, { comm: 'go' }),
+  E('prod/payment-svc', 'pod', '10.20.9.8', 'unknown', 443, 120, { comm: 'go', first: 4, last: 0.2 }),
+  E('prod/user-svc', 'pod', 'middleware/redis', 'service', 6379, 1720, { comm: 'go' }),
+  E('prod/user-svc', 'pod', '10.20.3.17', 'unknown', 3306, 240, { comm: 'go' }),
+  E('prod/inventory-svc', 'pod', 'middleware/kafka', 'service', 9092, 610, { comm: 'python' }),
+  E('prod/inventory-svc', 'pod', '10.20.3.30', 'unknown', 9200, 95, { comm: 'python', last: 34 }),
+  E('prod/notification-svc', 'pod', 'middleware/kafka', 'service', 9092, 430, { comm: 'python', last: 26 }),
+  E('prod/notification-svc', 'pod', '10.20.9.30', 'unknown', 587, 48, { comm: 'python', last: 41 }),
+  E('node-1', 'host', '10.20.0.5', 'unknown', 9090, 60, { comm: 'prometheus', last: 3 }),
+  E('node-2', 'host', '10.20.0.5', 'unknown', 9090, 57, { comm: 'prometheus', last: 3 }),
+  E('node-1', 'host', '10.20.0.12', 'unknown', 9100, 30, { comm: 'node_exporter', last: 190 }),
+  // 同一对身份既被四元组看到、也被链路追踪看到：聚合后是一条边，端口明细里区分来源
+  E('prod/order-svc', 'trace', 'prod/payment-svc', 'trace', 0, 505, { comm: 'trace', last: 1 }),
+  E('prod/api-gateway', 'trace', 'prod/order-svc', 'trace', 0, 1790, { comm: 'trace', last: 1 }),
+  // 新增依赖：first_seen 很新
+  E('prod/payment-svc', 'pod', '10.20.9.21', 'unknown', 443, 14, { comm: 'go', first: 3, last: 0.1 }),
+  E('prod/inventory-svc', 'pod', 'middleware/redis', 'service', 6379, 22, { comm: 'python', first: 6, last: 1 }),
+  // 入向观测（目的主机上看到的同一条连接）：与出向边折叠在一起
+  E('prod/order-svc', 'pod', 'prod/payment-svc', 'service', 8080, 180, { dir: 'in', comm: 'java', last: 2 }),
+];
+
+// 模拟器可能注入的新依赖（真实环境里来自 agent 新窗口上报的边）
+const CANDIDATES = [
+  ['prod/checkout-api', 'pod', '10.20.3.44', 'unknown', 6379],
+  ['prod/notification-svc', 'pod', '10.20.9.12', 'unknown', 443],
+  ['prod/user-svc', 'pod', 'prod/inventory-svc', 'service', 8080],
+  ['prod/api-gateway', 'pod', '10.20.9.8', 'unknown', 443],
+  ['prod/payment-svc', 'pod', 'middleware/kafka', 'service', 9092],
+  ['prod/recommend-svc', 'pod', '10.20.3.17', 'unknown', 3306],
+  ['prod/recommend-svc', 'pod', 'middleware/redis', 'service', 6379],
+  ['prod/recommend-svc', 'pod', 'prod/user-svc', 'service', 8080],
+  ['prod/order-svc', 'pod', '10.20.9.8', 'unknown', 443],
+  ['node-2', 'host', '10.20.0.9', 'unknown', 9100],
+];
+
+// =====================================================================
+// 状态
+// =====================================================================
+const state = {
+  view: 'graph', since: 60, ns: '', search: '',
+  activeOnly: false, showTrace: true, showUnknown: true, animate: true, labels: true, live: true,
+  focus: false, selected: null, hover: null,
+  nodes: [], edges: [], nodeMap: new Map(), events: [],
+  pos: {}, target: {}, pinned: new Set(),
+  k: 1, tx: 0, ty: 0, autoFit: true,
+};
+const $ = (s) => document.querySelector(s);
+const svg = $('#svg'), vp = $('#vp'), gNodes = $('#gNodes'), gEdges = $('#gEdges'), tip = $('#tip');
+const nodeEls = new Map(), edgeEls = new Map();
+const SVGNS = 'http://www.w3.org/2000/svg';
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+const fmtCount = (n) => (n >= 10000 ? (n / 1000).toFixed(1) + 'k' : n >= 1000 ? (n / 1000).toFixed(2) + 'k' : String(n));
+const fmtAgo = (ms) => { const s = Math.max(0, (Date.now() - ms) / 1000);
+  return s < 60 ? '刚刚' : s < 3600 ? Math.round(s / 60) + ' 分钟前' : s < 86400 ? Math.round(s / 3600) + ' 小时前' : Math.round(s / 86400) + ' 天前'; };
+const fmtClock = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+const nsOf = (s) => { const i = s.indexOf('/'); return i > 0 ? s.slice(0, i) : ''; };
+const nameOf = (s) => { const i = s.indexOf('/'); return i > 0 ? s.slice(i + 1) : s; };
+const portName = (p) => PORT_NAME[p] || '';
+
+// =====================================================================
+// 派生：原始边 → 节点 + 身份对边（同一对身份的多端口折叠成一条线）
+// =====================================================================
+function derive() {
+  const now = Date.now(), win = state.since * 60000, q = state.search.trim().toLowerCase();
+  let pass = RAW.filter((e) => {
+    const last = Date.parse(e.last_seen);
+    if (now - last > win) return false;
+    if (state.activeOnly && now - last > ACTIVE_MS) return false;
+    const isTrace = e.sample_comm === 'trace';
+    if (!state.showTrace && isTrace) return false;
+    if (!state.showUnknown && (e.src_kind === 'unknown' || e.dst_kind === 'unknown')) return false;
+    if (state.ns && nsOf(e.src) !== state.ns && nsOf(e.dst) !== state.ns) return false;
+    if (q && !e.src.toLowerCase().includes(q) && !e.dst.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  // 聚焦：只保留选中节点上下游 2 跳内的边
+  if (state.focus && state.selected) {
+    const adj = new Map();
+    for (const e of pass) {
+      if (!adj.has(e.src)) adj.set(e.src, []);
+      if (!adj.has(e.dst)) adj.set(e.dst, []);
+      adj.get(e.src).push(e.dst); adj.get(e.dst).push(e.src);
+    }
+    const keep = new Set([state.selected]); let frontier = [state.selected];
+    for (let hop = 0; hop < 2; hop++) {
+      const next = [];
+      for (const u of frontier) for (const v of adj.get(u) || []) if (!keep.has(v)) { keep.add(v); next.push(v); }
+      frontier = next;
+    }
+    pass = pass.filter((e) => keep.has(e.src) && keep.has(e.dst));
+  }
+
+  const nodes = new Map(), pairs = new Map();
+  const touch = (name, kind, role) => {
+    let n = nodes.get(name);
+    if (!n) { n = { id: name, ns: nsOf(name), name: nameOf(name), kinds: new Set(), inE: 0, outE: 0, count: 0, active: false, isNew: false, first: Infinity, last: 0, ports: new Set() }; nodes.set(name, n); }
+    n.kinds.add(kind); return n;
+  };
+  for (const e of pass) {
+    if (e.src === e.dst) continue;
+    const s = touch(e.src, e.src_kind, 'src'), d = touch(e.dst, e.dst_kind, 'dst');
+    const id = e.src + '\u0000' + e.dst;
+    let g = pairs.get(id);
+    if (!g) { g = { id, src: e.src, dst: e.dst, ports: [], count: 0, raw: 0, active: false, isNew: false, first: Infinity, last: 0, traceOnly: true, hasTrace: false }; pairs.set(id, g); }
+    const first = Date.parse(e.first_seen), last = Date.parse(e.last_seen);
+    const isTrace = e.sample_comm === 'trace';
+    let p = g.ports.find((x) => x.port === e.dst_port && x.trace === isTrace);
+    if (!p) { p = { port: e.dst_port, trace: isTrace, count: 0, first, last: 0, comms: new Set(), dirs: new Set() }; g.ports.push(p); }
+    p.count += e.count;
+    g.count += e.count; g.raw++; g.first = Math.min(g.first, first); g.last = Math.max(g.last, last);
+    if (now - last <= ACTIVE_MS) g.active = true;
+    if (now - first <= NEW_MS) g.isNew = true;
+    if (!isTrace) g.traceOnly = false; else g.hasTrace = true;
+    if (e.dst_port) d.ports.add(e.dst_port);
+  }
+
+  const edges = [...pairs.values()].sort((a, b) => (b.active - a.active) || (b.count - a.count));
+  for (const g of edges) {
+    g.ports.sort((a, b) => b.count - a.count);
+    const s = nodes.get(g.src), d = nodes.get(g.dst);
+    s.outE++; d.inE++; s.count += g.count; d.count += g.count;
+    s.first = Math.min(s.first, g.first); d.first = Math.min(d.first, g.first);
+    s.last = Math.max(s.last, g.last); d.last = Math.max(d.last, g.last);
+    if (g.active) { s.active = true; d.active = true; }
+    if (g.isNew) { s.isNew = true; d.isNew = true; }
+  }
+  for (const n of nodes.values()) {
+    n.kind = n.kinds.has('service') ? 'service' : n.kinds.has('pod') ? 'pod' : n.kinds.has('host') ? 'host' : n.kinds.has('trace') ? 'trace' : 'unknown';
+    const mw = [...n.ports].map(portName).filter(Boolean);
+    // 同一个身份既作为调用方（Pod 归属）又作为被调方（Service ClusterIP）出现是常态，
+    // 合并成一个节点后两种角色都要写出来，否则看图的人会以为它只是一个 Service
+    n.kindLabel = n.kind === 'unknown' && mw.length ? mw[0]
+      : n.kinds.has('pod') && n.kinds.has('service') ? '工作负载·Service' : KIND_LABEL[n.kind];
+  }
+  // 已消失的节点把坐标也丢掉，否则下次同名节点会从旧位置飘过来
+  for (const id of Object.keys(state.pos)) if (!nodes.has(id)) { delete state.pos[id]; delete state.target[id]; state.pinned.delete(id); }
+  state.nodes = [...nodes.values()];
+  state.nodeMap = nodes;
+  state.edges = edges;
+  if (state.selected && !nodes.has(state.selected)) { state.selected = null; state.focus = false; }
+  if (state.hover && !nodes.has(state.hover) && !pairs.has(state.hover)) state.hover = null;
+
+  layout();
+  syncDom();
+  renderStats();
+  renderPanel();
+  renderTable();
+  if (state.autoFit) fit();
+}
+
+// =====================================================================
+// 布局：分层（调用方在左、被调方在右）+ 层内重心排序；回边先剔除再排
+// =====================================================================
+function layout() {
+  const ids = state.nodes.map((n) => n.id);
+  const outs = new Map(ids.map((v) => [v, []])), ins = new Map(ids.map((v) => [v, []]));
+  for (const e of state.edges) { outs.get(e.src).push(e); ins.get(e.dst).push(e); }
+
+  // DFS 找回边并剔除，保证剩下的图是 DAG
+  const back = new Set(), color = new Map();
+  const dfs = (u) => {
+    color.set(u, 1);
+    for (const e of outs.get(u)) { const v = e.dst; if (color.get(v) === 1) back.add(e.id); else if (!color.has(v)) dfs(v); }
+    color.set(u, 2);
+  };
+  ids.forEach((v) => { if (!color.has(v)) dfs(v); });
+
+  // 最长路径分层：中间件/外部 IP 这类纯下游自然沉到最右
+  const rank = new Map(ids.map((v) => [v, 0])), indeg = new Map(ids.map((v) => [v, 0]));
+  for (const e of state.edges) if (!back.has(e.id)) indeg.set(e.dst, indeg.get(e.dst) + 1);
+  const queue = ids.filter((v) => indeg.get(v) === 0);
+  while (queue.length) {
+    const u = queue.shift(), r = rank.get(u);
+    for (const e of outs.get(u)) {
+      if (back.has(e.id)) continue;
+      if (r + 1 > rank.get(e.dst)) rank.set(e.dst, r + 1);
+      indeg.set(e.dst, indeg.get(e.dst) - 1);
+      if (indeg.get(e.dst) === 0) queue.push(e.dst);
+    }
+  }
+
+  const layers = [];
+  for (const v of ids) { const r = rank.get(v); (layers[r] = layers[r] || []).push(v); }
+  layers.forEach((l) => l.sort((a, b) => (outs.get(b).length - outs.get(a).length) || a.localeCompare(b)));
+  const bary = (v, pos, rel, fallback) => {
+    const arr = rel.get(v); if (!arr.length) return fallback;
+    let sum = 0, cnt = 0;
+    for (const e of arr) { const o = e.src === v ? e.dst : e.src; if (pos.has(o)) { sum += pos.get(o); cnt++; } }
+    return cnt ? sum / cnt : fallback;
+  };
+  for (let it = 0; it < 4; it++) {
+    for (let r = 1; r < layers.length; r++) {
+      const pos = new Map(layers[r - 1].map((v, i) => [v, i]));
+      layers[r] = layers[r].map((v, i) => [v, bary(v, pos, ins, i)]).sort((a, b) => a[1] - b[1]).map((x) => x[0]);
+    }
+    for (let r = layers.length - 2; r >= 0; r--) {
+      const pos = new Map(layers[r + 1].map((v, i) => [v, i]));
+      layers[r] = layers[r].map((v, i) => [v, bary(v, pos, outs, i)]).sort((a, b) => a[1] - b[1]).map((x) => x[0]);
+    }
+  }
+
+  const maxLen = Math.max(1, ...layers.map((l) => l.length));
+  const colH = maxLen * (H + GY) - GY;
+  layers.forEach((l, r) => {
+    const total = l.length * (H + GY) - GY, top = (colH - total) / 2;
+    l.forEach((v, i) => {
+      // 手动拖过的节点钉在原处：重排只动其他节点
+      if (state.pinned.has(v) && state.pos[v]) { state.target[v] = state.pos[v]; return; }
+      const t = { x: r * (W + GX), y: top + i * (H + GY) };
+      state.target[v] = t;
+      if (!state.pos[v]) state.pos[v] = { x: t.x, y: t.y };
+    });
+  });
+}
+
+function fit() {
+  const pts = state.nodes.map((n) => state.target[n.id] || state.pos[n.id]).filter(Boolean);
+  if (!pts.length) return;
+  const minX = Math.min(...pts.map((p) => p.x)), maxX = Math.max(...pts.map((p) => p.x)) + W;
+  const minY = Math.min(...pts.map((p) => p.y)), maxY = Math.max(...pts.map((p) => p.y)) + H;
+  // 底部留给图例与操作提示，免得左下角的节点被盖住
+  const r = svg.getBoundingClientRect(), padX = 44, padTop = 36, padBottom = 168;
+  const k = Math.max(0.3, Math.min(1.25, (r.width - padX * 2) / (maxX - minX), (r.height - padTop - padBottom) / (maxY - minY)));
+  state.k = k; state.tx = (r.width - (maxX - minX) * k) / 2 - minX * k;
+  state.ty = padTop + ((r.height - padTop - padBottom) - (maxY - minY) * k) / 2 - minY * k;
+  applyVp();
+}
+function applyVp() { vp.setAttribute('transform', `translate(${state.tx.toFixed(1)},${state.ty.toFixed(1)}) scale(${state.k.toFixed(3)})`); }
+
+// =====================================================================
+// DOM 同步（按 id 复用元素，悬停/选中态不会因为重绘丢失）
+// =====================================================================
+function createNodeEl(n) {
+  const g = el('g', {});
+  g._card = el('rect', { class: 'card', width: W, height: H, rx: 10 }, g);
+  g._ring = el('circle', { class: 'ring', cx: 16, cy: 20, r: 4 }, g);
+  el('circle', { class: 'dot', cx: 16, cy: 20, r: 4 }, g);
+  g._nm = el('text', { class: 'nm', x: 27, y: 24 }, g);
+  g._io = el('text', { class: 'io', x: W - 12, y: 23, 'text-anchor': 'end' }, g);
+  g._ns = el('text', { class: 'ns', x: 14, y: 43 }, g);
+  g._kd = el('text', { class: 'kd', x: W - 12, y: 43, 'text-anchor': 'end' }, g);
+  g._nb = el('g', { class: 'nb' }, g);
+  el('rect', { x: W - 40, y: -9, width: 34, height: 16, rx: 8 }, g._nb);
+  const t = el('text', { x: W - 23, y: 2.5, 'text-anchor': 'middle' }, g._nb); t.textContent = 'NEW';
+  el('title', {}, g);
+  g.addEventListener('pointerenter', () => { state.hover = n.id; applyDim(); });
+  g.addEventListener('pointerleave', () => { if (state.hover === n.id) { state.hover = null; applyDim(); } });
+  return g;
+}
+function updateNodeEl(g, n, fresh) {
+  const base = ['node', 'k-' + n.kind, n.active ? 'on' : 'idle'];
+  if (fresh) base.push('enter');
+  g._base = base.join(' ');
+  g._id = n.id;
+  g._nm.textContent = trunc(n.name, 17);
+  g._ns.textContent = n.ns || (n.kind === 'unknown' ? '集群外 / 未匹配身份' : '—');
+  g._kd.textContent = n.kindLabel;
+  g._io.textContent = `↑${n.inE} ↓${n.outE}`;
+  g._nb.style.display = n.isNew ? '' : 'none';
+  g.querySelector('title').textContent = `${n.id}\n${n.kindLabel} · 上游 ${n.inE} · 下游 ${n.outE} · 连接 ${n.count}`;
+}
+function createEdgeEl(e) {
+  const g = el('g', {});
+  g._hit = el('path', { class: 'hit' }, g);
+  g._line = el('path', { class: 'line' }, g);
+  g._lab = el('text', { class: 'elabel', 'text-anchor': 'middle' }, g);
+  g._parts = [];
+  g.addEventListener('pointerenter', () => { state.hover = e.id; applyDim(); showTip(e); });
+  g.addEventListener('pointermove', moveTip);
+  g.addEventListener('pointerleave', () => { if (state.hover === e.id) { state.hover = null; applyDim(); } tip.style.display = 'none'; });
+  return g;
+}
+function updateEdgeEl(g, e) {
+  const base = ['edge', e.active ? 'active' : 'idle'];
+  if (e.traceOnly) base.push('trace');
+  if (e.isNew) base.push('new');
+  g._base = base.join(' ');
+  g._id = e.id;
+  const real = e.ports.filter((p) => !p.trace && p.port);
+  const ports = real.length ? real.map((p) => p.port) : e.ports.map((p) => p.port);
+  const head = ports.length ? String(ports[0]) + (ports.length > 1 ? ` +${ports.length - 1}` : '') : '—';
+  g._lab.textContent = head + ' · ' + fmtCount(e.count) + (e.hasTrace && !e.traceOnly ? ' · 链路' : '');
+  g._lab.style.display = state.labels ? '' : 'none';
+  g._line.setAttribute('marker-end', `url(#${e.isNew ? 'm-new' : e.traceOnly ? 'm-trace' : e.active ? 'm-active' : 'm-idle'})`);
+  g._line.style.strokeWidth = (1.2 + Math.min(2.6, Math.log10(e.count + 1) * 0.75)).toFixed(2);
+  g._want = e.active && state.animate ? Math.max(1, Math.min(4, 1 + Math.floor(Math.log2(e.count + 1) / 2))) : 0;
+  if (g._parts.length !== g._want) {
+    g._parts.forEach((c) => c.remove());
+    g._parts = [];
+    for (let i = 0; i < g._want; i++) g._parts.push(el('circle', { class: 'pt', r: 2.6 }, g));
+  }
+}
+function syncDom() {
+  const liveN = new Set(state.nodes.map((n) => n.id));
+  for (const [id, g] of nodeEls) if (!liveN.has(id)) { g.remove(); nodeEls.delete(id); }
+  for (const n of state.nodes) {
+    let g = nodeEls.get(n.id);
+    const fresh = !g;
+    if (!g) { g = createNodeEl(n); nodeEls.set(n.id, g); gNodes.appendChild(g); }
+    updateNodeEl(g, n, fresh);
+  }
+  const liveE = new Set(state.edges.map((e) => e.id));
+  for (const [id, g] of edgeEls) if (!liveE.has(id)) { g.remove(); edgeEls.delete(id); }
+  for (const e of state.edges) {
+    let g = edgeEls.get(e.id);
+    if (!g) { g = createEdgeEl(e); edgeEls.set(e.id, g); gEdges.appendChild(g); }
+    updateEdgeEl(g, e);
+  }
+  applyDim();
+}
+function applyDim() {
+  const f = state.hover || state.selected;
+  let ns = null, es = null;
+  if (f) {
+    ns = new Set([f]); es = new Set();
+    if (state.nodeMap.has(f)) for (const e of state.edges) if (e.src === f || e.dst === f) { es.add(e.id); ns.add(e.src); ns.add(e.dst); }
+    else if (state.edges.some((e) => e.id === f)) { const e = state.edges.find((x) => x.id === f); es.add(f); ns.add(e.src); ns.add(e.dst); }
+  }
+  for (const n of state.nodes) {
+    const g = nodeEls.get(n.id); if (!g) continue;
+    let c = g._base;
+    if (ns) c += ns.has(n.id) ? ' hl' : ' dim';
+    if (n.id === state.selected) c += ' sel';
+    g.setAttribute('class', c);
+  }
+  for (const e of state.edges) {
+    const g = edgeEls.get(e.id); if (!g) continue;
+    g.setAttribute('class', g._base + (es ? (es.has(e.id) ? ' hl' : ' dim') : ''));
+  }
+}
+
+// =====================================================================
+// 每帧：节点缓动到目标位置 + 连线几何 + 流量粒子
+// =====================================================================
+function edgePath(s, t) {
+  const x1 = s.x + W, y1 = s.y + H / 2, x2 = t.x - 7, y2 = t.y + H / 2;
+  if (x2 - x1 > 24) { const c = Math.max(36, (x2 - x1) / 2); return `M${x1},${y1} C${x1 + c},${y1} ${x2 - c},${y2} ${x2},${y2}`; }
+  // 回边或同层：从下方绕过去
+  const dy = Math.max(64, Math.abs(y2 - y1) / 2 + 56);
+  return `M${x1},${y1} C${x1 + 96},${y1 + dy} ${x2 - 96},${y2 + dy} ${x2},${y2}`;
+}
+let lastTs = 0;
+function frame(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000 || 0); lastTs = ts;
+  for (const n of state.nodes) {
+    const p = state.pos[n.id], t = state.target[n.id];
+    if (!p || !t || state.pinned.has(n.id)) continue;
+    const dx = t.x - p.x, dy = t.y - p.y;
+    if (Math.abs(dx) > 0.25 || Math.abs(dy) > 0.25) { p.x += dx * 0.16; p.y += dy * 0.16; } else { p.x = t.x; p.y = t.y; }
+  }
+  for (const n of state.nodes) { const g = nodeEls.get(n.id), p = state.pos[n.id]; if (g && p) g.setAttribute('transform', `translate(${p.x.toFixed(1)},${p.y.toFixed(1)})`); }
+  for (const e of state.edges) {
+    const g = edgeEls.get(e.id), s = state.pos[e.src], t = state.pos[e.dst];
+    if (!g || !s || !t) continue;
+    const d = edgePath(s, t);
+    if (g._d !== d) { g._d = d; g._hit.setAttribute('d', d); g._line.setAttribute('d', d); g._len = g._line.getTotalLength(); }
+    if (state.labels) { const m = g._line.getPointAtLength(g._len * 0.5); g._lab.setAttribute('x', m.x.toFixed(1)); g._lab.setAttribute('y', (m.y - 6).toFixed(1)); }
+    if (g._want) {
+      const speed = 46 + 30 * Math.log10(e.count + 1);
+      g._parts.forEach((c, i) => {
+        const u = ((ts / 1000 * speed / g._len) + i / g._parts.length) % 1;
+        const pt = g._line.getPointAtLength(u * g._len);
+        c.setAttribute('cx', pt.x.toFixed(1)); c.setAttribute('cy', pt.y.toFixed(1));
+      });
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+// =====================================================================
+// 悬浮提示 / 面板 / 表格 / 统计
+// =====================================================================
+function showTip(e) {
+  const rows = e.ports.map((p) => {
+    const src = p.trace ? '链路' : (p.dirs.has('in') && p.dirs.has('out') ? '采集·双向' : p.dirs.has('in') ? '采集·入向' : '采集');
+    return `<div class="p"><div class="r"><span>端口</span><b>${p.port || '—'}</b><span>${esc(portName(p.port))}</span><span>${src}</span></div>
+      <div class="r"><span>连接</span><b>${p.count}</b><span>最近</span><b>${fmtAgo(p.last)}</b><span>${esc([...p.comms].join('/'))}</b></div></div>`;
+  }).join('');
+  tip.innerHTML = `<div class="h">${esc(e.src)} → ${esc(e.dst)}</div>
+    <div class="r"><span>连接</span><b>${e.count}</b><span>原始边</span><b>${e.raw}</b><span>首次</span><b>${fmtAgo(e.first)}</b></div>
+    <div class="r"><span>状态</span><b>${e.active ? '活跃' : '空闲'}</b>${e.isNew ? '<span>新增依赖</span>' : ''}</div>${rows}`;
+  tip.style.display = 'block';
+}
+function moveTip(ev) {
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(window.innerWidth - w - 12, ev.clientX + 14) + 'px';
+  tip.style.top = Math.min(window.innerHeight - h - 12, ev.clientY + 14) + 'px';
+}
+function renderStats() {
+  const a = state.edges.filter((e) => e.active).length, nw = state.edges.filter((e) => e.isNew).length;
+  $('#stats').innerHTML = `<span>节点 <b>${state.nodes.length}</b></span><span>业务边 <b>${state.edges.length}</b></span>
+    <span class="ok">活跃 <b>${a}</b></span><span class="bad">新增 <b>${nw}</b></span>`;
+}
+function relItem(e, dir) {
+  const other = dir === 'up' ? e.src : e.dst;
+  const ports = e.ports.filter((p) => p.port).map((p) => p.port).join(',') || '—';
+  return `<li data-go="${esc(other)}"><span class="s ${e.active ? 'on' : ''}"></span>
+    <span class="n">${esc(nameOf(other))} <small>${esc(nsOf(other))}</small>${e.isNew ? ' <span class="tag">NEW</span>' : ''}</span>
+    <span class="m">${ports} · ${fmtCount(e.count)} · ${fmtAgo(e.last)}</span></li>`;
+}
+function renderPanel() {
+  const box = $('#detail'), sel = state.selected && state.nodeMap.get(state.selected);
+  if (sel) {
+    const ups = state.edges.filter((e) => e.dst === sel.id), downs = state.edges.filter((e) => e.src === sel.id);
+    box.innerHTML = `
+      <div class="title">${esc(sel.name)}</div>
+      <div class="chips"><span class="chip">${esc(sel.ns || '无命名空间')}</span><span class="chip">${esc(sel.kindLabel)}</span>
+        <span class="chip ${sel.active ? 'ok' : ''}">${sel.active ? '活跃' : '空闲'}</span>${sel.isNew ? '<span class="chip bad">新增</span>' : ''}</div>
+      <div class="kv"><div><b>${ups.length}</b><span>上游</span></div><div><b>${downs.length}</b><span>下游</span></div>
+        <div><b>${fmtCount(sel.count)}</b><span>连接</span></div><div><b>${sel.first === Infinity ? '—' : fmtAgo(sel.first).replace('前', '')}</b><span>首次发现</span></div></div>
+      <div class="acts"><button class="btn" data-act="focus">${state.focus ? '退出聚焦' : '只看上下游 2 跳'}</button><button class="btn" data-act="clear">取消选中</button></div>
+      <h3>上游（谁在调它）</h3>${ups.length ? `<ul class="rel">${ups.map((e) => relItem(e, 'up')).join('')}</ul>` : '<div class="empty">没有被观测到的调用方</div>'}
+      <h3>下游（它在调谁）</h3>${downs.length ? `<ul class="rel">${downs.map((e) => relItem(e, 'down')).join('')}</ul>` : '<div class="empty">没有下游依赖 —— 不代表它不依赖任何东西，只代表窗口内没有连接</div>'}
+      ${sel.kind === 'unknown' ? `<h3>端口</h3><div class="empty">${[...sel.ports].map((p) => p + (portName(p) ? '（' + portName(p) + '）' : '')).join('、') || '—'}。身份快照里没有这个 IP（集群外或快照未覆盖），按端口猜中间件类型。</div>` : ''}`;
+  } else {
+    const top = state.edges.slice(0, 8), max = top.length ? top[0].count : 1;
+    const fresh = state.edges.filter((e) => e.isNew);
+    box.innerHTML = `
+      <div class="title">概览</div>
+      <div class="chips"><span class="chip">最近 ${state.since >= 1440 ? state.since / 1440 + ' 天' : state.since >= 60 ? state.since / 60 + ' 小时' : state.since + ' 分钟'}</span>
+        <span class="chip">${state.edges.length} 条业务边</span></div>
+      <h3>调用量 Top</h3>
+      ${top.length ? `<ul class="rel">${top.map((e) => `<li data-go="${esc(e.src)}"><span class="s ${e.active ? 'on' : ''}"></span>
+        <span class="n">${esc(nameOf(e.src))} → ${esc(nameOf(e.dst))}${e.isNew ? ' <span class="tag">NEW</span>' : ''}<span class="bar2"><i style="width:${Math.max(4, e.count / max * 100).toFixed(0)}%"></i></span></span>
+        <span class="m">${fmtCount(e.count)}</span></li>`).join('')}</ul>` : '<div class="empty">窗口内没有边</div>'}
+      <h3>新增依赖</h3>
+      ${fresh.length ? `<ul class="rel">${fresh.map((e) => `<li data-go="${esc(e.src)}"><span class="s on"></span><span class="n">${esc(nameOf(e.src))} → ${esc(nameOf(e.dst))}:${e.ports[0] ? e.ports[0].port : ''}</span><span class="m">${fmtAgo(e.first)}</span></li>`).join('')}</ul>` : '<div class="empty">10 分钟内没有新依赖</div>'}
+      <div class="empty">点节点看上下游；悬停连线看端口明细。身份来自 VM kube-state-metrics 快照（5 分钟刷新），与采集窗口相互独立；
+        同名的工作负载（作为调用方）与 Service（作为被调方）合并成一个节点。</div>`;
+  }
+  $('#events').innerHTML = state.events.slice(0, 40).map((ev) => `<li class="${ev.type}"><span class="t">${fmtClock(ev.t)}</span><span class="x">${esc(ev.text)}</span></li>`).join('');
+}
+function renderTable() {
+  if (state.view !== 'table') return;
+  const rows = state.edges.map((e) => `<tr><td class="mono">${esc(e.src)}</td><td class="mono">${esc(e.dst)}</td>
+    <td class="mono">${e.ports.map((p) => p.port || '—').join(', ')}</td><td>${e.count}</td><td>${e.raw}</td>
+    <td><span class="pill ${e.hasTrace ? 'ok' : ''}">${e.hasTrace ? '采集+链路' : '采集'}</span></td>
+    <td><span class="pill ${e.active ? 'ok' : ''}">${e.active ? '活跃' : '空闲'}</span></td>
+    <td>${e.isNew ? '<span class="pill bad">新增</span>' : '—'}</td><td>${fmtAgo(e.first)}</td><td>${fmtAgo(e.last)}</td></tr>`).join('');
+  $('#tablewrap').innerHTML = `<table><thead><tr><th>源（发起方）</th><th>目的（接收方）</th><th>端口</th><th>次数</th><th>原始边</th><th>来源</th><th>状态</th><th>首次</th><th>最近活跃</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="9">窗口内没有边</td></tr>'}</tbody></table>`;
+}
+
+// =====================================================================
+// 实时模拟：把「动态」演出来 —— 流量抖动 / 空闲复活 / 转空闲 / 新增 / 消失
+// =====================================================================
+function pushEvent(type, text) { state.events.unshift({ t: Date.now(), type, text }); if (state.events.length > 80) state.events.pop(); }
+function injectDependency() {
+  const has = (c) => RAW.some((e) => e.src === c[0] && e.dst === c[2] && e.dst_port === c[4]);
+  const pool = CANDIDATES.filter((c) => !has(c));
+  let c;
+  if (pool.length) c = pool[Math.floor(Math.random() * pool.length)];
+  else c = [CANDIDATES[Math.floor(Math.random() * CANDIDATES.length)][0], 'pod', `10.20.${4 + Math.floor(Math.random() * 5)}.${10 + Math.floor(Math.random() * 80)}`, 'unknown', [3306, 6379, 9092, 443][Math.floor(Math.random() * 4)]];
+  RAW.push(E(c[0], c[1], c[2], c[3], c[4], 3 + Math.floor(Math.random() * 20), { first: 0, last: 0, comm: 'java' }));
+  pushEvent('new', `新增依赖 ${c[0]} → ${c[2]}:${c[4]}`);
+  derive();
+}
+function simulate() {
+  const now = Date.now(), rnd = Math.random, pick = (a) => a[Math.floor(rnd() * a.length)];
+  const live = RAW.filter((e) => e.sample_comm !== 'trace');
+  for (let i = 0; i < 3; i++) {
+    const e = pick(live); if (!e) continue;
+    e.count = Math.max(1, Math.round(e.count * (0.82 + rnd() * 0.4)));
+    e.last_seen = new Date(now).toISOString();
+  }
+  const idle = live.filter((e) => now - Date.parse(e.last_seen) > ACTIVE_MS);
+  if (idle.length && rnd() < 0.35) { const e = pick(idle); e.last_seen = new Date(now).toISOString(); e.count = Math.max(1, Math.round(e.count * 0.6)); pushEvent('wake', `${e.src} → ${e.dst}:${e.dst_port} 重新有流量`); }
+  const act = live.filter((e) => now - Date.parse(e.last_seen) <= ACTIVE_MS);
+  if (act.length > 8 && rnd() < 0.22) { const e = pick(act); e.last_seen = new Date(now - (17 + rnd() * 20) * 60000).toISOString(); pushEvent('idle', `${e.src} → ${e.dst}:${e.dst_port} 转为空闲`); }
+  if (rnd() < 0.3) injectDependency();
+  const gone = RAW.filter((e) => now - Date.parse(e.last_seen) > 30 * 60000);
+  if (gone.length > 2 && rnd() < 0.18) { const e = pick(gone); RAW.splice(RAW.indexOf(e), 1); pushEvent('gone', `${e.src} → ${e.dst}:${e.dst_port} 依赖消失`); }
+  derive();
+}
+let timer = null;
+function setLive(on) {
+  state.live = on;
+  if (timer) { clearInterval(timer); timer = null; }
+  if (on) timer = setInterval(simulate, 2500);
+  $('#live').classList.toggle('on', on);
+  $('#liveText').textContent = on ? '实时模拟中 · 每 2.5s' : '已暂停';
+  $('#toggleLive').textContent = on ? '暂停实时' : '继续实时';
+}
+
+// =====================================================================
+// 交互
+// =====================================================================
+function select(id) { state.selected = id; if (!id) state.focus = false; applyDim(); renderPanel(); }
+let drag = null;
+svg.addEventListener('pointerdown', (ev) => {
+  const g = ev.target.closest('.node');
+  if (g) { const p = state.pos[g._id]; drag = { type: 'node', id: g._id, sx: ev.clientX, sy: ev.clientY, ox: p.x, oy: p.y, moved: false }; }
+  else { drag = { type: 'pan', sx: ev.clientX, sy: ev.clientY, ox: state.tx, oy: state.ty, moved: false }; svg.classList.add('panning'); }
+  svg.setPointerCapture(ev.pointerId);
+});
+svg.addEventListener('pointermove', (ev) => {
+  if (!drag) return;
+  const dx = ev.clientX - drag.sx, dy = ev.clientY - drag.sy;
+  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true;
+  if (!drag.moved) return;
+  state.autoFit = false;
+  if (drag.type === 'pan') { state.tx = drag.ox + dx; state.ty = drag.oy + dy; applyVp(); }
+  else { const p = state.pos[drag.id]; p.x = drag.ox + dx / state.k; p.y = drag.oy + dy / state.k; state.pinned.add(drag.id); state.target[drag.id] = { x: p.x, y: p.y }; }
+});
+svg.addEventListener('pointerup', () => {
+  if (!drag) return;
+  const d = drag; drag = null; svg.classList.remove('panning');
+  if (!d.moved) select(d.type === 'node' ? (state.selected === d.id ? null : d.id) : null);
+});
+svg.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  const r = svg.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  const k = Math.max(0.25, Math.min(2.4, state.k * Math.exp(-ev.deltaY * 0.0015)));
+  state.tx = mx - (mx - state.tx) * k / state.k; state.ty = my - (my - state.ty) * k / state.k; state.k = k;
+  state.autoFit = false; applyVp();
+}, { passive: false });
+svg.addEventListener('dblclick', (ev) => { if (!ev.target.closest('.node')) { state.autoFit = true; fit(); } });
+window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') select(null); });
+window.addEventListener('resize', () => { if (state.autoFit) fit(); });
+
+$('#detail').addEventListener('click', (ev) => {
+  const li = ev.target.closest('[data-go]');
+  if (li) { select(li.dataset.go); return; }
+  const act = ev.target.closest('[data-act]');
+  if (!act) return;
+  if (act.dataset.act === 'focus') state.focus = !state.focus;
+  if (act.dataset.act === 'clear') { state.focus = false; select(null); return; }
+  derive();
+});
+$('#viewSeg').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  state.view = b.dataset.view;
+  [...$('#viewSeg').children].forEach((x) => x.classList.toggle('on', x === b));
+  $('#svg').style.display = state.view === 'graph' ? '' : 'none';
+  $('#tablewrap').style.display = state.view === 'table' ? 'block' : 'none';
+  if (state.view === 'graph') { state.autoFit = true; fit(); } else renderTable();
+});
+$('#since').addEventListener('change', (e) => { state.since = Number(e.target.value); derive(); });
+$('#ns').addEventListener('change', (e) => { state.ns = e.target.value; derive(); });
+$('#search').addEventListener('input', (e) => { state.search = e.target.value; derive(); });
+$('#activeOnly').addEventListener('change', (e) => { state.activeOnly = e.target.checked; derive(); });
+$('#showTrace').addEventListener('change', (e) => { state.showTrace = e.target.checked; derive(); });
+$('#showUnknown').addEventListener('change', (e) => { state.showUnknown = e.target.checked; derive(); });
+$('#animate').addEventListener('change', (e) => { state.animate = e.target.checked; syncDom(); });
+$('#labels').addEventListener('change', (e) => { state.labels = e.target.checked; syncDom(); });
+$('#inject').addEventListener('click', injectDependency);
+$('#relayout').addEventListener('click', () => { state.pinned.clear(); state.autoFit = true; derive(); });
+$('#fit').addEventListener('click', () => { state.autoFit = true; fit(); });
+$('#toggleLive').addEventListener('click', () => setLive(!state.live));
+$('#theme').addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('#theme').textContent = dark ? '亮色' : '暗色';
+});
+
+// ---------- 启动 ----------
+(function init() {
+  const nss = [...new Set(RAW.flatMap((e) => [nsOf(e.src), nsOf(e.dst)]).filter(Boolean))].sort();
+  $('#ns').innerHTML = '<option value="">全部命名空间</option>' + nss.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  pushEvent('wake', '身份快照已加载（模拟 kube-state-metrics，5 分钟刷新）');
+  derive();
+  setLive(true);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import SubNav from '../components/SubNav.vue';
 import StateBlock from '../components/StateBlock.vue';
+import NetflowTopo from '../components/NetflowTopo.vue';
 import { api } from '../lib/api';
 import { useEsc } from '../lib/useEsc';
 import { toast } from '../lib/store';
@@ -225,6 +226,7 @@ const nfSince = () => {
 // 原始边列表看「哪个 IP 连了谁」，这张表看「哪个服务调用了哪个服务」。
 // 身份来自 VM 的 kube-state-metrics 快照（5 分钟刷新），与采集窗口相互独立。
 const nfTopo = ref(null);
+const nfSnapAt = ref('');
 const nfTopoErr = ref('');
 const nfTopoLoading = ref(false);
 
@@ -238,6 +240,8 @@ async function loadNetflowTopo() {
     q.set('since_minutes', String(f.since_minutes));
     const d = await api.netflowTopology(q.toString());
     nfTopo.value = d.edges || [];
+    // 身份快照可能未配置 VM：后端回零值时间，组件里按「未知」显示
+    nfSnapAt.value = d.snapshot_at || '';
   } catch (e) {
     nfTopoErr.value = e.message || '查询失败';
     nfTopo.value = null;
@@ -449,40 +453,19 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
       <div class="card">
         <div class="sec">
           <h2>服务拓扑</h2>
-          <span class="tiny">最近 {{ nfSince() }} · {{ (nfTopo && nfTopo.length) || 0 }} 条业务边 · 采集 = 四元组（全覆盖），链路 = 追踪栈的服务图（插桩服务）</span>
+          <span class="tiny">最近 {{ nfSince() }} · 采集 = 四元组（全覆盖），链路 = 追踪栈的服务图（插桩服务）</span>
         </div>
-        <StateBlock v-if="nfTopoLoading && !nfTopo" kind="loading" variant="card" :rows="3" />
-        <StateBlock v-else-if="nfTopoErr" kind="error" :title="nfTopoErr">
+        <StateBlock v-if="nfTopoErr" kind="error" :title="nfTopoErr">
           <button class="btn ghost sm" @click="loadNetflowTopo">重试</button>
         </StateBlock>
-        <StateBlock v-else-if="nfTopo && !nfTopo.length" kind="empty"
-                    title="没有可聚合的边" desc="原始边列表里有数据但没有拓扑时，通常是 VM 快照未配置或 IP 匹配不上。" />
-        <table v-else-if="nfTopo">
-          <thead>
-            <tr>
-              <th style="width:220px">源（发起方）</th>
-              <th style="width:220px">目的（接收方）</th>
-              <th style="width:70px">端口</th>
-              <th style="width:70px">方向</th>
-              <th style="width:90px">次数</th>
-              <th style="width:80px">来源</th>
-              <th style="width:70px">状态</th>
-              <th style="width:150px">最近活跃</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(e, i) in nfTopo" :key="i">
-              <td class="mono tiny">{{ e.src }}</td>
-              <td class="mono tiny">{{ e.dst }}<span v-if="e.dst_kind === 'service'" class="pill ok" style="margin-left:6px">svc</span></td>
-              <td>{{ e.dst_port }}</td>
-              <td><span class="pill" :class="e.direction === 'out' ? 'ok' : 'off'">{{ nfDir(e.direction) }}</span></td>
-              <td>{{ e.count }}</td>
-              <td><span class="pill" :class="e.sample_comm === 'trace' ? 'ok' : 'off'">{{ e.sample_comm === 'trace' ? '链路' : '采集' }}</span></td>
-              <td><span class="pill" :class="e.active ? 'ok' : 'off'">{{ e.active ? '活跃' : '空闲' }}</span></td>
-              <td class="tiny">{{ fmtTs(e.last_seen) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <!-- 动态拓扑图（ADR 0010）：分层布局 + 活跃/空闲/新增三态 + 上下游聚焦；
+             表格视图收进组件的工具条切换，原来的条目列表没有丢 -->
+        <NetflowTopo v-else
+                     :edges="nfTopo || []"
+                     :loading="nfTopoLoading"
+                     :since-minutes="nfFilter.since_minutes"
+                     :snapshot-at="nfSnapAt"
+                     @refresh="loadNetflowTopo" />
       </div>
 
       <div class="card">
