@@ -316,9 +316,11 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 
 ### 四元组（quadruple）
 
-一条连接的身份：`(proto, src_ip, src_port, dst_ip, dst_port)`，再加**方向**
-（`out` = TCP `SYN_SENT` 出向，`in` = `SYN_RECV` 入向）。节点只报**去重边**
-（`count` + `first_seen_ms`/`last_seen_ms`），不报原始事件流。
+一条**边**的身份：`(proto, direction, src_ip, dst_ip, dst_port)` —— **源端口不参与
+边身份**（重连换临时端口，含端口会把一条边拆成 N 行；`count` = 窗口内该边的连接
+次数，`src_port` 只是首见样本），再加方向（`out` = TCP `SYN_SENT` 出向，
+`in` = `SYN_RECV` 入向）。节点只报**去重边**（`count` + `first_seen_ms`/`last_seen_ms`），
+不报原始事件流。
 
 - 本版仅采 TCP（`SYN_SENT` / `SYN_RECV`）；UDP/DNS 与 LISTEN 暂不做
 - 挂载点是 `raw_tp/inet_sock_set_state`，不是 `tcp_connect`（后者入口时 `skc_num`
@@ -332,7 +334,7 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 否则幂等键变了会重复插），终点 `window_end` 由服务端算（start + `window_sec`，
 默认 60s；被管机器的时钟不可信）。单窗口上限 2000 条边。
 
-- 幂等键：`(hostname, window_start, proto, direction, src_ip, src_port, dst_ip, dst_port)`
+- 幂等键：`(hostname, window_start, proto, direction, src_ip, dst_ip, dst_port)`（不含源端口，0072）
 - 两层开关（ADR 0010）：**平台开关** `core_netflow_config.enabled` 随心跳下发
   （配置页 / `PUT /api/v1/config/netflow`）；**本机刹车** `OPS_HUB_NETFLOW=0` 强制禁用
   单台机器、优先于平台开关。拿不到明确指令一律不采（fail-closed）

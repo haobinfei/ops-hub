@@ -96,13 +96,16 @@ impl FlowEvent {
     }
 }
 
-/// 聚合后的一条边。源端口不参与「边」的语义（重连会换端口），但第一版仍按
-/// 完整五元组保留细节，后续做拓扑再折叠到 (src身份, dst身份)。
+/// 聚合后的一条边。边身份 = (proto, direction, src_ip, dst_ip, dst_port)，
+/// **源端口不参与**：出向连接每次重连换临时端口，入向的客户端端口同理 ——
+/// 把它放进身份会把「同一条边」拆成 N 行，除了端口全一样。
+/// count 的语义因此是「本窗口内该边的连接次数」；src_port 只留首见样本。
 #[derive(Debug, Clone)]
 pub struct Flow {
     pub proto: &'static str,
     pub direction: &'static str,
     pub src_ip: String,
+    /// 首见样本：同一窗口内同一条边的多次连接各用各的临时端口，这里只留第一个。
     pub src_port: u16,
     pub dst_ip: String,
     pub dst_port: u16,
@@ -115,7 +118,7 @@ pub struct Flow {
     pub cgroup_id: u64,
 }
 
-/// 按 (proto, saddr, sport, daddr, dport, direction) 去重聚合。
+/// 按 (proto, saddr, daddr, dport, direction) 去重聚合 —— 源端口不参与边身份。
 pub fn aggregate(events: &[FlowEvent]) -> Vec<Flow> {
     let mut map: BTreeMap<String, Flow> = BTreeMap::new();
     for e in events {
@@ -132,10 +135,7 @@ pub fn aggregate(events: &[FlowEvent]) -> Vec<Flow> {
         };
         let src_ip = FlowEvent::ip_text(&e.saddr, e.family);
         let dst_ip = FlowEvent::ip_text(&e.daddr, e.family);
-        let key = format!(
-            "{proto}|{src_ip}:{}|{dst_ip}:{}|{direction}",
-            e.sport, e.dport
-        );
+        let key = format!("{proto}|{src_ip}|{dst_ip}:{}|{direction}", e.dport);
         match map.get_mut(&key) {
             Some(f) => {
                 f.count = f.count.saturating_add(1);
@@ -518,6 +518,22 @@ mod tests {
         assert_eq!(out.dst_port, 6379);
         assert_eq!(out.first_seen_ms, 100);
         assert_eq!(out.last_seen_ms, 200);
+    }
+
+    #[test]
+    fn reconnect_folds_into_one_edge() {
+        // 重连换临时端口：边身份不含源端口，两条事件折叠成 count=2，
+        // src_port 留首见样本 —— 这是「边」语义的核心断言。
+        let e1 = ev(PROBE_SYN_SENT, [10, 0, 0, 1], 51234, [10, 96, 0, 10], 3306);
+        let mut e2 = e1.clone();
+        e2.ts_ms = 1000;
+        e2.sport = 51235; // 重连后的新临时端口
+        let flows = aggregate(&[e1, e2]);
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].count, 2);
+        assert_eq!(flows[0].src_port, 51234);
+        assert_eq!(flows[0].first_seen_ms, 100);
+        assert_eq!(flows[0].last_seen_ms, 1000);
     }
 
     #[test]

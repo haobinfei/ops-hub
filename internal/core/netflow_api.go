@@ -71,8 +71,11 @@ type netflowEdge struct {
 
 // handleAgentNetflows POST /api/v1/agent/netflows
 //
-// 幂等：唯一键 (hostname, window_start, proto, direction, src_ip, src_port,
-// dst_ip, dst_port) + ON CONFLICT DO NOTHING。agent 重试/重复投递不会翻倍。
+// 幂等：唯一键 (hostname, window_start, proto, direction, src_ip, dst_ip,
+// dst_port) + ON CONFLICT DO NOTHING。agent 重试/重复投递不会翻倍。
+// **唯一键不含 src_port**：重连换临时端口会把同一条边拆成多行（除端口全同），
+// 边身份只有 (proto, direction, src_ip, dst_ip, dst_port)，count = 窗口内连接
+// 次数；src_port 列只是首见样本（agent 侧聚合键同步，见 agent/src/netflow.rs）。
 func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 	s.requireAgent(func(w http.ResponseWriter, r *http.Request, agentID string, body []byte) {
 		var req netflowReqWire
@@ -199,7 +202,7 @@ func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 					$13::int[], $14::int[], $15::text[], $16::bigint[]
 				) AS u(proto, direction, src_ip, src_port, dst_ip, dst_port, cnt,
 				       first_ms, last_ms, pid, uid, comm, cgroup)
-				ON CONFLICT (hostname, window_start, proto, direction, src_ip, src_port, dst_ip, dst_port)
+				ON CONFLICT (hostname, window_start, proto, direction, src_ip, dst_ip, dst_port)
 				DO NOTHING`,
 				host, windowStart, windowEnd,
 				protos, dirs, srcIPs, srcPorts, dstIPs, dstPorts, counts,

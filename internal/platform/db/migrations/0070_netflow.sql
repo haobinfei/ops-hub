@@ -44,9 +44,9 @@ CREATE TABLE IF NOT EXISTS core_agent_netflows (
     comm          text        NOT NULL DEFAULT '',
     cgroup_id     bigint      NOT NULL DEFAULT 0,
     received_at   timestamptz NOT NULL DEFAULT now(),
-    -- 同一台机器同一个窗口同一条边：唯一。source port 参与键，
-    -- 因为本版保留五元组细节（第一版按五元组粒度，后续再折叠）。
-    CONSTRAINT uq_agent_netflow UNIQUE (hostname, window_start, proto, direction, src_ip, src_port, dst_ip, dst_port)
+    -- 同一台机器同一个窗口同一条边：唯一。边身份不含 src_port
+    -- （重连换临时端口，含端口会把一条边拆成 N 行；见 0072 修正）。
+    CONSTRAINT uq_agent_netflow UNIQUE (hostname, window_start, proto, direction, src_ip, dst_ip, dst_port)
 );
 
 -- 查询面：按时间倒序看某台机器 / 某个目的 IP 的边。
