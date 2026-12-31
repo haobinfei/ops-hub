@@ -54,9 +54,18 @@ enum {
 
 // struct sock 的第一个成员是 struct sock_common __sk_common（offset 0），
 // 以下偏移都相对 sock 指针。这几个字段 2.6 → 6.x 布局从未变化。
-#define SKC_OFF_RCV_SADDR 0  // __be32（网络序；addrpair 高 32 位是 daddr）
-#define SKC_OFF_DADDR    4   // __be32
-#define SKC_OFF_DPORT    12  // __be16（portpair 低 32 位的高 16 位）
+//
+// ⚠️ daddr/rcv_saddr 的顺序极易写反（v1 真机数据抓到过）：skc_addrpair 的
+// 低 32 位（offset 0）是 **skc_daddr（对端地址）**，offset 4 才是 skc_rcv_saddr
+// （本机地址）——内核 struct 成员顺序就是 daddr 在前。
+//
+// 另一个重要语义：skc_daddr 记录的是应用 connect() 的**原始目标** ——
+// iptables/ipvs 的 DNAT 发生在 conntrack 层，不改 socket。所以出向边看到的
+// dst 是 Service ClusterIP（应用直连 Pod 时才是 Pod IP）：拓扑的「边指向
+// Service」在采集层就天然成立。
+#define SKC_OFF_DADDR    0   // __be32（网络序；对端地址，addrpair 低 32 位）
+#define SKC_OFF_RCV_SADDR 4  // __be32（本机地址）
+#define SKC_OFF_DPORT    12  // __be16（网络序；portpair 低 32 位的高 16 位）
 #define SKC_OFF_NUM      14  // __u16（主机字节序）
 #define SKC_OFF_FAMILY   16  // __u16
 
