@@ -38,7 +38,7 @@ pub fn capabilities() -> Vec<String> {
 }
 
 pub fn list() -> Vec<&'static str> {
-    vec!["echo"]
+    vec!["echo", "netflow"]
 }
 
 /// 执行一个任务。返回退出码。
@@ -54,6 +54,7 @@ pub fn run(
     if let Some(name) = spec["module"].as_str() {
         return match name {
             "echo" => echo(params, dry_run, out),
+            "netflow" => crate::netflow::module(params, dry_run, out),
             other => Err(format!("未知模块: {other}")),
         };
     }

@@ -374,6 +374,9 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		// 自更新也走心跳：agent 每 30 秒都会来一次，不需要额外的轮询通道。
 		// 只在下发开关打开时才查 arch（多一次查询，关着就不花这个钱）。
 		resp := map[string]any{"ok": true, "cancel": cancels}
+		// 四元组采集开关随心跳下发（ADR 0010）：agent 侧拿不到就当关（fail-closed），
+		// 老 agent 不认识这个字段会直接忽略，互不影响。
+		resp["netflow"] = map[string]any{"enabled": s.netflowEnabled(r.Context())}
 		if updateEnabled() {
 			var arch string
 			_ = s.db.QueryRow(r.Context(), `SELECT arch FROM core_agents WHERE agent_id = $1`, agentID).

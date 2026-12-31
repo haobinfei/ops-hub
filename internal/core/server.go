@@ -285,6 +285,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startOrphanAbsorb(ctx)
 	s.startReleaseScan(ctx)
 	s.startReleaseStaleSweep(ctx)
+	s.startNetflowPrune(ctx)
 }
 
 func (s *Server) routes() {
@@ -389,6 +390,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/agent/poll", s.handleAgentPoll)
 	s.mux.HandleFunc("POST /api/v1/agent/tasks/{id}/log", s.handleAgentTaskLog)
 	s.mux.HandleFunc("POST /api/v1/agent/tasks/{id}/finish", s.handleAgentTaskFinish)
+	// 节点四元组上报（ADR 0010），以及最小只读查询
+	s.mux.HandleFunc("POST /api/v1/agent/netflows", s.handleAgentNetflows)
+	s.mux.HandleFunc("GET /api/v1/netflows", s.handleListNetflows)
 
 	// 作业域
 	s.mux.HandleFunc("GET /api/v1/jobs", s.handleListJobs)
@@ -424,6 +428,9 @@ func (s *Server) routes() {
 	// 根因调查运行期配置（断点续跑参数）：读登录、写 iam:manage
 	s.mux.HandleFunc("GET /api/v1/config/rca", s.handleGetRuntimeConfig)
 	s.mux.HandleFunc("PUT /api/v1/config/rca", s.handleSaveRuntimeConfig)
+	// 节点四元组采集全局开关（ADR 0010）：读登录、写 iam:manage，心跳下发给 agent
+	s.mux.HandleFunc("GET /api/v1/config/netflow", s.handleGetNetflowConfig)
+	s.mux.HandleFunc("PUT /api/v1/config/netflow", s.handleSaveNetflowConfig)
 
 	// 模型建议域已下线（ADR 0005）：前端入口与页面已删除，历史数据保留。
 	// GET 只读接口仍可查看历史建议 / 离线评估集；所有写入口统一返回 410，

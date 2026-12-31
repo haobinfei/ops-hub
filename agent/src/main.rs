@@ -18,6 +18,7 @@ mod hmac;
 mod hostinfo;
 mod http;
 mod modules;
+mod netflow;
 mod runner;
 mod state;
 mod update;

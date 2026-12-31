@@ -34,6 +34,8 @@ async function load() {
       dims.value = await api.configDimensions();
     } else if (tab.value === 'rca') {
       await loadRca();
+    } else if (tab.value === 'netflow') {
+      await loadNetflow();
     }
   } catch (e) {
     err.value = e.message || '加载失败';
@@ -143,6 +145,30 @@ async function saveRca() {
   }
 }
 
+// ---------- 四元组采集全局开关（ADR 0010） ----------
+// 只有 enabled 一个值；生效路径（心跳下发 → 下一个采集窗口）由后端 effective_note 下发。
+const netflow = ref(null);
+const nfBusy = ref(false);
+
+async function loadNetflow() {
+  netflow.value = await api.configNetflow();
+}
+
+async function saveNetflow() {
+  const c = (netflow.value && netflow.value.config) || {};
+  nfBusy.value = true;
+  try {
+    const d = await api.saveConfigNetflow({ enabled: c.enabled === true });
+    toast(d.config && d.config.enabled ? '已开启采集' : '已关闭采集');
+    // PUT 响应不带 effective_note/updated_*，重拉一次拿全（与 rca 页的 loadRca 同理）
+    await loadNetflow();
+  } catch (e) {
+    toast(e.message || '保存失败', 'bad');
+  } finally {
+    nfBusy.value = false;
+  }
+}
+
 const fmtTs = (s) => (s ? String(s).replace('T', ' ').slice(0, 19) : '—');
 const bound = (k) => ((rca.value && rca.value.bounds && rca.value.bounds[k]) || [null, null]);
 
@@ -156,7 +182,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
 
 <template>
   <div class="page">
-    <PageHead title="排查手册" sub="排查手册 / 合并维度 / 根因调查" />
+    <PageHead title="排查手册" sub="排查手册 / 合并维度 / 根因调查 / 四元组采集" />
 
     <SubNav site="config" :pages="PAGES.config" :current="tab" />
 
@@ -300,6 +326,42 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
           <div class="row-end">
             <button class="btn ghost sm" :disabled="rcaBusy" @click="fillRcaDefaults">填入默认值</button>
             <button class="btn sm" :disabled="rcaBusy" @click="saveRca">保存</button>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ============ 四元组采集全局开关（ADR 0010） ============ -->
+    <template v-else-if="tab === 'netflow'">
+      <div class="card">
+        <div class="sec">
+          <h2>四元组采集</h2>
+          <span class="tiny">节点 TCP 边观测 · 全局开关</span>
+        </div>
+        <StateBlock v-if="loading" kind="loading" variant="card" :rows="2" />
+        <div v-else-if="netflow" class="card-body">
+          <p class="tiny hint">
+            开启后，装了 runner（有 CAP_BPF）的机器每 60 秒在内核里记一次「谁连了谁」的 TCP 边，
+            用于补 Istio/OTel 看不到的<b>直连依赖</b>（MySQL/Redis 等，ADR 0010）。
+            数据只落平台表，不出现在任何对外接口；关闭即停止采集，已落的数据按 7 天保留期清理。
+          </p>
+          <label class="fld" style="max-width: 320px">
+            <span>采集开关</span>
+            <div>
+              <button class="btn sm" :class="netflow.config && netflow.config.enabled ? 'ghost' : ''"
+                      :disabled="nfBusy" @click="netflow.config.enabled = !netflow.config.enabled">
+                {{ netflow.config && netflow.config.enabled ? '采集中（点击关闭）' : '已关闭（点击开启）' }}
+              </button>
+            </div>
+          </label>
+          <p class="tiny hint">
+            {{ netflow.effective_note }}
+            <template v-if="netflow.config.updated_at">
+              · 最后修改：{{ netflow.config.updated_by || '—' }} · {{ fmtTs(netflow.config.updated_at) }}
+            </template>
+          </p>
+          <div class="row-end">
+            <button class="btn sm" :disabled="nfBusy" @click="saveNetflow">保存</button>
           </div>
         </div>
       </div>

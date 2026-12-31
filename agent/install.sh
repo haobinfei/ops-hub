@@ -109,6 +109,10 @@ cat > "$ENV_FILE" <<EOF
 OPS_HUB_SERVER=$SERVER
 OPS_HUB_TOKEN=$TOKEN
 OPS_HUB_INTERVAL=30
+# 四元组采集（ADR 0010）：auto = 跟平台的全局开关走（配置页「四元组采集」）；
+# 0 = 这台机器强制禁用（eBPF 出问题时的紧急刹车，优先于平台开关）。
+# 需要 runner 有 CAP_BPF（上面 unit 里已给）。
+OPS_HUB_NETFLOW=${OPS_HUB_NETFLOW:-auto}
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -199,6 +203,18 @@ ProtectHome=no
 StateDirectory=ops-hub-agent
 StateDirectoryMode=0750
 IPAddressDeny=any
+
+# 四元组采集（ADR 0010）：在 runner 里加载 eBPF 程序，需要 BPF 与 perf 能力。
+# 这是有意的边界让步：采集结果只经本地 unix socket 交给 agent 出网，
+# 「有网的不能写、能写的不能连出去」不变；拿掉这两个能力只是让 netflow 采不到，
+# 不影响作业执行。
+# 5.8+ 内核用 CAP_BPF + CAP_PERFMON；更老的内核只认 CAP_SYS_ADMIN，没有它
+# 程序校验就过不去。三个都给，旧内核上多出的那个无害。
+# NoNewPrivileges=no 是必需的：AmbientCapabilities 在 NoNewPrivileges=yes 下会被清空。
+# 只写 AmbientCapabilities、**不写 CapabilityBoundingSet**：shell 模块要跑
+# chown / mount 之类的命令，砍掉 bounding set 会让这些普通 root 操作失败，
+# 那就把作业执行一起弄坏了。
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN
 
 [Install]
 WantedBy=multi-user.target

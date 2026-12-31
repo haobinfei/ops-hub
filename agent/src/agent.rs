@@ -22,6 +22,7 @@ use crate::config::Config;
 use crate::hostinfo;
 use crate::http::{self, Client};
 use crate::modules;
+use crate::netflow;
 use crate::state::{State, Store};
 use crate::update;
 
@@ -77,6 +78,9 @@ pub fn run(cfg: Config) {
     let store = Arc::new(store);
     let running: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
     let cancels: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
+    // 平台侧的四元组采集开关（心跳下发）。初始 false：拿不到明确指令就不采。
+    let netflow_on: Arc<std::sync::atomic::AtomicBool> =
+        Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     eprintln!(
         "ops-hub-agent {} 启动：server={} interval={}s host={} caps={:?}",
@@ -95,6 +99,7 @@ pub fn run(cfg: Config) {
         let interval = cfg.interval;
         let cfg2 = cfg.clone();
         let hb_store = store.clone();
+        let netflow_on = netflow_on.clone();
         thread::spawn(move || {
             // 自更新的安全网：新版本换上后如果一直上报不成功，就退回旧版。
             // 「检查有没有新版本可装」要服务端在心跳里下发更新信息，目前还没有，
@@ -110,10 +115,13 @@ pub fn run(cfg: Config) {
             let mut last_update_fail: Option<(String, Instant)> = None;
             loop {
                 match heartbeat(&client, &cfg2, &running, &cancels) {
-                    Ok(upd) => {
+                    Ok(fx) => {
                         fails = 0;
                         up.confirm();
-                        if let Some(u) = upd {
+                        // 平台的全局采集开关随心跳下来（ADR 0010）。心跳失败时不清零，
+                        // 让采集线程按上一轮的值走 —— 开关抖动不该跟着网络抖动。
+                        netflow_on.store(fx.netflow_enabled, std::sync::atomic::Ordering::Relaxed);
+                        if let Some(u) = fx.update {
                             maybe_self_update(&cfg2, &u, &mut up, &self_sha, &running, &mut last_update_fail);
                         }
                     }
@@ -134,6 +142,37 @@ pub fn run(cfg: Config) {
                     return;
                 }
                 thread::sleep(Duration::from_secs(interval));
+            }
+        });
+    }
+
+    // 四元组采集线程（ADR 0010）。两层开关：
+    //   本机刹车 OPS_HUB_NETFLOW=0 —— 这台机器强制不采（eBPF 出问题时的紧急禁用）；
+    //   平台开关（core_netflow_config.enabled，心跳下发）—— 全局意图，页面/API 改。
+    // 线程本身常驻、每轮先看开关：这样平台侧切换在「下一个采集窗口」生效，
+    // 不用重启 agent，也不会在开关关闭时给 runner 发无意义的采集请求。
+    if netflow_brake_off() && capabilities(&cfg).iter().any(|c| c == "module:netflow") {
+        let client = client.clone();
+        let sock = cfg.sock.clone();
+        let netflow_on = netflow_on.clone();
+        thread::spawn(move || {
+            // 先等一个窗口再上报：刚启动时此刻没有历史数据，急着发只会发空。
+            thread::sleep(Duration::from_secs(netflow::WINDOW_SEC));
+            loop {
+                if netflow_on.load(std::sync::atomic::Ordering::Relaxed) {
+                    let window_start_ms = netflow::now_ms();
+                    match netflow::collect_via_runner(&sock, netflow::WINDOW_SEC, netflow::MAX_FLOWS) {
+                        Ok(flows) => {
+                            if !flows.is_empty() {
+                                if let Err(e) = post_netflows(&client, &flows, window_start_ms) {
+                                    eprintln!("上报四元组失败（{} 条已丢弃）: {e}", flows.len());
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("四元组采集失败: {e}"),
+                    }
+                }
+                thread::sleep(Duration::from_secs(netflow::WINDOW_SEC));
             }
         });
     }
@@ -324,12 +363,18 @@ fn enroll(cfg: &Config, store: &Store, st: &mut State) -> Result<(), String> {
     Ok(())
 }
 
+/// 心跳带回来的额外动作：自更新信息 + 采集开关。
+struct HeartbeatFx {
+    update: Option<Value>,
+    netflow_enabled: bool,
+}
+
 fn heartbeat(
     client: &Client,
     cfg: &Config,
     running: &Arc<Mutex<BTreeSet<String>>>,
     cancels: &Arc<Mutex<BTreeSet<String>>>,
-) -> Result<Option<Value>, String> {
+) -> Result<HeartbeatFx, String> {
     let ids: Vec<String> = running.lock().unwrap().iter().cloned().collect();
     let body = json!({
         "mem_used_bytes": hostinfo::mem_used(),
@@ -356,10 +401,14 @@ fn heartbeat(
         }
     }
     // 自更新信息顺路带回来，不用另开一条通道
-    Ok(if v["update"].is_object() {
-        Some(v["update"].clone())
-    } else {
-        None
+    Ok(HeartbeatFx {
+        update: if v["update"].is_object() {
+            Some(v["update"].clone())
+        } else {
+            None
+        },
+        // 老服务端没有这个字段 → false（fail-closed：拿不到明确指令就不采）
+        netflow_enabled: v["netflow"]["enabled"].as_bool().unwrap_or(false),
     })
 }
 
@@ -521,4 +570,44 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+// netflow_brake_off 本机有没有踩刹车：OPS_HUB_NETFLOW=0 强制禁用这台机器的采集。
+// 未设置或任何其他值 = 跟平台的全局开关走（core_netflow_config，心跳下发）。
+// 「开」的意图在平台统一管理；env 只留一个不碰平台就能拉下的紧急刹车。
+fn netflow_brake_off() -> bool {
+    std::env::var("OPS_HUB_NETFLOW").unwrap_or_default().trim() != "0"
+}
+
+// post_netflows 把一批边发到平台。重试 2 次 —— 一次丢一个窗口，
+// 下一个 60s 就补不回来（那些四元组只在当时有流量）。
+fn post_netflows(
+    client: &Client,
+    flows: &[serde_json::Value],
+    window_start_ms: u64,
+) -> Result<(), String> {
+    let body = json!({
+        "window_sec": netflow::WINDOW_SEC,
+        "window_start_ms": window_start_ms,
+        "flows": flows,
+    })
+    .to_string();
+    let mut last = String::new();
+    for i in 0..2 {
+        match client.post(
+            "/api/v1/agent/netflows",
+            "",
+            &body,
+            Duration::from_secs(20),
+        ) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                last = e;
+                if i == 0 {
+                    thread::sleep(Duration::from_millis(500));
+                }
+            }
+        }
+    }
+    Err(last)
 }
