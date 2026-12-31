@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,5 +69,59 @@ func TestTopoAggregationCounts(t *testing.T) {
 	}
 	if now.IsZero() {
 		t.Fatal("unreachable")
+	}
+}
+
+// nodeOwnIP 是「节点自连探针」的唯一判据（ADR 0010 追记）：探针连接的入向观测
+// comm 是接收方应用，comm 黑名单认不出它；src_ip 等于观测节点自身 IP 才是探针。
+func TestNodeOwnIP(t *testing.T) {
+	s := &Server{nfIdent: &netflowIdentity{
+		nodeCluster: map[string]string{"k8s-pr-03": "prod"},
+		nodeByIP:    map[string]string{"192.168.1.10": "k8s-pr-03", "192.168.1.11": "k8s-pr-04"},
+	}}
+
+	// 本节点自己的 IP → 自连（探针边，拓扑丢弃）
+	if !s.nfIdent.nodeOwnIP("k8s-pr-03", "192.168.1.10") {
+		t.Error("本节点 IP 应判为自连")
+	}
+	// 别的节点的 IP / 业务 Pod IP / 未知 IP → 不是自连（业务入向，保留）
+	if s.nfIdent.nodeOwnIP("k8s-pr-03", "192.168.1.11") {
+		t.Error("其他节点的 IP 不应判为自连")
+	}
+	if s.nfIdent.nodeOwnIP("k8s-pr-03", "10.44.2.108") {
+		t.Error("Pod IP 不应判为自连")
+	}
+	if s.nfIdent.nodeOwnIP("k8s-pr-03", "9.9.9.9") {
+		t.Error("未知 IP 不应判为自连")
+	}
+	// 防御：hostname 为空 / 快照缺映射（kube_node_info 拉不到）时恒 false，宁可漏滤不可误杀
+	if s.nfIdent.nodeOwnIP("", "192.168.1.10") {
+		t.Error("空 hostname 不应判为自连")
+	}
+	bare := &netflowIdentity{nodeCluster: map[string]string{"h": "prod"}}
+	if bare.nodeOwnIP("h", "192.168.1.10") {
+		t.Error("nodeByIP 为空时不应判为自连")
+	}
+	// nfIdent 为 nil（未配置 VM）时不能 panic
+	if (&Server{}).nfIdent.nodeOwnIP("h", "192.168.1.10") {
+		t.Error("nil 快照不应判为自连")
+	}
+}
+
+// 噪声 comm 名单内联进聚合 SQL（Sprintf），格式错了就是运行时 SQL 语法错 —— 静态约束在这里卡住。
+func TestNetflowTopoNoiseCommSQLShape(t *testing.T) {
+	if len(netflowTopoNoiseComms) == 0 {
+		t.Fatal("噪声名单不应为空")
+	}
+	if !strings.HasPrefix(netflowTopoNoiseCommSQL, "('") || !strings.HasSuffix(netflowTopoNoiseCommSQL, "')") {
+		t.Fatalf("SQL 片段应是 ('a','b',...) 形状: %q", netflowTopoNoiseCommSQL)
+	}
+	for _, c := range netflowTopoNoiseComms {
+		if c == "" {
+			t.Fatal("名单混进空串 —— comm='' 的行会被 NOT IN 误杀")
+		}
+		if strings.ContainsAny(c, "'\"%") {
+			t.Fatalf("名单项含特殊字符会破坏内联 SQL: %q", c)
+		}
 	}
 }

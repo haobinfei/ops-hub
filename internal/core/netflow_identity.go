@@ -7,10 +7,11 @@ package core
 // kube-state-metrics 指标（平台没有 k8s API 客户端，全平台的集群视图
 // 本来就走 VM，见 assets_api.go）。
 //
-// 三个映射：
+// 四个映射：
 //   pod_ip   → (cluster, ns, pod, owner)   kube_pod_info + kube_pod_owner
 //   pod(RS)  → Deployment                   kube_replicaset_owner（顶层归属）
 //   clusterIP → (cluster, ns, service)      kube_service_info / kube_service_spec_cluster_ip
+//   node internal_ip → node 名              kube_node_info（节点自连探针识别用，ADR 0010 追记）
 //
 // 两个必须守住的坑（都来自 assets_infra.go 踩过的现场）：
 //   1. kube_pod_info 的 pod_ip 会带**多条互相冲突的历史 series**（实测两个 IP
@@ -25,6 +26,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -57,6 +59,7 @@ type svcIdentity struct {
 type netflowIdentity struct {
 	mu          sync.RWMutex
 	nodeCluster map[string]string
+	nodeByIP    map[string]string      // key: 节点 internal_ip（kube_node_info）；节点自连探针识别用
 	pods        map[string]podIdentity // key: pod_ip
 	svcs        map[string]svcIdentity // key: cluster_ip
 	builtAt     time.Time
@@ -95,6 +98,18 @@ func (c *netflowIdentity) clusterOfNode(node string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.nodeCluster[node]
+}
+
+// nodeOwnIP 判断 ip 是不是 hostname 这台节点自己的 IP。kubelet 探针 / 本机运维
+// 进程发起的连接 src_ip 就是节点自身 IP —— 这是「探针边」与业务入向唯一的可靠
+// 区分点（探针连接的入向观测 comm 是接收方应用，comm 黑名单认不出它）。
+func (c *netflowIdentity) nodeOwnIP(hostname, ip string) bool {
+	if c == nil || hostname == "" {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.nodeByIP[ip] == hostname
 }
 
 // startNetflowIdentity 周期刷新身份快照。VM 未配置时静默跳过
@@ -140,6 +155,18 @@ func (s *Server) refreshNetflowIdentity(ctx context.Context) error {
 		for _, x := range rows {
 			if n := x.Metric["node"]; n != "" {
 				nodeCluster[n] = x.Metric["cluster"]
+			}
+		}
+	}
+
+	// 节点 internal_ip → 节点名。kubelet 探针的连接 src_ip 就是节点自身 IP，
+	// 没有这张映射就认不出「节点自连」的探针边（ADR 0010 追记）。
+	nodeByIP := map[string]string{}
+	if rows, err := s.vm.query(ctx, `count by (cluster, node, internal_ip) (kube_node_info)`); err == nil {
+		for _, x := range rows {
+			ip := strings.TrimSpace(x.Metric["internal_ip"])
+			if n := x.Metric["node"]; ip != "" && n != "" {
+				nodeByIP[ip] = n
 			}
 		}
 	}
@@ -240,13 +267,14 @@ func (s *Server) refreshNetflowIdentity(ctx context.Context) error {
 
 	id.mu.Lock()
 	id.nodeCluster = nodeCluster
+	id.nodeByIP = nodeByIP
 	id.pods = pods
 	id.svcs = svcs
 	id.builtAt = time.Now()
 	id.mu.Unlock()
 
-	logx.Ctx(ctx).Infof("四元组身份快照已刷新：pods=%d services=%d nodes=%d",
-		len(pods), len(svcs), len(nodeCluster))
+	logx.Ctx(ctx).Infof("四元组身份快照已刷新：pods=%d services=%d nodes=%d node_ips=%d",
+		len(pods), len(svcs), len(nodeCluster), len(nodeByIP))
 	return nil
 }
 
@@ -352,6 +380,27 @@ func fmtDuration(d time.Duration) string {
 	return strconv.Itoa(int(d.Minutes())) + "m"
 }
 
+// netflowTopoNoiseComms 拓扑聚合排除的基础设施进程 comm（ADR 0010 追记）。
+// 这些连接是探针 / 运维通道 / 指标抓取，不是业务调用；画进拓扑只会淹没业务边。
+// 只在聚合侧过滤：入库保留（「探针为什么失败」要查原始边），原始边列表不过滤。
+// cilium-envoy / envoy / kube-proxy 在入库侧已丢（netflowProxyComms，迁移 0076），
+// 那是「每条业务边都复制一份」的代理转发；这里挡的是独立存在的噪声边。
+var netflowTopoNoiseComms = []string{
+	"kubelet",        // 探针 / port-forward / exec 的连接端
+	"kubectl",        // kubectl 直连（port-forward 老路径等）
+	"kube-apiserver", // 控制面节点上 apiserver 自身的连接
+	"etcd",           // etcd 成员间同步
+	"containerd",     // 容器运行时（镜像层拉取等）
+	"cilium-health",  // Cilium 节点间健康探测
+	"prometheus",     // 指标抓取端
+	"node_exporter",  // 指标端点（只会被抓取）
+}
+
+// netflowTopoNoiseCommSQL 静态内联进聚合 SQL 的 comm 排除清单。
+// 名单是编译期常量，没有注入面；数据库层过滤把 LIMIT 20000 的额度让给
+// 业务边 —— 探针边量大（kubelet 每容器每窗口一条），Go 侧过滤会让它们白占名额。
+var netflowTopoNoiseCommSQL = "('" + strings.Join(netflowTopoNoiseComms, "','") + "')"
+
 // handleNetflowTopology GET /api/v1/netflow-topology?host=&since_minutes=
 //
 // 输出两类边：四元组折叠边（source=netflow，IP 层全覆盖）+ 链路追踪的
@@ -372,7 +421,7 @@ func (s *Server) handleNetflowTopology(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 原始边表有上界（活跃边万级），全量取回来在内存里折叠。
-		rows, err := s.db.Query(r.Context(), `
+		sql := fmt.Sprintf(`
 			SELECT hostname, direction, src_ip, dst_ip, dst_port, count,
 			       first_seen, last_seen, comm, active
 			FROM (
@@ -382,9 +431,11 @@ func (s *Server) handleNetflowTopology(w http.ResponseWriter, r *http.Request) {
 				FROM core_agent_netflows
 				WHERE last_seen > now() - make_interval(mins => $1::int)
 				  AND ($2::text = '' OR hostname = $2)
+				  AND comm NOT IN %s
 			) t
 			ORDER BY last_seen DESC
-			LIMIT 20000`, minutes, host)
+			LIMIT 20000`, netflowTopoNoiseCommSQL)
+		rows, err := s.db.Query(r.Context(), sql, minutes, host)
 		if err != nil {
 			logx.Ctx(r.Context()).Error("查询拓扑边失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "查询失败")
@@ -408,6 +459,15 @@ func (s *Server) handleNetflowTopology(w http.ResponseWriter, r *http.Request) {
 				logx.Ctx(r.Context()).Error("扫描拓扑边失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "查询失败")
 				return
+			}
+
+			// 节点自连的入向观测：同一探针连接的出向观测（comm=调用方）已按 comm
+			// 名单挡掉，这里的 comm 是「接收方应用」，名单认不出它 —— 但 src_ip
+			// 一定是观测节点自己的 IP，这是它与业务入向唯一的区别（业务入向的
+			// src_ip 是对端 Pod / 客户端 IP）。hostNetwork 调用方的出向观测仍会
+			// 折出同一条业务边，丢弃不丢信息。
+			if direction == "in" && s.nfIdent.nodeOwnIP(hostname, srcIP) {
+				continue
 			}
 
 			src, srcKind := s.translateSrc(hostname, srcIP)
