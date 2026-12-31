@@ -17,8 +17,10 @@ package core
 //      并且查询只按时间窗过滤，不把节点时钟当成绝对真值。
 //   2. **一次 unnest 批量插入**。一台上限 2000 条边、几十台机器同时报，逐条 Exec
 //      会把连接池打满；和 oncall_roster 的做法一致。
-//   3. **不做聚合表**。第一版请求直接把窗口内去重边落下来；拓扑折叠到
-//      (src身份 → dst身份) 是平台侧翻译阶段的事（节点只知道自己看到的 IP）。
+//   3. **存当前状态，不存窗口流水**（0073）。每条边一行、上报覆盖更新：
+//      表大小 = 全网活跃边数（万级、与时间无关），而不是每天 3000 万行的
+//      窗口流水（~90% 与上一窗口相同）。拓扑要的是「现在谁连着谁」，
+//      first_seen/last_seen 承担动态语义（新依赖出现 / 依赖消失）。
 
 import (
 	"context"
@@ -71,11 +73,12 @@ type netflowEdge struct {
 
 // handleAgentNetflows POST /api/v1/agent/netflows
 //
-// 幂等：唯一键 (hostname, window_start, proto, direction, src_ip, dst_ip,
-// dst_port) + ON CONFLICT DO NOTHING。agent 重试/重复投递不会翻倍。
-// **唯一键不含 src_port**：重连换临时端口会把同一条边拆成多行（除端口全同），
-// 边身份只有 (proto, direction, src_ip, dst_ip, dst_port)，count = 窗口内连接
-// 次数；src_port 列只是首见样本（agent 侧聚合键同步，见 agent/src/netflow.rs）。
+// 存储 = 当前边状态镜像（0073）：唯一键 (hostname, proto, direction, src_ip,
+// dst_ip, dst_port)，ON CONFLICT 覆盖更新。**唯一键不含 src_port**（重连换
+// 临时端口，含它会把一条边拆成多行）；count = 最近窗口的连接次数，src_port
+// 列只是样本（agent 侧聚合键同步，见 agent/src/netflow.rs）。
+// 幂等：重试覆盖同值，无害。first_seen 刻意不被覆盖 —— 它记录这条边首次
+// 出现，是「新依赖出现」的信号。
 func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 	s.requireAgent(func(w http.ResponseWriter, r *http.Request, agentID string, body []byte) {
 		var req netflowReqWire
@@ -115,17 +118,9 @@ func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 窗口起点：agent 带上来；缺失/异常时退化为「服务端现在 - 窗口长度」，
-		// 这样老 agent 也能上报（只是幂等键变成按服务端时间分桶，重试可能多插）。
-		nowMs := time.Now().UnixMilli()
-		startMs := req.WindowStartMs
-		if startMs <= 0 || startMs > nowMs+int64(agentClockSkew/time.Millisecond) {
-			startMs = nowMs - req.WindowSec*1000
-		}
-		// 取整到秒：同一秒内重试 → 同一个 window_start，幂等键才稳定。
-		startMs = startMs - startMs%1000
-		windowStart := time.UnixMilli(startMs)
-		windowEnd := windowStart.Add(time.Duration(req.WindowSec) * time.Second)
+		// window_start_ms 在「窗口流水」时代是幂等键的一部分；改为状态镜像后
+		// 服务端不再需要它（边唯一 + 覆盖更新天然幂等），agent 继续发、这里
+		// 忽略，老二进制无需升级。window_sec 只用于标注 count 的观测窗口长度。
 
 		// 逐列拆成平行数组，一次 unnest 插入。
 		n := len(edges)
@@ -136,8 +131,6 @@ func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 		dstIPs := make([]string, 0, n)
 		dstPorts := make([]int32, 0, n)
 		counts := make([]int32, 0, n)
-		firsts := make([]int64, 0, n)
-		lasts := make([]int64, 0, n)
 		pids := make([]int32, 0, n)
 		uids := make([]int32, 0, n)
 		comms := make([]string, 0, n)
@@ -176,8 +169,6 @@ func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 			dstIPs = append(dstIPs, e.DstIP)
 			dstPorts = append(dstPorts, int32(e.DstPort))
 			counts = append(counts, int32(e.Count))
-			firsts = append(firsts, clampMs(e.FirstSeenMs))
-			lasts = append(lasts, clampMs(e.LastSeenMs))
 			pids = append(pids, clampInt32(e.PID))
 			uids = append(uids, clampInt32(e.UID))
 			comms = append(comms, truncateRunes(e.Comm, 32))
@@ -188,25 +179,34 @@ func (s *Server) handleAgentNetflows(w http.ResponseWriter, r *http.Request) {
 		if len(protos) > 0 {
 			tag, err := s.db.Exec(r.Context(), `
 				INSERT INTO core_agent_netflows
-					(hostname, window_start, window_end, proto, direction,
+					(hostname, window_sec, proto, direction,
 					 src_ip, src_port, dst_ip, dst_port, count,
-					 first_seen_ms, last_seen_ms, pid, uid, comm, cgroup_id)
-				SELECT $1, $2::timestamptz, $3::timestamptz,
+					 pid, uid, comm, cgroup_id)
+				SELECT $1, $2::int,
 				       u.proto, u.direction,
 				       u.src_ip, u.src_port, u.dst_ip, u.dst_port, u.cnt,
-				       u.first_ms, u.last_ms, u.pid, u.uid, u.comm, u.cgroup
+				       u.pid, u.uid, u.comm, u.cgroup
 				FROM unnest(
-					$4::text[], $5::text[], $6::text[], $7::int[],
-					$8::text[], $9::int[], $10::int[],
-					$11::bigint[], $12::bigint[],
-					$13::int[], $14::int[], $15::text[], $16::bigint[]
+					$3::text[], $4::text[], $5::text[], $6::int[],
+					$7::text[], $8::int[], $9::int[],
+					$10::int[], $11::int[], $12::text[], $13::bigint[]
 				) AS u(proto, direction, src_ip, src_port, dst_ip, dst_port, cnt,
-				       first_ms, last_ms, pid, uid, comm, cgroup)
-				ON CONFLICT (hostname, window_start, proto, direction, src_ip, dst_ip, dst_port)
-				DO NOTHING`,
-				host, windowStart, windowEnd,
+				       pid, uid, comm, cgroup)
+				ON CONFLICT (hostname, proto, direction, src_ip, dst_ip, dst_port)
+				DO UPDATE SET
+					count       = EXCLUDED.count,
+					src_port    = EXCLUDED.src_port,
+					pid         = EXCLUDED.pid,
+					uid         = EXCLUDED.uid,
+					comm        = EXCLUDED.comm,
+					cgroup_id   = EXCLUDED.cgroup_id,
+					window_sec  = EXCLUDED.window_sec,
+					last_seen   = now(),
+					received_at = now()
+					-- first_seen 刻意不写：保留首次出现时间，新依赖的信号`,
+				host, req.WindowSec,
 				protos, dirs, srcIPs, srcPorts, dstIPs, dstPorts, counts,
-				firsts, lasts, pids, uids, comms, cgroups)
+				pids, uids, comms, cgroups)
 			if err != nil {
 				logx.Ctx(r.Context()).Errorf("写四元组失败 host=%s len=%d: %v", host, len(protos), err)
 				writeErr(w, http.StatusInternalServerError, "保存失败")
@@ -234,13 +234,6 @@ func normalizeDirection(d string) string {
 	}
 }
 
-func clampMs(v int64) int64 {
-	if v < 0 {
-		return 0
-	}
-	return v
-}
-
 func clampInt32(v int) int32 {
 	if v < 0 {
 		return 0
@@ -265,29 +258,29 @@ func truncateRunes(s string, max int) string {
 
 // ---------- 只读查询 ----------
 
-// NetflowEdge 返回给页面的边。
+// NetflowEdge 返回给页面的边（当前状态，非历史窗口）。
 type NetflowEdge struct {
-	Hostname    string    `json:"hostname"`
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	Proto       string    `json:"proto"`
-	Direction   string    `json:"direction"`
-	SrcIP       string    `json:"src_ip"`
-	SrcPort     int       `json:"src_port"`
-	DstIP       string    `json:"dst_ip"`
-	DstPort     int       `json:"dst_port"`
-	Count       int       `json:"count"`
-	FirstSeenMs int64     `json:"first_seen_ms"`
-	LastSeenMs  int64     `json:"last_seen_ms"`
-	PID         int       `json:"pid"`
-	UID         int       `json:"uid"`
-	Comm        string    `json:"comm"`
-	CgroupID    int64     `json:"cgroup_id"`
+	Hostname  string    `json:"hostname"`
+	Proto     string    `json:"proto"`
+	Direction string    `json:"direction"`
+	SrcIP     string    `json:"src_ip"`
+	SrcPort   int       `json:"src_port"`
+	DstIP     string    `json:"dst_ip"`
+	DstPort   int       `json:"dst_port"`
+	Count     int       `json:"count"`
+	FirstSeen time.Time `json:"first_seen"` // 这条边第一次出现（新依赖信号）
+	LastSeen  time.Time `json:"last_seen"`  // 最近一次见到（每窗口刷新）
+	WindowSec int       `json:"window_sec"`
+	PID       int       `json:"pid"`
+	UID       int       `json:"uid"`
+	Comm      string    `json:"comm"`
+	CgroupID  int64     `json:"cgroup_id"`
 }
 
 // handleListNetflows GET /api/v1/netflows?host=&dst=&since_minutes=&limit=
 //
-// 最小只读查询：点开一台机器能看到它在窗口里连了谁。等拓扑聚合做好之后，
+// 只读查询「最近 N 分钟活跃的边」：since_minutes 过滤的是 last_seen
+// （不再刷新 = 依赖消失，自然被过滤掉）。等拓扑聚合做好之后，
 // 这里退化成排障下钻用的明细接口。
 func (s *Server) handleListNetflows(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
@@ -312,14 +305,13 @@ func (s *Server) handleListNetflows(w http.ResponseWriter, r *http.Request) {
 
 		// 过滤条件走位置参数、不拼字符串：host 与 dst 都是用户输入。
 		rows, err := s.db.Query(r.Context(), `
-			SELECT hostname, window_start, window_end, proto, direction,
-			       src_ip, src_port, dst_ip, dst_port, count,
-			       first_seen_ms, last_seen_ms, pid, uid, comm, cgroup_id
+			SELECT hostname, proto, direction, src_ip, src_port, dst_ip, dst_port,
+			       count, first_seen, last_seen, window_sec, pid, uid, comm, cgroup_id
 			FROM core_agent_netflows
-			WHERE window_end > now() - make_interval(mins => $1::int)
+			WHERE last_seen > now() - make_interval(mins => $1::int)
 			  AND ($2::text = '' OR hostname = $2)
 			  AND ($3::text = '' OR dst_ip = $3)
-			ORDER BY window_start DESC, count DESC
+			ORDER BY last_seen DESC, count DESC
 			LIMIT $4`, minutes, host, dst, limit)
 		if err != nil {
 			logx.Ctx(r.Context()).Error("查询四元组失败", "err", err)
@@ -331,9 +323,9 @@ func (s *Server) handleListNetflows(w http.ResponseWriter, r *http.Request) {
 		out := make([]NetflowEdge, 0, 64)
 		for rows.Next() {
 			var e NetflowEdge
-			if err := rows.Scan(&e.Hostname, &e.WindowStart, &e.WindowEnd, &e.Proto, &e.Direction,
-				&e.SrcIP, &e.SrcPort, &e.DstIP, &e.DstPort, &e.Count,
-				&e.FirstSeenMs, &e.LastSeenMs, &e.PID, &e.UID, &e.Comm, &e.CgroupID); err != nil {
+			if err := rows.Scan(&e.Hostname, &e.Proto, &e.Direction, &e.SrcIP, &e.SrcPort,
+				&e.DstIP, &e.DstPort, &e.Count, &e.FirstSeen, &e.LastSeen, &e.WindowSec,
+				&e.PID, &e.UID, &e.Comm, &e.CgroupID); err != nil {
 				logx.Ctx(r.Context()).Error("扫描四元组失败", "err", err)
 				writeErr(w, http.StatusInternalServerError, "查询失败")
 				return
@@ -352,11 +344,10 @@ func (s *Server) handleListNetflows(w http.ResponseWriter, r *http.Request) {
 // netflowRetention 保留 7 天，与迁移 0070 的注释一致。
 const netflowRetention = 7 * 24 * time.Hour
 
-// startNetflowPrune 每 30 分钟清一次过期窗口。
+// startNetflowPrune 每 30 分钟清一次死边（last_seen 7 天没刷新 = 依赖消失）。
 //
-// 不做迁移里的删除：迁移会被重放，删数据不该是「重放幂等」的一部分。
-// 过期判断用 window_end 而不是 received_at：时钟偏差时前者来自服务端自己算的
-// start+window_sec，更可信。
+// 状态镜像下表有上界（活跃边），清理只是把消失超过 7 天的死行拿掉；
+// 查询本来按 last_seen 过滤，死行不干扰查询，删只为省空间。
 func (s *Server) startNetflowPrune(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(30 * time.Minute)
@@ -376,7 +367,7 @@ func (s *Server) startNetflowPrune(ctx context.Context) {
 func (s *Server) pruneNetflows(ctx context.Context) {
 	cutoff := time.Now().Add(-netflowRetention)
 	if _, err := s.db.Exec(ctx,
-		`DELETE FROM core_agent_netflows WHERE window_end < $1`, cutoff); err != nil {
+		`DELETE FROM core_agent_netflows WHERE last_seen < $1`, cutoff); err != nil {
 		logx.Ctx(ctx).Error("清理过期四元组失败", "err", err)
 	}
 }

@@ -414,7 +414,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
       <div class="card">
         <div class="sec">
           <h2>最近采集的边</h2>
-          <span class="tiny">近 {{ nfSince() }} · {{ (nfData && nfData.length) || 0 }} 条 · 出向 = 本机主动发起的连接</span>
+          <span class="tiny">最近 {{ nfSince() }} 活跃 · {{ (nfData && nfData.length) || 0 }} 条 · 出向 = 本机主动发起的连接</span>
         </div>
         <div class="nf-filters">
           <input v-model="nfFilter.host" placeholder="按主机名过滤" @keyup.enter="loadNetflowData" />
@@ -447,7 +447,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
               <th style="width:200px">目的</th>
               <th style="width:70px">次数</th>
               <th style="width:110px">进程</th>
-              <th style="width:150px">最近出现</th>
+              <th style="width:150px">最近活跃</th>
             </tr>
           </thead>
           <tbody>
@@ -458,7 +458,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
               <td class="mono tiny">{{ e.dst_ip }}:{{ e.dst_port }}</td>
               <td>{{ e.count }}</td>
               <td class="mono tiny">{{ e.comm || '—' }}</td>
-              <td class="tiny">{{ fmtTs(e.window_end) }}</td>
+              <td class="tiny">{{ fmtTs(e.last_seen) }}</td>
             </tr>
           </tbody>
         </table>

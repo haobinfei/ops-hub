@@ -146,8 +146,8 @@ export const PAGES = {
     ]},
     { k: 'netflow', n: '四元组采集', done: true, d: [
       '节点上「谁连了谁」的 TCP 边，补 Istio/OTel 看不到的直连依赖（ADR 0010）',
-      '全局开关随心跳下发（≤30 秒），agent 在下一个采集窗口生效',
-      '机器上 OPS_HUB_NETFLOW=0 是本机紧急刹车，优先于这里的开关',
+      '存当前边状态：一条边一行，last_seen 不再刷新 = 依赖消失',
+      '全局开关随心跳下发（≤30 秒）；机器上 OPS_HUB_NETFLOW=0 是本机刹车',
     ]},
   ],
 };

@@ -330,11 +330,13 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 
 ### 采集窗口（window）
 
-一次采集与上报的范围：起点 `window_start` 由 **agent 带上来**（重试要落回同一个起点，
-否则幂等键变了会重复插），终点 `window_end` 由服务端算（start + `window_sec`，
-默认 60s；被管机器的时钟不可信）。单窗口上限 2000 条边。
+agent 每 `window_sec`（默认 60s，单窗口上限 2000 条边）在内核里采一批事件，
+聚合去重后一次上报。**平台只存当前边状态，不存窗口流水**（0073）：一条边一行、
+上报覆盖更新——表大小 = 全网活跃边数（与时间无关），`count` = 最近窗口的连接
+次数，`last_seen` 不再刷新 = 依赖消失，查询按「最近 N 分钟活跃」过滤。
 
-- 幂等键：`(hostname, window_start, proto, direction, src_ip, dst_ip, dst_port)`（不含源端口，0072）
+- 边唯一键：`(hostname, proto, direction, src_ip, dst_ip, dst_port)`（不含源端口，
+  0072；覆盖更新幂等，0073）
 - 两层开关（ADR 0010）：**平台开关** `core_netflow_config.enabled` 随心跳下发
   （配置页 / `PUT /api/v1/config/netflow`）；**本机刹车** `OPS_HUB_NETFLOW=0` 强制禁用
   单台机器、优先于平台开关。拿不到明确指令一律不采（fail-closed）
