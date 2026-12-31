@@ -7,15 +7,15 @@
 
 opsHub:
   # 镜像 tag 由 CI 推送后回写（当前手动钉 sha）
-  alertdImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd:sha-f76e212
-  authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-f76e212
-  coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-f76e212
-  webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-f76e212
-  tfrunImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun:sha-f76e212
-  rcadImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad:sha-f76e212
+  alertdImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-alertd:sha-cf3ee08
+  authImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-auth:sha-cf3ee08
+  coreImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-core:sha-cf3ee08
+  webImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-web:sha-cf3ee08
+  tfrunImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-tfrun:sha-cf3ee08
+  rcadImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rcad:sha-cf3ee08
   # 多 Agent 根因分析引擎（rca-agent，独立 Python 服务）。CI 构建后回写 tag；
   # 首次上线前用占位 tag，真正可用以 CI 回写为准。
-  rcaAgentImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rca-agent:sha-f76e212
+  rcaAgentImage: registry.cn-hangzhou.aliyuncs.com/ss-vip/ops-hub-rca-agent:sha-cf3ee08
 
   domain: hub.ss-vip.cn
   # OIDC issuer 必须是浏览器能访问的地址，token 里的 iss 用它
@@ -91,8 +91,8 @@ opsHub:
     # 自己，一旦新版本有问题就是全集群级别，所以要先小范围验证再开。
     agentAutoUpdate: true
     # 各架构二进制 sha256，由 CI 的 bump-chart job 自动回写，不要手改。
-    agentSha256Amd64: "dee6ca7dd689439366170af2b703230085e8a5cabd8312580f8c12ad0e21f93a"
-    agentSha256Arm64: "664bf79d18f1a20dd629712bfa141a587d3d9121a1b0e4a56948ad5bf0e6a058"
+    agentSha256Amd64: "2251247f118f59a865100f11c7a902ade4bfa3fa56546cb48a4703542ebf521c"
+    agentSha256Arm64: "87c621fbf782a3b6e841d77cccd5c8063b5700d47115dfba8d28d513cc5a6c41"
     resources:
       requests: { cpu: 30m, memory: 48Mi }
       limits: { cpu: 500m, memory: 256Mi }
