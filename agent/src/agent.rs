@@ -616,6 +616,27 @@ fn netflow_brake_off() -> bool {
 
 // post_netflows 把一批边发到平台。重试 2 次 —— 一次丢一个窗口，
 // 下一个 60s 就补不回来（那些四元组只在当时有流量）。
+// hhmmss unix 毫秒 → UTC HH:MM:SS（节点 journal 就是 UTC 时间戳，方便对齐）。
+fn hhmmss(unix_ms: u64) -> String {
+    let s = (unix_ms / 1000) % 86400;
+    format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+}
+
+// saved_of 从平台上报回执里取 saved 计数（{"ok":true,"saved":N}）。
+// 手工提取而不是引 serde_json：这里只读一个数字，契约测试锁了响应格式。
+fn saved_of(body: &str) -> u64 {
+    match body.split("\"saved\":").nth(1) {
+        Some(rest) => rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0),
+        None => 0,
+    }
+}
+
 fn post_netflows(
     client: &Client,
     flows: &[netflow::Flow],
@@ -628,7 +649,9 @@ fn post_netflows(
 
     // 平台侧单次上限（netflowMaxFlows）只是防滥用护栏：这里按片上报，
     // 正常数据一条不少，只有单片请求才会触到上限。
-    for chunk in sorted.chunks(netflow::MAX_FLOWS_PER_POST) {
+    let chunks = sorted.chunks(netflow::MAX_FLOWS_PER_POST).collect::<Vec<_>>();
+    let mut saved_total = 0u64;
+    for (idx, chunk) in chunks.iter().enumerate() {
         // flow_to_json 逐条序列化后手工拼数组：键序稳定、无中间 Value 分配，
         // 与平台侧的契约测试（netflow_api_test.go）锁同一份格式。
         let items: Vec<String> = chunk.iter().map(|f| netflow::flow_to_json(f)).collect();
@@ -639,6 +662,7 @@ fn post_netflows(
             items.join(",")
         );
         let mut last = String::new();
+        let mut resp_body = String::new();
         let mut ok = false;
         for i in 0..2 {
             match client.post(
@@ -647,7 +671,8 @@ fn post_netflows(
                 &body,
                 Duration::from_secs(20),
             ) {
-                Ok(_) => {
+                Ok(resp) => {
+                    resp_body = resp;
                     ok = true;
                     break;
                 }
@@ -662,6 +687,21 @@ fn post_netflows(
         if !ok {
             return Err(format!("{} 条的分片上报失败: {}", chunk.len(), last));
         }
+        saved_total += saved_of(&resp_body);
+        // 回执日志：每个窗口一条，journal 里可逐窗核对「发了多少、平台收了多少」
+        // —— 这是「采集是否完整」的第一现场（ADR 0010 追记）。win= 窗口起始
+        // （UTC），和 conntrack 采样时间对得上。
+        eprintln!(
+            "四元组上报 win={} edges={} saved={} 分片 {}/{}",
+            hhmmss(window_start_ms),
+            chunk.len(),
+            saved_of(&resp_body),
+            idx + 1,
+            chunks.len()
+        );
+    }
+    if chunks.len() > 1 {
+        eprintln!("四元组上报完成 edges={} saved={}", flows.len(), saved_total);
     }
     Ok(())
 }
