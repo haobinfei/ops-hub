@@ -302,10 +302,61 @@ func (s *Server) translateDst(ip string) (string, string) {
 	return ip, "unknown"
 }
 
+// traceServiceEdges 从 VM 拉链路追踪的服务调用边（有链路追踪栈时是现成的）：
+//
+//	Tempo metrics-generator：traces_service_graph_request_client{client, server}
+//	OTel spanmetrics connector：traces_span_metrics_calls_total{service_graph_relationship="a→b"}
+//
+// 两条都试，查不到（没接 trace / 指标不存在）返回空 —— 四元组边是全覆盖兜底，
+// trace 边是「插桩服务间」的语义增强（service.name 直接是身份 + 延迟/错误可叠加）。
+func (s *Server) traceServiceEdges(ctx context.Context, minutes int) []NetflowTopoEdge {
+	if !s.vm.ok() {
+		return nil
+	}
+	win := time.Duration(minutes) * time.Minute
+	out := []NetflowTopoEdge{}
+
+	add := func(src, dst string, count int) {
+		if src == "" || dst == "" || src == dst {
+			return
+		}
+		out = append(out, NetflowTopoEdge{
+			Src: src, SrcKind: "trace", Dst: dst, DstKind: "trace",
+			Direction: "out", Count: count, Active: true,
+			LastSeen: time.Now(), SampleComm: "trace",
+		})
+	}
+
+	// Tempo metrics-generator：client/server 成对指标，取 client 侧即可（数量一致）
+	if rows, err := s.vm.query(ctx,
+		`sum by (client, server) (increase(traces_service_graph_request_client[`+fmtDuration(win)+`]))`); err == nil {
+		for _, x := range rows {
+			add(x.Metric["client"], x.Metric["server"], int(x.Value))
+		}
+	}
+
+	// OTel spanmetrics connector：service_graph_relationship 是 "a→b" 单标签
+	if rows, err := s.vm.query(ctx,
+		`sum by (service_graph_relationship) (increase(traces_span_metrics_calls_total[`+fmtDuration(win)+`]))`); err == nil {
+		for _, x := range rows {
+			rel := x.Metric["service_graph_relationship"]
+			if a, b, ok := strings.Cut(rel, "→"); ok && a != "" && b != "" {
+				add(strings.TrimSpace(a), strings.TrimSpace(b), int(x.Value))
+			}
+		}
+	}
+	return out
+}
+
+func fmtDuration(d time.Duration) string {
+	return strconv.Itoa(int(d.Minutes())) + "m"
+}
+
 // handleNetflowTopology GET /api/v1/netflow-topology?host=&since_minutes=
 //
-// 把活跃的原始边折叠成「身份 → 身份:端口」的业务拓扑。原始明细仍在
-// GET /api/v1/netflows，两者共用同一时间窗。
+// 输出两类边：四元组折叠边（source=netflow，IP 层全覆盖）+ 链路追踪的
+// service graph 边（source=trace，插桩服务间的语义边，若集群有 trace 栈）。
+// 原始明细仍在 GET /api/v1/netflows。
 func (s *Server) handleNetflowTopology(w http.ResponseWriter, r *http.Request) {
 	s.requireIdentity(func(w http.ResponseWriter, r *http.Request, id *Identity) {
 		if !id.Can(authz.AssetRead) {
@@ -403,6 +454,9 @@ func (s *Server) handleNetflowTopology(w http.ResponseWriter, r *http.Request) {
 			}
 			return out[i].Count > out[j].Count
 		})
+		// 链路追踪的服务图边（有 trace 栈时叠加，source=trace 与四元组边并列展示）
+		out = append(out, s.traceServiceEdges(r.Context(), minutes)...)
+
 		// nfIdent 为 nil（未配置 VM）时快照时间为零值，前端不显示
 		var snapAt time.Time
 		if s.nfIdent != nil {

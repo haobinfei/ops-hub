@@ -449,7 +449,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
       <div class="card">
         <div class="sec">
           <h2>服务拓扑</h2>
-          <span class="tiny">最近 {{ nfSince() }} · {{ (nfTopo && nfTopo.length) || 0 }} 条业务边 · 身份按 Pod/Service 归属（VM 快照）</span>
+          <span class="tiny">最近 {{ nfSince() }} · {{ (nfTopo && nfTopo.length) || 0 }} 条业务边 · 采集 = 四元组（全覆盖），链路 = 追踪栈的服务图（插桩服务）</span>
         </div>
         <StateBlock v-if="nfTopoLoading && !nfTopo" kind="loading" variant="card" :rows="3" />
         <StateBlock v-else-if="nfTopoErr" kind="error" :title="nfTopoErr">
@@ -464,7 +464,8 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
               <th style="width:220px">目的（接收方）</th>
               <th style="width:70px">端口</th>
               <th style="width:70px">方向</th>
-              <th style="width:90px">连接次数</th>
+              <th style="width:90px">次数</th>
+              <th style="width:80px">来源</th>
               <th style="width:70px">状态</th>
               <th style="width:150px">最近活跃</th>
             </tr>
@@ -476,6 +477,7 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
               <td>{{ e.dst_port }}</td>
               <td><span class="pill" :class="e.direction === 'out' ? 'ok' : 'off'">{{ nfDir(e.direction) }}</span></td>
               <td>{{ e.count }}</td>
+              <td><span class="pill" :class="e.sample_comm === 'trace' ? 'ok' : 'off'">{{ e.sample_comm === 'trace' ? '链路' : '采集' }}</span></td>
               <td><span class="pill" :class="e.active ? 'ok' : 'off'">{{ e.active ? '活跃' : '空闲' }}</span></td>
               <td class="tiny">{{ fmtTs(e.last_seen) }}</td>
             </tr>
