@@ -23,6 +23,12 @@ opsHub:
 
   auth:
     replicas: 1
+    # JWT 私钥来源：只读挂载的 Secret 名（内含 key: jwt_rsa.pem），必填。
+    # 副本无状态 → 滚动更新（新 Pod 可用前不删旧 Pod）。Secret 不存在时新 Pod
+    # 起不来、旧 Pod 继续服务。换环境重新部署 / 生成方式见 deployment-auth.yaml
+    # 头注释：全新环境一条 openssl 管道命令生成，或从老环境导出 Secret 带过去；
+    # 不需要 PVC，也不需要在本地准备密钥文件。
+    keysSecret: ops-hub-auth-jwt
     # 管理员初始化口令（只在库里一个用户都没有时生效）
     adminSecret: ops-hub-secret
     # 飞书扫码登录（ADR 0009）：把 FEISHU_APP_ID / FEISHU_APP_SECRET 两个 key 加进

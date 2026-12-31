@@ -1,9 +1,33 @@
+{{- if not .Values.opsHub.auth.keysSecret }}
+{{- fail "opsHub.auth.keysSecret 必填：auth 的 JWT 私钥 Secret 名（内含 key: jwt_rsa.pem），见本文件头注释" }}
+{{- end }}
 # 认证服务。
 #
-# 两点约束：
-# 1) 单副本 + RWO 的 PVC（JWT 私钥落在 /app/.keys）→ 必须 Recreate，
-#    否则滚动时新旧 pod 抢同一块盘，新的起不来。
-# 2) preStop 等 5 秒再退出：端点摘除有延迟，立刻退出会掉 5xx（踩过）。
+# JWT 私钥（/app/.keys/jwt_rsa.pem）只放 Secret，Pod 只读挂载 —— 副本完全无状态
+# （会话本来就在 DB 的 sessions 表），可以多副本、可以滚动更新：maxUnavailable=0
+# → 新 Pod Ready 前绝不杀旧 Pod，新版本起不来时滚动卡住、旧版本继续服务，
+# 正好留出排查窗口。同一私钥 → 同一 kid（kid 由公钥内容派生，见
+# internal/auth/tokens.go），新老 Pod 签的 token 完全互通，换副本对用户无感。
+#
+# ⚠️ keysSecret 必填，Secret 必须先于 Deployment 存在：只读挂载下 authd 不会
+#    自动生成私钥，缺文件启动即失败（read-only file system）——故意大声失败，
+#    好过静默换钥把所有人的 token 弄失效。
+#
+# 换环境重新部署（都不落本地盘，二选一）：
+#   ① 全新起步生成新钥：openssl genrsa 2048 \
+#        | kubectl -n ops-hub create secret generic ops-hub-auth-jwt --from-file=jwt_rsa.pem=/dev/stdin
+#      已签发的旧 access token 失效（≤15 分钟自愈）；浏览器会话存 DB 不受影响；
+#      云联邦 ARN 不用重配（验证方按 JWKS 动态取公钥）。
+#   ② 想让老环境的 token 原样有效，把老环境的 Secret 带过去 —— 它和 DATABASE_DSN
+#      一样属于「部署凭据」，建议 sops 加密进 gitops 仓，Argo 侧标 sync-wave: -1
+#      保证先于 Deployment 落地：
+#      kubectl -n ops-hub get secret ops-hub-auth-jwt -o yaml
+#
+# ⚠️ 从旧版 chart（PVC + Recreate）升级到本版前，必须先按 ①或② 建好 Secret
+#    （想无缝续会话就用 ② 的拷贝方式），否则新 Pod 起不来；本次 upgrade 会把
+#    PVC 一并删掉（chart 里不再有它），钥必须先落进 Secret。
+#
+# preStop 等 5 秒再退出：端点摘除有延迟，立刻退出会掉 5xx（踩过）。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,8 +38,11 @@ metadata:
     app.kubernetes.io/part-of: ops-hub
 spec:
   replicas: {{ .Values.opsHub.auth.replicas }}
+  # 新 Pod「可用」前不删旧 Pod：新版本起不来时滚动卡住、旧版本继续服务（排查窗口）。
+  minReadySeconds: 5
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels:
       app.kubernetes.io/name: ops-hub-auth
@@ -73,22 +100,13 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           volumeMounts:
-            - { name: keys, mountPath: /app/.keys }
+            - { name: keys, mountPath: /app/.keys, readOnly: true }
             - { name: tmp, mountPath: /tmp }
       volumes:
         - name: keys
-          persistentVolumeClaim:
-            claimName: ops-hub-auth-keys
+          secret:
+            secretName: {{ .Values.opsHub.auth.keysSecret }}
+            items: [{ key: jwt_rsa.pem, path: jwt_rsa.pem }]
         - name: tmp
           emptyDir: {}
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: ops-hub-auth-keys
-  namespace: {{ .Release.Namespace }}
-spec:
-  accessModes: ["ReadWriteOnce"]
-  resources:
-    requests:
-      storage: 64Mi

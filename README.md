@@ -75,7 +75,7 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 | `DATABASE_URL` | 必填 | Postgres 连接串 |
 | `ADDR` | `:8080` | 监听地址 |
 | `ISSUER` | `http://localhost:8080` | OIDC issuer，**换它会让已签发的 token 全部失效** |
-| `JWT_KEY_DIR` | `./.keys` | RSA 私钥目录，首次启动自动生成 |
+| `JWT_KEY_DIR` | `./.keys` | RSA 私钥目录（`jwt_rsa.pem`）。本地/compose 里首次启动自动生成；K8s 里来自只读挂载的 Secret（`opsHub.auth.keysSecret`，必填），缺文件启动即失败（Secret 模式不自动生成，防止静默换钥） |
 | `SESSION_TTL` | `12h` | 浏览器会话有效期 |
 | `ACCESS_TOKEN_TTL` | `15m` | 访问令牌有效期 |
 | `REFRESH_TOKEN_TTL` | `720h` | refresh token 有效期 |
