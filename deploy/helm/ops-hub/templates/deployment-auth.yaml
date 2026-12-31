@@ -54,6 +54,7 @@ spec:
                   key: DATABASE_DSN
           envFrom:
             # 管理员初始化口令；Secret 不存在时跳过初始化，不阻塞启动
+            # 飞书扫码登录（ADR 0009）的 FEISHU_APP_ID / FEISHU_APP_SECRET 也从这里透传，缺省不启用
             - secretRef: { name: {{ .Values.opsHub.auth.adminSecret }}, optional: true }
           readinessProbe:
             httpGet: { path: /healthz, port: http }

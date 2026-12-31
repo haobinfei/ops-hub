@@ -10,14 +10,15 @@ import (
 )
 
 type userDTO struct {
-	ID          string   `json:"id"`
-	Email       string   `json:"email"`
-	Name        string   `json:"name"`
-	Role        string   `json:"role"`
-	Status      string   `json:"status"`
-	Groups      []string `json:"groups"`
-	LastLoginAt string   `json:"last_login_at,omitempty"`
-	CreatedAt   string   `json:"created_at"`
+	ID           string   `json:"id"`
+	Email        string   `json:"email"`
+	Name         string   `json:"name"`
+	Role         string   `json:"role"`
+	Status       string   `json:"status"`
+	Groups       []string `json:"groups"`
+	LastLoginAt  string   `json:"last_login_at,omitempty"`
+	CreatedAt    string   `json:"created_at"`
+	FeishuOpenID string   `json:"feishu_open_id,omitempty"`
 }
 
 func toDTO(u *User) userDTO {
@@ -29,6 +30,7 @@ func toDTO(u *User) userDTO {
 	if u.LastLoginAt != nil {
 		d.LastLoginAt = u.LastLoginAt.Format(time.RFC3339)
 	}
+	d.FeishuOpenID = u.FeishuOpenID
 	return d
 }
 
@@ -192,9 +194,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateUserReq struct {
-	Name   string `json:"name"`
-	Role   string `json:"role"`
-	Status string `json:"status"`
+	Name         string  `json:"name"`
+	Role         string  `json:"role"`
+	Status       string  `json:"status"`
+	FeishuOpenID *string `json:"feishu_open_id,omitempty"` // 传了才改：空串=解绑，ou_ 开头=绑定
 }
 
 func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +234,20 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.UpdateUser(r.Context(), id, name, req.Role, req.Status); err != nil {
 		writeErr(w, http.StatusInternalServerError, "更新失败")
 		return
+	}
+	if req.FeishuOpenID != nil {
+		v := strings.TrimSpace(*req.FeishuOpenID)
+		if v != "" && !strings.HasPrefix(v, "ou_") {
+			writeErr(w, http.StatusBadRequest, "feishu_open_id 必须是 ou_ 开头的飞书 open_id，留空表示解绑")
+			return
+		}
+		if err := s.store.LinkFeishu(r.Context(), id, v); errors.Is(err, ErrFeishuLinked) {
+			writeErr(w, http.StatusConflict, "该飞书账号已绑定其他用户")
+			return
+		} else if err != nil {
+			writeErr(w, http.StatusInternalServerError, "更新失败")
+			return
+		}
 	}
 	u, err := s.store.UserByID(r.Context(), id)
 	if err != nil {

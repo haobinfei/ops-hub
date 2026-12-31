@@ -15,6 +15,7 @@ type User struct {
 	Email        string
 	Name         string
 	PasswordHash string
+	FeishuOpenID string // 空 = 未绑定飞书；绑定后可用飞书扫码登录（ADR 0009）
 	PlatformRole string
 	Status       string
 	Groups       []string

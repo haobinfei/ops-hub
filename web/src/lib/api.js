@@ -30,6 +30,7 @@ async function request(path, options = {}) {
 export const api = {
   me: () => request('/api/v1/me'), // 能力由 core 按绑定算，不取 authd 的占位
   session: () => request('/api/v1/auth/me'),
+  sso: () => request('/api/v1/auth/sso'), // 登录方式探测：飞书配置了才显示扫码入口
   login: (email, password) =>
     request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
@@ -71,6 +72,10 @@ export const api = {
   configRCA: () => request('/api/v1/config/rca'),
   saveConfigRCA: (payload) =>
     request('/api/v1/config/rca', { method: 'PUT', body: JSON.stringify(payload) }),
+  // 节点四元组采集全局开关（ADR 0010）：读登录、写 iam:manage；agent 心跳下发。
+  configNetflow: () => request('/api/v1/config/netflow'),
+  saveConfigNetflow: (payload) =>
+    request('/api/v1/config/netflow', { method: 'PUT', body: JSON.stringify(payload) }),
 
   searchUsers: (q) => request(`/api/v1/users/search?q=${encodeURIComponent(q)}`),
   addTeamMember: (teamId, ref, role) =>

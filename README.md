@@ -81,8 +81,25 @@ cd web && npm install && npm run dev   # http://localhost:5173，/api 代理到 
 | `REFRESH_TOKEN_TTL` | `720h` | refresh token 有效期 |
 | `COOKIE_SECURE` | `false` | 上线走 HTTPS 时必须设 `true` |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 空 | 只在**没有任何用户**时创建初始管理员 |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 空 | 飞书扫码登录（ADR 0009）。两者都配置才启用 |
+| `FEISHU_JIT` | `true` | 飞书首次登录无同邮箱用户时自动建号（角色=成员）；`false` 则拒绝未绑定账号 |
+| `FEISHU_AUTHZ_URL` / `FEISHU_TOKEN_URL` / `FEISHU_USERINFO_URL` | 官方地址 | 覆盖飞书 OAuth 端点（Lark 国际版用） |
 | `WEB_DIST` | 空 | 设置后托管该目录的静态文件 |
 | `ALLOWED_ORIGINS` | 空 | 额外允许的 CORS 来源（逗号分隔） |
+
+## 飞书扫码登录
+
+个人飞书账号（免费版建"团队"即可，无需企业认证）就能接入：
+
+1. [飞书开放平台](https://open.feishu.cn/app)创建**企业自建应用**（不要选商店应用），拿 App ID / App Secret；
+2. 权限管理开通「获取用户邮箱信息」（`contact:user.email:readonly`，用于按邮箱绑定已有账号）；
+3. 安全设置 → 重定向 URL 加 `https://hub.ss-vip.cn/api/v1/auth/feishu/callback`；
+4. 版本管理与发布 → 发布应用（个人版免审核）；
+5. 生产：把 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 加进 `ops-hub-secret`（gitops 侧），重启 auth；本地：export 后 `docker compose up auth`。
+
+登录行为：首次扫码按邮箱匹配绑定已有账号；没有匹配（或飞书没绑邮箱）且 `FEISHU_JIT=true`
+时自动创建成员账号。管理员可在「认证控制台 → 用户」里绑定 / 解绑 open_id，把飞书身份挪到
+自己的账号上。密码登录不受影响，admin 兜底入口永远保留。
 
 ## 基础设施执行器（tfrun）的环境变量
 

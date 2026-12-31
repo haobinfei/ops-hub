@@ -153,6 +153,19 @@ async function patchUser(u, payload) {
   }
 }
 
+// 飞书绑定（ADR 0009）：手动把 open_id 挪到指定账号上。典型场景是
+// 飞书首次登录自动建了个成员号，管理员把绑定挪到自己账号后停用那个自动号。
+async function bindFeishu(u) {
+  const openId = window.prompt(`为 ${u.email} 绑定飞书账号：粘贴 open_id（ou_ 开头，可在已绑定用户的「飞书」列悬浮复制）`, '');
+  if (!openId) return;
+  await patchUser(u, { feishu_open_id: openId.trim() });
+}
+
+async function unbindFeishu(u) {
+  if (!window.confirm(`解绑 ${u.email} 的飞书账号？解绑后将无法再扫码登录`)) return;
+  await patchUser(u, { feishu_open_id: '' });
+}
+
 async function resetPassword(u) {
   const pw = window.prompt(`为 ${u.email} 设置新密码（至少 12 位，不能是纯数字）`);
   if (!pw) return;
@@ -497,7 +510,7 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
           </div>
           <table>
             <thead>
-              <tr><th>成员</th><th>平台角色</th><th>状态</th><th>最近登录</th><th></th></tr>
+              <tr><th>成员</th><th>平台角色</th><th>状态</th><th>飞书</th><th>最近登录</th><th></th></tr>
             </thead>
             <tbody>
               <tr v-for="u in users" :key="u.id" :class="{ umuted: u.status !== 'active' }">
@@ -524,23 +537,29 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
                     @click="patchUser(u, { status: u.status === 'active' ? 'disabled' : 'active' })"
                   />
                 </td>
+                <td>
+                  <span v-if="u.feishu_open_id" class="mono tiny" :title="u.feishu_open_id">已绑定</span>
+                  <span v-else class="dim">—</span>
+                </td>
                 <td class="dim">{{ u.last_login_at ? new Date(u.last_login_at).toLocaleString() : '从未登录' }}</td>
                 <td class="num">
+                  <button v-if="!u.feishu_open_id" class="btn ghost sm" @click="bindFeishu(u)">绑飞书</button>
+                  <button v-else class="btn ghost sm" @click="unbindFeishu(u)">解绑</button>
                   <button class="btn ghost sm" @click="resetPassword(u)">重置密码</button>
                 </td>
               </tr>
               <tr v-if="usersErr">
-                <td colspan="5">
+                <td colspan="6">
                   <StateBlock kind="error" title="用户列表加载失败" :desc="usersErr">
                     <button class="btn ghost sm" @click="loadUsers">重试</button>
                   </StateBlock>
                 </td>
               </tr>
               <tr v-else-if="loading">
-                <td colspan="5"><StateBlock kind="loading" :rows="3" /></td>
+                <td colspan="6"><StateBlock kind="loading" :rows="3" /></td>
               </tr>
               <tr v-else-if="!users.length">
-                <td colspan="5">
+                <td colspan="6">
                   <StateBlock kind="empty" title="还没有用户" desc="先建一个管理员。" />
                 </td>
               </tr>
@@ -550,6 +569,8 @@ useEsc(() => !!newBinding.value, () => { newBinding.value = null; });
         <p class="tiny mt-3">
           这张表来自 authd 的 <span class="mono">/api/v1/users</span>。这里的「平台角色」只管能不能进认证控制台，
           真正的业务权限在下面的「角色与权限」里。
+          「飞书」是扫码登录的绑定关系（ADR 0009）：首次扫码按邮箱自动绑定或自动建号，
+          也可以在这里手动绑定 / 解绑（把 open_id 挪到另一个账号上）。
         </p>
       </template>
 

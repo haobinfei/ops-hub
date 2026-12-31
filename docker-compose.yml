@@ -27,6 +27,9 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       # 不给默认值：公开仓里的已知口令等于没有口令
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?先设置 ADMIN_PASSWORD（至少 12 位、非纯数字）}
+      # 飞书扫码登录（ADR 0009）：留空 = 不启用，登录页不显示飞书入口
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
     expose: ["8080"]
 
   # 前端：nginx 托管 dist，并把 /api、/oauth、/.well-known 反代到 auth，保持同源

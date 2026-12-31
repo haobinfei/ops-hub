@@ -17,6 +17,7 @@ var (
 	ErrTokenRevoked  = errors.New("token 已失效")
 	ErrEmailExists   = errors.New("邮箱已存在")
 	ErrClientMissing = errors.New("客户端不存在")
+	ErrFeishuLinked  = errors.New("飞书账号已绑定其他用户")
 )
 
 type Store struct{ pool *pgxpool.Pool }
@@ -27,11 +28,13 @@ func hexSum(b []byte) string { return hex.EncodeToString(b) }
 
 // ---------- 用户 ----------
 
-const userCols = `id, email, name, password_hash, platform_role, status, last_login_at, created_at`
+// coalesce 是给 NULL 的 feishu_open_id 用的：Go 侧统一按「空串 = 未绑定」处理。
+const userCols = `id, email, name, password_hash, platform_role, status, last_login_at, created_at,
+	coalesce(feishu_open_id, '') AS feishu_open_id`
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.PlatformRole, &u.Status, &u.LastLoginAt, &u.CreatedAt)
+	err := row.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.PlatformRole, &u.Status, &u.LastLoginAt, &u.CreatedAt, &u.FeishuOpenID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -43,6 +46,17 @@ func scanUser(row pgx.Row) (*User, error) {
 
 func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
 	u, err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE email = $1`, email))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.attachGroups(ctx, u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (s *Store) UserByFeishuOpenID(ctx context.Context, openID string) (*User, error) {
+	u, err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE feishu_open_id = $1`, openID))
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +133,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
 	var out []*User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.PlatformRole, &u.Status, &u.LastLoginAt, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.PlatformRole, &u.Status, &u.LastLoginAt, &u.CreatedAt, &u.FeishuOpenID); err != nil {
 			return nil, err
 		}
 		u.Groups = []string{}
@@ -172,6 +186,25 @@ func (s *Store) SetPassword(ctx context.Context, id, hash string) error {
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// LinkFeishu 绑定/解绑飞书身份（openID 为空 = 解绑）。
+// 唯一索引 idx_users_feishu_open_id 兜底：同一飞书账号只能绑一个用户，
+// 撞唯一约束时返回 ErrFeishuLinked，让上层回 409 而不是 500。
+func (s *Store) LinkFeishu(ctx context.Context, userID, openID string) error {
+	var v any
+	if openID != "" {
+		v = openID
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE users SET feishu_open_id = $2, updated_at = now() WHERE id = $1`, userID, v)
+	if err != nil {
+		var pgErr interface{ SQLState() string }
+		if errors.As(err, &pgErr) && pgErr.SQLState() == "23505" {
+			return ErrFeishuLinked
+		}
+		return err
 	}
 	return nil
 }
