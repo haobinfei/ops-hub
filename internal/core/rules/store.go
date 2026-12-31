@@ -1315,10 +1315,9 @@ func (s *Store) globBucketEdges(ctx context.Context, tx pgx.Tx, hasMap bool, sna
 	if err != nil {
 		return nil, nil, err
 	}
-	type mapping struct{ pattern, class, notify string }
-	var maps []mapping
+	var maps []faultMapping
 	for rows.Next() {
-		var m mapping
+		var m faultMapping
 		if err := rows.Scan(&m.pattern, &m.class, &m.notify); err != nil {
 			rows.Close()
 			return nil, nil, err
@@ -1329,33 +1328,46 @@ func (s *Store) globBucketEdges(ctx context.Context, tx pgx.Tx, hasMap bool, sna
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	ruleIdx := map[string]int{}
-	for i := range snap.Rules {
-		ruleIdx[snap.Rules[i].ID] = i
-	}
-	byClass := map[string]map[string]string{} // class → ruleID → patterns
+	edges, unmatched := impliesClusterEdges(maps, snap.Rules)
+	return edges, unmatched, nil
+}
+
+// faultMapping 是 fault_rule_map 的一行（旧收敛语义：规则名 glob → 类别 + 档位）。
+type faultMapping struct{ pattern, class, notify string }
+
+// impliesClusterEdges 把 glob 桶解析成等价簇链（ADR 0003 §3 迁移期来源）：
+// 同一 class 匹配到的规则按 id 排序后相邻连 implies，低置信、待人工删改；
+// 桶里声明的 notify 档位同时写回规则（fault_rule_map 是收敛语义列出现前的来源）。
+//
+// 同一对规则可能同时落在多个 class 桶里 —— alert_rule_edges 的主键是
+// (from_rule, to_rule, kind)，不含 scope，重复链边会让物化撞主键
+// （2026-12-22 预演第一次踩、修复未进 main；2027-01-01 生产导入第二次踩）。
+// 这里按 (from,to,kind) 去重，保留 sort 后先出现的 class 的链边。
+func impliesClusterEdges(maps []faultMapping, rules []RuleJSON) ([]alertengine.RuleEdge, []string) {
+	byClass := map[string]map[string]string{} // class → ruleID → 命中的 pattern
 	unmatched := []string{}
 	for _, m := range maps {
 		matched := false
-		for i := range snap.Rules {
-			ok, _ := path.Match(m.pattern, snap.Rules[i].Name)
+		for i := range rules {
+			ok, _ := path.Match(m.pattern, rules[i].Name)
 			if !ok {
 				continue
 			}
 			matched = true
 			if m.notify == "ticket" || m.notify == "evidence" {
-				snap.Rules[i].Notify = m.notify
+				rules[i].Notify = m.notify
 			}
 			if byClass[m.class] == nil {
 				byClass[m.class] = map[string]string{}
 			}
-			byClass[m.class][snap.Rules[i].ID] = m.pattern
+			byClass[m.class][rules[i].ID] = m.pattern
 		}
 		if !matched {
 			unmatched = append(unmatched, m.pattern)
 		}
 	}
 	edges := []alertengine.RuleEdge{}
+	seen := map[string]bool{} // (from,to,kind)
 	classes := make([]string, 0, len(byClass))
 	for c := range byClass {
 		classes = append(classes, c)
@@ -1372,11 +1384,16 @@ func (s *Store) globBucketEdges(ctx context.Context, tx pgx.Tx, hasMap bool, sna
 		}
 		sort.Strings(ids)
 		for i := 0; i+1 < len(ids); i++ {
+			key := ids[i] + "\x00" + ids[i+1] + "\x00" + alertengine.EdgeImplies
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			edges = append(edges, alertengine.RuleEdge{
 				From: ids[i], To: ids[i+1], Kind: alertengine.EdgeImplies, Scope: alertengine.ScopeGlobal,
 				Note: fmt.Sprintf("migrated from fault_rule_map class %s (low confidence, review)", c),
 			})
 		}
 	}
-	return edges, unmatched, nil
+	return edges, unmatched
 }
