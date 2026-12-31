@@ -446,7 +446,7 @@ func (s *Server) handleSaveNetflowConfig(w http.ResponseWriter, r *http.Request)
 		before, _ := s.netflowConfigRow(r.Context())
 		if _, err := s.db.Exec(r.Context(), `
 			UPDATE core_netflow_config
-			SET enabled = $2, updated_by = $3, updated_at = now()
+			SET enabled = $1, updated_by = $2, updated_at = now()
 			WHERE id = 1`, in.Enabled, id.Email); err != nil {
 			logx.Ctx(r.Context()).Error("保存四元组采集配置失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, "保存失败")
