@@ -217,7 +217,16 @@ const nfSince = () => {
   return m >= 1440 ? (m / 1440) + ' 天' : m >= 60 ? (m / 60) + ' 小时' : m + ' 分钟';
 };
 
-const fmtTs = (s) => (s ? String(s).replace('T', ' ').slice(0, 19) : '—');
+// 时间按浏览器本地时区显示。不能直接截 ISO 字符串：后端返回 RFC3339 带
+// 时区标记（Z 或 +08:00），slice 截断会把 UTC 当成「没有时区的本地时间」，
+// 时区差 8 小时的假象就是这么来的（真机页面上看到过 06:12 = UTC 的 14:12）。
+const fmtTs = (s) => {
+  if (!s) return '—';
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return String(s);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
 const bound = (k) => ((rca.value && rca.value.bounds && rca.value.bounds[k]) || [null, null]);
 
 // ---------- 生命周期 ----------
