@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHead from '../components/PageHead.vue';
 import SubNav from '../components/SubNav.vue';
@@ -172,6 +172,50 @@ async function toggleNetflow(enabled) {
     nfBusy.value = false;
   }
 }
+
+// ---------- 四元组数据列表（GET /api/v1/netflows，只读，需 asset:read） ----------
+// 独立于开关卡片：开关管「采不采」，这张表管「看到了什么」。30s 自动刷新可选。
+const nfData = ref(null);
+const nfErr = ref('');
+const nfLoading = ref(false);
+const nfAuto = ref(false);
+const nfFilter = ref({ host: '', dst: '', since_minutes: 15, limit: 200 });
+let nfTimer = null;
+
+async function loadNetflowData() {
+  nfLoading.value = true;
+  nfErr.value = '';
+  try {
+    const f = nfFilter.value;
+    const q = new URLSearchParams();
+    if (f.host.trim()) q.set('host', f.host.trim());
+    if (f.dst.trim()) q.set('dst', f.dst.trim());
+    q.set('since_minutes', String(f.since_minutes));
+    q.set('limit', String(f.limit));
+    const d = await api.listNetflows(q.toString());
+    nfData.value = d.edges || [];
+  } catch (e) {
+    nfErr.value = e.message || '查询失败';
+    nfData.value = null;
+  } finally {
+    nfLoading.value = false;
+  }
+}
+
+function nfAutoToggle(on) {
+  if (nfTimer) { clearInterval(nfTimer); nfTimer = null; }
+  if (on) nfTimer = setInterval(loadNetflowData, 30000);
+}
+watch(nfAuto, nfAutoToggle);
+// 切走页签停自动刷新，定时器不留后台
+watch(tab, (t) => { if (t !== 'netflow') { nfAuto.value = false; nfAutoToggle(false); } else { loadNetflowData(); } });
+onUnmounted(() => nfAutoToggle(false));
+
+const nfDir = (d) => (d === 'out' ? '出向' : '入向');
+const nfSince = () => {
+  const m = Number(nfFilter.value.since_minutes) || 15;
+  return m >= 1440 ? (m / 1440) + ' 天' : m >= 60 ? (m / 60) + ' 小时' : m + ' 分钟';
+};
 
 const fmtTs = (s) => (s ? String(s).replace('T', ' ').slice(0, 19) : '—');
 const bound = (k) => ((rca.value && rca.value.bounds && rca.value.bounds[k]) || [null, null]);
@@ -366,6 +410,59 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
           </p>
         </div>
       </div>
+
+      <div class="card">
+        <div class="sec">
+          <h2>最近采集的边</h2>
+          <span class="tiny">近 {{ nfSince() }} · {{ (nfData && nfData.length) || 0 }} 条 · 出向 = 本机主动发起的连接</span>
+        </div>
+        <div class="nf-filters">
+          <input v-model="nfFilter.host" placeholder="按主机名过滤" @keyup.enter="loadNetflowData" />
+          <input v-model="nfFilter.dst" placeholder="按目的 IP 过滤" @keyup.enter="loadNetflowData" />
+          <select v-model.number="nfFilter.since_minutes">
+            <option :value="15">近 15 分钟</option>
+            <option :value="60">近 1 小时</option>
+            <option :value="360">近 6 小时</option>
+            <option :value="1440">近 1 天</option>
+            <option :value="4320">近 3 天</option>
+          </select>
+          <button class="btn ghost sm" :disabled="nfLoading" @click="loadNetflowData">查询</button>
+          <label class="nf-auto">
+            <input v-model="nfAuto" type="checkbox" /> 30s 自动刷新
+          </label>
+        </div>
+        <StateBlock v-if="nfLoading && !nfData" kind="loading" variant="card" :rows="4" />
+        <StateBlock v-else-if="nfErr" kind="error" :title="nfErr">
+          <button class="btn ghost sm" @click="loadNetflowData">重试</button>
+        </StateBlock>
+        <StateBlock v-else-if="nfData && !nfData.length" kind="empty"
+                    title="没有采集到边"
+                    desc="开关刚打开的话，等一个采集窗口（≤60s）；一直为空请检查对应机器的 agent 日志与 CAP_BPF。" />
+        <table v-else-if="nfData">
+          <thead>
+            <tr>
+              <th style="width:130px">主机</th>
+              <th style="width:70px">方向</th>
+              <th style="width:200px">源</th>
+              <th style="width:200px">目的</th>
+              <th style="width:70px">次数</th>
+              <th style="width:110px">进程</th>
+              <th style="width:150px">最近出现</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(e, i) in nfData" :key="i">
+              <td>{{ e.hostname }}</td>
+              <td><span class="pill" :class="e.direction === 'out' ? 'ok' : 'off'">{{ nfDir(e.direction) }}</span></td>
+              <td class="mono tiny">{{ e.src_ip }}<template v-if="e.src_port">:{{ e.src_port }}</template></td>
+              <td class="mono tiny">{{ e.dst_ip }}:{{ e.dst_port }}</td>
+              <td>{{ e.count }}</td>
+              <td class="mono tiny">{{ e.comm || '—' }}</td>
+              <td class="tiny">{{ fmtTs(e.window_end) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </template>
 
     <!-- ============ 手册编辑弹窗 ============ -->
@@ -413,6 +510,10 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
 
 <style scoped>
 /* 卡片内容区统一 18px 内边距；表头/单元格与正文左对齐 */
+.nf-filters { display:flex; align-items:center; gap:8px; padding:12px 18px; flex-wrap:wrap; border-bottom:1px solid var(--divider); }
+.nf-filters input, .nf-filters select { height:30px; padding:0 10px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--surface); color:var(--text); font-size:var(--fs-body); }
+.nf-filters input { width:170px; }
+.nf-auto { display:inline-flex; align-items:center; gap:6px; font-size:var(--fs-cap); color:var(--text-2); cursor:pointer; }
 .nf-toggle-row { display:flex; align-items:center; gap:14px; margin:6px 0 10px; }
 .nf-switch { display:inline-flex; align-items:center; gap:10px; cursor:pointer; user-select:none; }
 .nf-switch input { position:absolute; opacity:0; width:0; height:0; }

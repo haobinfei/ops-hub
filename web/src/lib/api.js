@@ -76,6 +76,7 @@ export const api = {
   configNetflow: () => request('/api/v1/config/netflow'),
   saveConfigNetflow: (payload) =>
     request('/api/v1/config/netflow', { method: 'PUT', body: JSON.stringify(payload) }),
+  listNetflows: (q) => request('/api/v1/netflows' + (q ? '?' + q : '')),
 
   searchUsers: (q) => request(`/api/v1/users/search?q=${encodeURIComponent(q)}`),
   addTeamMember: (teamId, ref, role) =>
