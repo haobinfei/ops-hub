@@ -2,15 +2,11 @@
 //!
 //! 采集在内核里挂 `raw_tp/inet_sock_set_state`（见 `bpf/netflow.bpf.c`），
 //! 本模块负责：加载 BPF 对象 → 在 window_sec 窗口里收 ringbuf 事件 →
-//! 按四元组去重 → 输出 `{proto, src, sport, dst, dport, direction, count, ...}`。
+//! 按「边」去重 → 输出 `{proto, src, sport, dst, dport, direction, count, ...}`。
 //!
-//! 为什么这段在 runner 而不是 agent：
-//!   - agent 是整机唯一有对外网络面的进程，unit 刻意做成 `ProtectSystem=strict`
-//!     + `NoNewPrivileges=true`（见 main.rs 头注释），不能为了观测把它放开；
-//!   - runner 本来就 `NoNewPrivileges=no`、可写，且结果只经本地 unix socket
-//!     交给 agent 出网；权限边界「有网的不能写、能写的不能连出去」保持不变。
-//!   - 代价是 runner 的 unit 要加 `CAP_BPF` / `CAP_PERFMON`（老内核还要
-//!     `CAP_SYS_ADMIN`），这写在 install.sh 里，属于 ADR 0010 接受的权衡。
+//! 单进程形态：采集直接在 agent 进程内做（eBPF 加载需要 CAP_BPF/PERFMON，
+//! install.sh 的 unit 里已声明；合并 runner 前是经本地 socket 让 runner 跑，
+//! 该机制已随「agent/runner 合并为单进程」删除）。
 
 use std::collections::BTreeMap;
 
@@ -269,6 +265,10 @@ pub fn module(
     Ok(0)
 }
 
+// 一次采集的窗口秒数。60s 是「一个窗口能覆盖 3 次 30s 心跳」的长度，
+// 短连接多的时候也够把重连折叠进 count。
+pub const WINDOW_SEC: u64 = 60;
+
 // ---------------------------------------------------------------------------
 // Linux / eBPF 实现
 // ---------------------------------------------------------------------------
@@ -353,97 +353,6 @@ fn mono_to_wall_offset_ms() -> i64 {
 #[cfg(not(target_os = "linux"))]
 pub fn collect(_window_sec: u64) -> Result<Vec<Flow>, String> {
     Err("netflow 采集仅在 Linux 上可用（当前平台不支持 eBPF）".into())
-}
-
-// ---------------------------------------------------------------------------
-// agent 侧：经本地 socket 让 runner 采集一次，拿回 JSON 边列表
-// ---------------------------------------------------------------------------
-
-/// 一次采集的窗口秒数。60s 是「一个窗口能覆盖 3 次 30s 心跳」的长度，
-/// 短连接多的时候也够把重连折叠进 count。
-pub const WINDOW_SEC: u64 = 60;
-
-/// 单窗口上报条数上限。不是拍脑袋：一条边 JSON 约 190B，
-/// `agentMaxBody` 512KB 上限折下来约 2000 条；超过按 count 截断并报出来。
-pub const MAX_FLOWS: usize = 2000;
-
-/// 让 runner 跑一次 `module=netflow`，把 stdout 里的 JSON 行收回来。
-///
-/// 走的是已有的 unix socket 协议（与下发任务同一条路径），不新增特权面：
-/// agent 仍然不碰内核、不出网，eBPF 只在 runner 的进程里加载。
-pub fn collect_via_runner(
-    sock: &std::path::Path,
-    window_sec: u64,
-    max_flows: usize,
-) -> Result<Vec<serde_json::Value>, String> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-
-    let mut stream = UnixStream::connect(sock)
-        .map_err(|e| format!("连不上 runner（{}）: {e}", sock.display()))?;
-    // 窗口 + 30s 余量，与 runner 侧 outer timeout 对齐；避免 runner 卡死时这里永远阻塞。
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(window_sec + 30)));
-
-    let req = serde_json::json!({
-        "task_id": format!("netflow-{}", now_ms()),
-        "spec": {"module": "netflow"},
-        "params": {
-            "window_sec": window_sec.to_string(),
-            "max_flows": max_flows.to_string(),
-        },
-        "timeout_sec": window_sec + 20,
-    });
-    writeln!(stream, "{req}").map_err(|e| format!("写 runner 失败: {e}"))?;
-
-    let mut reader = BufReader::new(stream);
-    let mut flows: Vec<serde_json::Value> = Vec::new();
-    let mut code = -1i32;
-    let mut last_err = String::new();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => {
-                // 超时或对端断开：有已收的边就先用，没有才报错
-                last_err = format!("读 runner 失败: {e}");
-                break;
-            }
-        }
-        let v: serde_json::Value = match serde_json::from_str(line.trim()) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        match v["type"].as_str().unwrap_or_default() {
-            "log" => {
-                let stream_name = v["stream"].as_str().unwrap_or("out");
-                let text = v["line"].as_str().unwrap_or("");
-                if stream_name == "out" {
-                    if let Ok(f) = serde_json::from_str::<serde_json::Value>(text) {
-                        if f.is_object() {
-                            flows.push(f);
-                        }
-                    }
-                } else if stream_name == "err" {
-                    last_err = text.to_string();
-                }
-            }
-            "exit" => {
-                code = v["code"].as_i64().unwrap_or(1) as i32;
-                break;
-            }
-            _ => {}
-        }
-    }
-    if code != 0 && flows.is_empty() {
-        return Err(if last_err.is_empty() {
-            format!("netflow 采集退出码 {code}")
-        } else {
-            last_err
-        });
-    }
-    Ok(flows)
 }
 
 /// 当前墙上时间（unix 毫秒）。用于合成 task_id 与标记窗口起点（服务端要据此

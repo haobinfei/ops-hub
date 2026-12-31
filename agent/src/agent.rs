@@ -1,16 +1,24 @@
-//! agent：负责「说话」的那一半。有网、只读、不执行。
+//! agent：单进程形态（ADR 0010 追记：合并 runner）。
 //!
-//! 三个线程各管一件事，**心跳必须独立**：
+//! 四条线程各管一件事，**心跳必须独立**：
 //! 长作业跑 10 分钟期间心跳不能停，否则 3 分钟判离线 → 任务被重派 →
 //! 同一台机器可能跑两遍。这是这类系统最常见的事故。
 //!
 //!   heartbeat  每 interval 秒：主机信息 + 「我在跑什么」（reaper 的判断依据）
-//!   poll       长轮询取任务，交给 runner
-//!   exec       每个任务一个线程，读 runner 的输出并批量回传
+//!   poll       主线程长轮询取任务，派给 exec 线程
+//!   exec       每个任务一个线程，进程内跑模块并批量回传日志
+//!   netflow    每 60s 进程内采一批四元组并上报（ADR 0010）
+//!
+//! 为什么从 agent+runner 双进程合并成单进程（2026-12-31，用户拍板取消安全分离）：
+//! 双进程的安全模型（有网的不能写、能写的不能连出去）换来的运维摩擦大于收益
+//! —— 自更新只重启 agent、runner 跑着旧二进制（BPF 修复发不下去）；两个 unit
+//! 的权限要分开调；两个服务启动时序不保证谁先就绪。合并后自更新 = 单进程
+//! 整体重启，权限一处声明，无进程间时序。代价（已接受）：执行器 shell 与有网
+//! 的进程同住。下发面没有变化：能跑的只有编译进二进制的模块 + 模板里写死的
+//! 脚本，不是任意命令。
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -88,7 +96,7 @@ pub fn run(cfg: Config) {
         cfg.server,
         cfg.interval,
         hostinfo::hostname(),
-        capabilities(&cfg)
+        capabilities()
     );
 
     // 心跳线程
@@ -114,7 +122,7 @@ pub fn run(cfg: Config) {
             let mut fails: u32 = 0;
             let mut last_update_fail: Option<(String, Instant)> = None;
             loop {
-                match heartbeat(&client, &cfg2, &running, &cancels) {
+                match heartbeat(&client, &running, &cancels) {
                     Ok(fx) => {
                         fails = 0;
                         up.confirm();
@@ -149,11 +157,12 @@ pub fn run(cfg: Config) {
     // 四元组采集线程（ADR 0010）。两层开关：
     //   本机刹车 OPS_HUB_NETFLOW=0 —— 这台机器强制不采（eBPF 出问题时的紧急禁用）；
     //   平台开关（core_netflow_config.enabled，心跳下发）—— 全局意图，页面/API 改。
-    // 线程本身常驻、每轮先看开关：这样平台侧切换在「下一个采集窗口」生效，
-    // 不用重启 agent，也不会在开关关闭时给 runner 发无意义的采集请求。
-    if netflow_brake_off() && capabilities(&cfg).iter().any(|c| c == "module:netflow") {
+    // 线程常驻、每轮先看开关：平台侧切换在「下一个采集窗口」生效，不用重启 agent。
+    // 单进程后采集就在本进程内做（合并 runner 之前是经本地 socket 让 runner 跑）。
+    // 只在 Linux 上启动：eBPF 仅 Linux 可用，其它平台起线程只会每 60s 报错。
+    #[cfg(target_os = "linux")]
+    if netflow_brake_off() {
         let client = client.clone();
-        let sock = cfg.sock.clone();
         let netflow_on = netflow_on.clone();
         thread::spawn(move || {
             // 先等一个窗口再上报：刚启动时此刻没有历史数据，急着发只会发空。
@@ -161,7 +170,7 @@ pub fn run(cfg: Config) {
             loop {
                 if netflow_on.load(std::sync::atomic::Ordering::Relaxed) {
                     let window_start_ms = netflow::now_ms();
-                    match netflow::collect_via_runner(&sock, netflow::WINDOW_SEC, netflow::MAX_FLOWS) {
+                    match netflow::collect(netflow::WINDOW_SEC) {
                         Ok(flows) => {
                             if !flows.is_empty() {
                                 if let Err(e) = post_netflows(&client, &flows, window_start_ms) {
@@ -201,10 +210,9 @@ pub fn run(cfg: Config) {
                     let store = store.clone();
                     let running = running.clone();
                     let cancels = cancels.clone();
-                    let sock = cfg.sock.clone();
                     let state_ = store.clone();
                     thread::spawn(move || {
-                        let (code, err) = exec(&client, &sock, &t, &cancels);
+                        let (code, err) = exec(&client, &t, &cancels);
                         let mut s: State = state_.load();
                         s.remember(&t.id, code, now_unix());
                         // 先落盘再上报：顺序反了会让「平台以为失败、本地其实跑了」变成重复执行
@@ -237,16 +245,10 @@ pub fn run(cfg: Config) {
     }
 }
 
-// capabilities 只在 runner 可达时才宣称。
-//
-// 为什么：自更新只换二进制，**不会装新的 systemd unit**。如果一条机器只升了 agent
-// 没装 runner，它照样能心跳、能领任务，但执行时连不上 socket —— 平台会看到一堆
-// 「执行失败」而不是「这台机器还没装执行组件」。上报真实能力，让平台在提交时就拦住。
-fn capabilities(cfg: &Config) -> Vec<String> {
-    match std::os::unix::net::UnixStream::connect(&cfg.sock) {
-        Ok(_) => modules::capabilities(),
-        Err(_) => Vec::new(),
-    }
+// capabilities 单进程后恒为本二进制编译进去的模块 —— 没有 runner 可不可达的问题，
+// 也不存在「只升了 agent 没装 runner」的错位。
+fn capabilities() -> Vec<String> {
+    modules::capabilities()
 }
 
 // isUnauthorized 判断是不是「凭据不被认可」。
@@ -280,6 +282,10 @@ fn short(sha: &str) -> &str {
 }
 
 // maybe_self_update 换掉自己的二进制并退出，让 systemd 用新版本拉起。
+//
+// 单进程后这是**全量生效**的更新：心跳、执行器、eBPF 采集都随重启换新，
+// 不再存在「runner 跑着旧版本」的错位（合并前正是靠 socket 通知 runner 重启
+// 来补救，该机制已随合并删除）。
 //
 // 三条不做升级的情况，每条都有具体原因：
 //   1. sha 和当前一致 —— 已经是最新
@@ -348,7 +354,7 @@ fn enroll(cfg: &Config, store: &Store, st: &mut State) -> Result<(), String> {
         return Err("本地没有凭据，且没有提供 --token，无法登记".into());
     }
     let mut info = hostinfo::collect(&cfg.server);
-    info.capabilities = capabilities(cfg);
+    info.capabilities = capabilities();
     let body = serde_json::to_string(&info).map_err(|e| e.to_string())?;
     let raw = http::enroll(&cfg.server, &cfg.token, &body, Duration::from_secs(20))?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("响应不是 JSON: {e}"))?;
@@ -371,7 +377,6 @@ struct HeartbeatFx {
 
 fn heartbeat(
     client: &Client,
-    cfg: &Config,
     running: &Arc<Mutex<BTreeSet<String>>>,
     cancels: &Arc<Mutex<BTreeSet<String>>>,
 ) -> Result<HeartbeatFx, String> {
@@ -379,7 +384,7 @@ fn heartbeat(
     let body = json!({
         "mem_used_bytes": hostinfo::mem_used(),
         "agent_version": crate::VERSION,
-        "capabilities": capabilities(cfg),
+        "capabilities": capabilities(),
         "max_parallel": 1,
         "running_tasks": ids,
     })
@@ -430,10 +435,14 @@ fn poll(client: &Client) -> Result<Vec<Task>, String> {
     Ok(tasks)
 }
 
-/// 执行一个任务：把请求交给 runner，读回日志并批量上报。返回退出码。
+/// 执行一个任务：进程内跑模块（合并 runner），日志批量上报。返回退出码。
+///
+/// 取消语义（合并后的取舍）：之前靠「agent 断开 socket → runner 停止输出」，
+/// 那本来就是弱取消 —— runner 里的 shell 进程组其实会继续跑完。合并后没有
+/// 断开连接这个动作，取消 = 记录标记 + 结果标注，作业照常跑到自身 timeout
+/// 收尾。真要强杀是另一个量级的机制（进程组管理），等有真实需求再说。
 fn exec(
     client: &Client,
-    sock: &std::path::Path,
     t: &Task,
     cancels: &Arc<Mutex<BTreeSet<String>>>,
 ) -> (i32, String) {
@@ -453,71 +462,92 @@ fn exec(
         })
         .unwrap_or_default();
 
-    let mut stream = match UnixStream::connect(sock) {
-        Ok(s) => s,
-        Err(e) => return (3, format!("连不上 runner（{}）: {e}", sock.display())),
-    };
-    // 原样转发 spec：dry_run 已经在里面（服务端写进快照），agent 不自己判断
-    let req = json!({
-        "task_id": t.id,
-        "spec": t.spec,
-        "params": params,
-        "timeout_sec": t.timeout_sec,
-    });
-    if writeln!(stream, "{req}").is_err() {
-        return (3, "写 runner 失败".to_string());
-    }
+    let timeout = Duration::from_secs(t.timeout_sec.clamp(1, 24 * 3600));
+    let (tx, rx) = mpsc::channel::<(&'static str, String)>();
 
-    let mut reader = BufReader::new(stream);
+    // 原样转发 spec：dry_run 已经在里面（服务端写进快照），agent 不自己判断
+    let spec = t.spec.clone();
+    let task_params = params;
+    thread::spawn(move || {
+        let mut sink = |stream: &str, line: &str| {
+            // 只放行已知 stream；未知值归入 out
+            let s: &'static str = match stream {
+                "err" => "err",
+                "info" => "info",
+                "ok" => "ok",
+                _ => "out",
+            };
+            let _ = tx.send((s, line.to_string()));
+        };
+        let code = match modules::run(&spec, &task_params, false, timeout, &mut sink) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(("err", e));
+                2
+            }
+        };
+        let _ = tx.send(("__exit__", code.to_string()));
+    });
+
     let mut batch: Vec<Value> = Vec::new();
     let mut seq = 0u64;
     let mut last_flush = Instant::now();
-    let mut code = -1i32;
-    let mut line = String::new();
+    let mut cancelled = false;
+    let started = Instant::now();
 
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("读 runner 断开: {e}");
-                break;
-            }
-        }
-        let v: Value = match serde_json::from_str(line.trim()) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        match v["type"].as_str().unwrap_or_default() {
-            "log" => {
+    let code: i32 = loop {
+        // 外层超时兜底：模块内部各有自己的 deadline（shell=timeout、netflow=窗口），
+        // 这是防「模块线程卡死」的最后一道闸。
+        let left = timeout.saturating_sub(started.elapsed()) + Duration::from_secs(10);
+        match rx.recv_timeout(left) {
+            Ok((stream, line)) => {
+                if stream == "__exit__" {
+                    break line.parse().unwrap_or(1);
+                }
                 seq += 1;
                 batch.push(json!({
                     "seq": seq,
-                    "stream": v["stream"].as_str().unwrap_or("out"),
-                    "line": v["line"].as_str().unwrap_or(""),
+                    "stream": stream,
+                    "line": line,
                 }));
             }
-            "exit" => {
-                code = v["code"].as_i64().unwrap_or(1) as i32;
-                break;
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                break 124; // 与 coreutils timeout 一致
             }
-            _ => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break 1;
+            }
         }
 
-        // 中止：agent 在这里主动断开，runner 的写会失败并停止后续输出
+        // 平台请求取消：合并后无法即时中止模块线程，标记后照常收尾，
+        // 结果以 130 上报（平台看到「已中止」文案）。
         if cancels.lock().unwrap().remove(&t.id) {
-            flush_logs(client, &t.id, &mut batch);
-            return (130, "已中止（平台请求取消）".to_string());
+            cancelled = true;
         }
 
         if batch.len() >= 20 || last_flush.elapsed() > Duration::from_millis(200) {
             flush_logs(client, &t.id, &mut batch);
             last_flush = Instant::now();
         }
+    };
+
+    // 模块线程可能还卡着（超时路径）——再收一轮已经产出的日志。
+    while let Ok((stream, line)) = rx.try_recv() {
+        if stream == "__exit__" {
+            break;
+        }
+        seq += 1;
+        batch.push(json!({
+            "seq": seq,
+            "stream": stream,
+            "line": line,
+        }));
     }
 
     flush_logs(client, &t.id, &mut batch);
+    if cancelled {
+        return (130, "已中止（平台请求取消；单进程形态下作业跑到自身超时收尾）".to_string());
+    }
     let err = if code == 0 {
         String::new()
     } else {
@@ -583,15 +613,18 @@ fn netflow_brake_off() -> bool {
 // 下一个 60s 就补不回来（那些四元组只在当时有流量）。
 fn post_netflows(
     client: &Client,
-    flows: &[serde_json::Value],
+    flows: &[netflow::Flow],
     window_start_ms: u64,
 ) -> Result<(), String> {
-    let body = json!({
-        "window_sec": netflow::WINDOW_SEC,
-        "window_start_ms": window_start_ms,
-        "flows": flows,
-    })
-    .to_string();
+    // flow_to_json 逐条序列化后手工拼数组：键序稳定、无中间 Value 分配，
+    // 与平台侧的契约测试（netflow_api_test.go）锁同一份格式。
+    let items: Vec<String> = flows.iter().map(netflow::flow_to_json).collect();
+    let body = format!(
+        "{{\"window_sec\":{},\"window_start_ms\":{},\"flows\":[{}]}}",
+        netflow::WINDOW_SEC,
+        window_start_ms,
+        items.join(",")
+    );
     let mut last = String::new();
     for i in 0..2 {
         match client.post(
