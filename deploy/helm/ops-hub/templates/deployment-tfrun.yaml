@@ -16,6 +16,8 @@ metadata:
 spec:
   replicas: {{ .Values.opsHub.tfrun.replicas }}
   # 同一工作区的串行由数据库保证；副本之间不共享状态，可以滚动升级。
+  # 刻意「先杀旧再起新」（maxUnavailable=1/maxSurge=0，不做 surge）：执行器
+  # 不让新旧两代并存同时领 run；滚动窗口内新 run 由数据库排队兜底。
   strategy:
     type: RollingUpdate
     rollingUpdate: { maxUnavailable: 1, maxSurge: 0 }

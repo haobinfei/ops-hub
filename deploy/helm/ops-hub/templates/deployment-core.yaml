@@ -10,6 +10,12 @@ metadata:
     app.kubernetes.io/part-of: ops-hub
 spec:
   replicas: {{ .Values.opsHub.core.replicas }}
+  # 新 Pod「可用」前不删旧 Pod：maxUnavailable=0 保住全部旧副本，maxSurge=1
+  # 临时多起一个新 Pod 换零中断；minReadySeconds=5 防「探针刚过就崩」的假可用。
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels:
       app.kubernetes.io/name: ops-hub-core

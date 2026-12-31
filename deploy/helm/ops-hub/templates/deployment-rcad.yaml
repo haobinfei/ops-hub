@@ -15,6 +15,12 @@ metadata:
     app.kubernetes.io/part-of: ops-hub
 spec:
   replicas: {{ .Values.opsHub.rcad.replicas }}
+  # 新 Pod Ready（rcad 无探针，Ready = 容器在跑）之前不删旧 Pod；旧 Pod 的
+  # 在跑调查由 terminationGracePeriodSeconds 收尾，新副本用 SKIP LOCKED 并行领任务。
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels:
       app.kubernetes.io/name: ops-hub-rcad
