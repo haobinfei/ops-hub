@@ -129,6 +129,14 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 - 资源作用域按集群划分：`(集群, namespace)` 归某个团队；同一集群的同名 namespace 只能属于一个团队，不同集群的同名 namespace 可归不同团队；`cluster='*'` 表示所有集群都生效（存量映射的默认值），精确集群优先于通配
 - 创建是严格语义：同名团队已存在时报错，不覆盖已有团队
 
+### 飞书绑定（feishu binding）
+
+一个飞书身份（`open_id`）到一个平台账号的映射，落 `users.feishu_open_id`，一个飞书账号最多绑一个用户（部分唯一索引 `idx_users_feishu_open_id`）。
+
+- 用途只有登录（ADR 0009）：扫码 → 按 open_id 找人；首次按邮箱匹配绑定，无匹配且 `FEISHU_JIT` 开启时自动建成员号
+- 与团队通讯录同步（`docs/identity-source.md`）是两回事：那是 `groups.source=feishu` 的成员关系同步，将来可共用同一个飞书应用
+- JIT 建出的号没有密码（`password_hash` 为非法 bcrypt 串），只能扫码登录；要密码走「重置密码」
+
 ## 调查（RCA）
 
 ### 调查（finding）
@@ -300,3 +308,43 @@ RCA 调查时注入模型的领域排查知识（该看什么、常见误判）�
 - 失败 / 重试 / 回滚只涉主侧（`current_leg=main`，`retry_main`，回滚只恢复 main 旧值 + 只 sync 主侧）；commit message 单侧用 `main`（`release(authsphere): main 0.3.2 (...)`）。
 - 落地检查：`sides.next` 全空合法（只校验 main），半填判 bad；`independent` 暂不支持单侧。
 - 权威决策：`docs/adr/0008-支持无next侧发布.md`；权威位置：`internal/core/release/scan.go`、`state.go`（`StartState`）、`types.go`（`IsSingleSide`）、`checks.go`、`internal/core/release_exec.go`
+
+## 节点四元组（netflow）
+
+节点上「哪个进程连了哪个 IP:端口」的去重观测记录，用来补 Istio/OTel HTTP 边看不到的
+直连 TCP 依赖（MySQL/Redis 等），最终汇总成**服务动态拓扑**（ADR 0010）。
+
+### 四元组（quadruple）
+
+一条连接的身份：`(proto, src_ip, src_port, dst_ip, dst_port)`，再加**方向**
+（`out` = TCP `SYN_SENT` 出向，`in` = `SYN_RECV` 入向）。节点只报**去重边**
+（`count` + `first_seen_ms`/`last_seen_ms`），不报原始事件流。
+
+- 本版仅采 TCP（`SYN_SENT` / `SYN_RECV`）；UDP/DNS 与 LISTEN 暂不做
+- 挂载点是 `raw_tp/inet_sock_set_state`，不是 `tcp_connect`（后者入口时 `skc_num`
+  未分配，sport 恒 0，四元组缺一块）
+- 权威位置：`agent/bpf/netflow.bpf.c`、`agent/src/netflow.rs`、
+  `internal/core/netflow_api.go`、迁移 `0070_netflow.sql`
+
+### 采集窗口（window）
+
+一次采集与上报的范围：起点 `window_start` 由 **agent 带上来**（重试要落回同一个起点，
+否则幂等键变了会重复插），终点 `window_end` 由服务端算（start + `window_sec`，
+默认 60s；被管机器的时钟不可信）。单窗口上限 2000 条边。
+
+- 幂等键：`(hostname, window_start, proto, direction, src_ip, src_port, dst_ip, dst_port)`
+- 两层开关（ADR 0010）：**平台开关** `core_netflow_config.enabled` 随心跳下发
+  （配置页 / `PUT /api/v1/config/netflow`）；**本机刹车** `OPS_HUB_NETFLOW=0` 强制禁用
+  单台机器、优先于平台开关。拿不到明确指令一律不采（fail-closed）
+- 权威位置：`internal/core/netflow_api.go` 的 `handleAgentNetflows` / `handleSaveNetflowConfig`、
+  `agent/src/netflow.rs` 的 `WINDOW_SEC` / `MAX_FLOWS`
+
+### 归属证据（attribution evidence）
+
+随边一起上报的「这条连接是谁发起的」线索：`pid` / `comm` / `cgroup_id` / `uid`。
+节点只知道自己看到的 IP 与进程；把 `cgroup_id` → Pod、ClusterIP → Service 的翻译
+**在平台做**（只有平台有跨集群的映射数据）。
+
+- `comm[cgroup]` 是本版第一个可用来认服务的字段；`cgroup_id` 是后续翻译 Pod 的键
+- 权威位置：`agent/bpf/netflow.bpf.c` 的 `flow_event`、`core_agent_netflows` 表的
+  `pid/uid/comm/cgroup_id` 列

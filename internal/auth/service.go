@@ -36,6 +36,8 @@ type Server struct {
 	limiter *loginLimiter
 	// dummyHash 用于「用户不存在」时也跑一次 bcrypt，避免用响应时间枚举账号。
 	dummyHash string
+	// fs 只打飞书的两个外呼（换 token、取用户信息），给个短超时：飞书挂了不能拖死登录页。
+	fs *http.Client
 }
 
 func New(cfg *config.Config, pool *pgxpool.Pool) (*Server, error) {
@@ -54,6 +56,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Server, error) {
 		mux:       http.NewServeMux(),
 		limiter:   newLoginLimiter(5, time.Minute),
 		dummyHash: dummy,
+		fs:        &http.Client{Timeout: 10 * time.Second},
 	}
 	s.routes()
 	return s, nil
@@ -76,6 +79,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /api/v1/auth/me", s.handleMe)
+
+	// 飞书扫码登录（ADR 0009）。sso 给登录页探测入口显隐；
+	// start/callback 是 OAuth 的两跳。nginx 的 /api/v1/auth 白名单已覆盖，不用改反代。
+	s.mux.HandleFunc("GET /api/v1/auth/sso", s.handleSSOProviders)
+	s.mux.HandleFunc("GET /api/v1/auth/feishu/start", s.handleFeishuStart)
+	s.mux.HandleFunc("GET /api/v1/auth/feishu/callback", s.handleFeishuCallback)
 
 	s.mux.HandleFunc("GET /api/v1/users", s.requireAdmin(s.handleListUsers))
 	s.mux.HandleFunc("POST /api/v1/users", s.requireAdmin(s.handleCreateUser))

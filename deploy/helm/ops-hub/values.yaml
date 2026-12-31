@@ -25,6 +25,9 @@ opsHub:
     replicas: 1
     # 管理员初始化口令（只在库里一个用户都没有时生效）
     adminSecret: ops-hub-secret
+    # 飞书扫码登录（ADR 0009）：把 FEISHU_APP_ID / FEISHU_APP_SECRET 两个 key 加进
+    # 上面的 ops-hub-secret 即启用（deployment-auth 的 envFrom 会透传，chart 不用改）。
+    # 重定向 URL：https://hub.ss-vip.cn/api/v1/auth/feishu/callback
     # PG：由 gitops 的 postgresql-init 建库并生成，key = DATABASE_DSN
     dbSecret: opshub-middleware
     resources:
