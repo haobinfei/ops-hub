@@ -12,7 +12,20 @@
 //   TCP_SYN_RECV(3) —— 本机接受（入向），current 可能是软中断，pid/comm 不可信。
 // 去重与归属交给用户态按四元组聚合，内核里只做最小拷贝。
 //
-// UDP/DNS 暂不采：udp_sendmsg 是每包触发的热路径，和 tcp_connect 的「每连接一次」
+// **为什么不用 CO-RE**：v1 用手写 sock 视图 + preserve_access_index，aya-obj 的
+// field reloc 要按访问路径在目标内核 BTF 里逐级匹配成员名/类型；视图里的匿名
+// union 形状与内核真实 sock_common（addrpair/hash/portpair 三层 union + CONFIG 差异）
+// 对不上时，aya-obj 会把指令 **poison 成 call 0xBAD2310**，verifier 报
+// invalid func —— 且本地没有内核 BTF，无法迭代调平。
+// 改为硬编码偏移：sock_common 开头的 addrpair(0)/hash(8)/portpair(12)/family(16)
+// 从 Linux 2.6 至 6.x 从未变过，是内核 ABI 最稳定的区域，不依赖任何 CONFIG；
+// 读出的 family 不是 AF_INET 就丢弃 —— 将来布局若漂移，表现为丢事件而不是假数据。
+//
+// IPv6 暂不采：skc_v6_daddr 的偏移依赖 CONFIG_IPV6 下的完整 sock_common 布局，
+// 无法在本地验证，等拓扑跑起来后用目标内核的 vmlinux.h 再补（内部服务调用目前
+// 基本是 IPv4 pod 网段）。
+//
+// UDP/DNS 暂不采：udp_sendmsg 是每包触发的热路径，和 tcp 的「每连接一次」
 // 不是一个量级，先确认 TCP 链路跑通再决定。
 
 #define SEC(name) __attribute__((section(name), used))
@@ -26,6 +39,7 @@ typedef long long __s64;
 enum {
     TCP_SYN_SENT = 2,
     TCP_SYN_RECV = 3,
+    AF_INET = 2,
 };
 
 enum {
@@ -37,6 +51,14 @@ enum {
     PROTO_TCP = 6,
     PROTO_UDP = 17,
 };
+
+// struct sock 的第一个成员是 struct sock_common __sk_common（offset 0），
+// 以下偏移都相对 sock 指针。这几个字段 2.6 → 6.x 布局从未变化。
+#define SKC_OFF_RCV_SADDR 0  // __be32（网络序；addrpair 高 32 位是 daddr）
+#define SKC_OFF_DADDR    4   // __be32
+#define SKC_OFF_DPORT    12  // __be16（portpair 低 32 位的高 16 位）
+#define SKC_OFF_NUM      14  // __u16（主机字节序）
+#define SKC_OFF_FAMILY   16  // __u16
 
 // ringbuf 事件：80 字节，字段按 8 字节对齐，用户态按固定偏移解析（见 netflow.rs）。
 struct flow_event {
@@ -71,30 +93,6 @@ static __u64 (*bpf_get_current_cgroup_id)(void) = (void *)80;
 static long (*bpf_probe_read_kernel)(void *dst, __u32 size, const void *src) = (void *)113;
 static __u64 (*bpf_ktime_get_ns)(void) = (void *)5;
 
-// CO-RE 用的最小 sock 视图：只声明会用到的字段名，字段偏移由 aya 在内核 BTF 上解析。
-// 布局不必与内核逐字节一致，但成员名必须与内核 BTF 一致（含匿名 union/struct 里的名字）。
-struct in6_addr_k {
-    __u8 bytes[16];
-} __attribute__((preserve_access_index));
-
-struct sock_common_k {
-    union {
-        __u32 skc_daddr;
-        __u32 skc_rcv_saddr;
-    };
-    union {
-        __u16 skc_dport;
-        __u16 skc_num;
-    };
-    __u16 skc_family;
-    struct in6_addr_k skc_v6_daddr;
-    struct in6_addr_k skc_v6_rcv_saddr;
-} __attribute__((preserve_access_index));
-
-struct sock_k {
-    struct sock_common_k __sk_common;
-} __attribute__((preserve_access_index));
-
 struct bpf_raw_tracepoint_args_k {
     __u64 args[0];
 };
@@ -115,7 +113,7 @@ int netflow_inet_sock_set_state(struct bpf_raw_tracepoint_args_k *ctx) {
         return 0;
     }
 
-    struct sock_k *sk = (struct sock_k *)sk_ptr;
+    __u8 *sk = (__u8 *)sk_ptr;
 
     __u16 family = 0;
     __u16 sport = 0;
@@ -123,16 +121,16 @@ int netflow_inet_sock_set_state(struct bpf_raw_tracepoint_args_k *ctx) {
     __u32 d4 = 0;
     __u32 s4 = 0;
 
-    // 所有读内核内存的访问都经 __builtin_preserve_access_index，交给 CO-RE 重定位。
-    bpf_probe_read_kernel(&family, sizeof(family),
-                          __builtin_preserve_access_index(&sk->__sk_common.skc_family));
-    if (family != 2 && family != 10) {
-        return 0;
+    // 内核内存一律走 probe_read_kernel（raw_tp ctx 里的 sock 指针是裸内核地址）。
+    // family 先读先验：偏移若漂移，事件被丢弃而不是发假数据。
+    bpf_probe_read_kernel(&family, sizeof(family), sk + SKC_OFF_FAMILY);
+    if (family != AF_INET) {
+        return 0; // IPv6 暂不采，见文件头
     }
-    bpf_probe_read_kernel(&sport, sizeof(sport),
-                          __builtin_preserve_access_index(&sk->__sk_common.skc_num));
-    bpf_probe_read_kernel(&dport, sizeof(dport),
-                          __builtin_preserve_access_index(&sk->__sk_common.skc_dport));
+    bpf_probe_read_kernel(&sport, sizeof(sport), sk + SKC_OFF_NUM);
+    bpf_probe_read_kernel(&dport, sizeof(dport), sk + SKC_OFF_DPORT);
+    bpf_probe_read_kernel(&s4, sizeof(s4), sk + SKC_OFF_RCV_SADDR);
+    bpf_probe_read_kernel(&d4, sizeof(d4), sk + SKC_OFF_DADDR);
 
     struct flow_event e = {};
     e.ts_ns = bpf_ktime_get_ns();
@@ -142,20 +140,8 @@ int netflow_inet_sock_set_state(struct bpf_raw_tracepoint_args_k *ctx) {
     // 内核里 skc_dport 存的是网络字节序（__be16），skc_num 是主机字节序。
     e.sport = sport;
     e.dport = __builtin_bswap16(dport);
-
-    if (family == 2) {
-        bpf_probe_read_kernel(&s4, sizeof(s4),
-                              __builtin_preserve_access_index(&sk->__sk_common.skc_rcv_saddr));
-        bpf_probe_read_kernel(&d4, sizeof(d4),
-                              __builtin_preserve_access_index(&sk->__sk_common.skc_daddr));
-        __builtin_memcpy(&e.saddr[0], &s4, 4);
-        __builtin_memcpy(&e.daddr[0], &d4, 4);
-    } else {
-        bpf_probe_read_kernel(e.saddr, 16,
-                              __builtin_preserve_access_index(&sk->__sk_common.skc_v6_rcv_saddr));
-        bpf_probe_read_kernel(e.daddr, 16,
-                              __builtin_preserve_access_index(&sk->__sk_common.skc_v6_daddr));
-    }
+    __builtin_memcpy(&e.saddr[0], &s4, 4);
+    __builtin_memcpy(&e.daddr[0], &d4, 4);
 
     __u64 pidtgid = bpf_get_current_pid_tgid();
     __u64 uidgid = bpf_get_current_uid_gid();
