@@ -10,6 +10,7 @@
 // 只发两个状态，避免同一个连接在多条状态迁移上重复上报：
 //   TCP_SYN_SENT(2) —— 本机主动发起（出向），current 是发起进程；
 //   TCP_SYN_RECV(3) —— 本机接受（入向），current 可能是软中断，pid/comm 不可信。
+//   边方向统一为「发起方 → 接收方」（入向时源/目的在 BPF 里交换，见事件赋值处）。
 // 去重与归属交给用户态按四元组聚合，内核里只做最小拷贝。
 //
 // **为什么不用 CO-RE**：v1 用手写 sock 视图 + preserve_access_index，aya-obj 的
@@ -146,11 +147,24 @@ int netflow_inet_sock_set_state(struct bpf_raw_tracepoint_args_k *ctx) {
     e.family = (__u8)family;
     e.proto = PROTO_TCP;
     e.probe = probe;
-    // 内核里 skc_dport 存的是网络字节序（__be16），skc_num 是主机字节序。
-    e.sport = sport;
-    e.dport = __builtin_bswap16(dport);
-    __builtin_memcpy(&e.saddr[0], &s4, 4);
-    __builtin_memcpy(&e.daddr[0], &d4, 4);
+
+    // 统一边语义：src = 发起方（客户端），dst = 接收方（服务端）。
+    // 两个状态的 sock 字段角色是**镜像**的，不能共用同一套映射（v1 入向因此反向）：
+    //   SYN_SENT（客户端 socket）: rcv_saddr/num = 本机（发起方），daddr/dport = 对端（服务端）
+    //   SYN_RECV（服务端 socket）: rcv_saddr/num = 本机（服务端），daddr/dport = 对端（客户端）
+    // skc_dport 是网络字节序（__be16），skc_num 是主机字节序。
+    if (probe == PROBE_SYN_SENT) {
+        e.sport = sport;                     // 本机临时端口
+        e.dport = __builtin_bswap16(dport);  // 服务端口
+        __builtin_memcpy(&e.saddr[0], &s4, 4);
+        __builtin_memcpy(&e.daddr[0], &d4, 4);
+    } else {
+        // 入向：发起方（客户端）在对端字段里，接收方（服务端）在本机字段里
+        e.sport = __builtin_bswap16(dport);  // 客户端源端口
+        e.dport = sport;                     // 服务端监听端口
+        __builtin_memcpy(&e.saddr[0], &d4, 4);
+        __builtin_memcpy(&e.daddr[0], &s4, 4);
+    }
 
     __u64 pidtgid = bpf_get_current_pid_tgid();
     __u64 uidgid = bpf_get_current_uid_gid();
