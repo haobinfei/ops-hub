@@ -154,16 +154,20 @@ async function loadNetflow() {
   netflow.value = await api.configNetflow();
 }
 
-async function saveNetflow() {
-  const c = (netflow.value && netflow.value.config) || {};
+// 拨开关即提交：成功后服务端状态回显，失败自动回滚开关并提示，
+// 不设独立「保存」按钮 —— 单值开关没有草稿态，两步反而让人怀疑没生效。
+const nfOn = computed(() => !!(netflow.value && netflow.value.config && netflow.value.config.enabled));
+
+async function toggleNetflow(enabled) {
   nfBusy.value = true;
   try {
-    const d = await api.saveConfigNetflow({ enabled: c.enabled === true });
-    toast(d.config && d.config.enabled ? '已开启采集' : '已关闭采集');
-    // PUT 响应不带 effective_note/updated_*，重拉一次拿全（与 rca 页的 loadRca 同理）
+    await api.saveConfigNetflow({ enabled });
+    // PUT 响应不带 effective_note/updated_*，重拉一次拿全并回显服务端真值
     await loadNetflow();
+    toast(enabled ? '已开启：随下一次心跳下发，下一个采集窗口生效' : '已关闭');
   } catch (e) {
-    toast(e.message || '保存失败', 'bad');
+    await loadNetflow(); // 回滚开关显示
+    toast(e.message || '操作失败', 'bad');
   } finally {
     nfBusy.value = false;
   }
@@ -345,24 +349,21 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
             用于补 Istio/OTel 看不到的<b>直连依赖</b>（MySQL/Redis 等，ADR 0010）。
             数据只落平台表，不出现在任何对外接口；关闭即停止采集，已落的数据按 7 天保留期清理。
           </p>
-          <label class="fld" style="max-width: 320px">
-            <span>采集开关</span>
-            <div>
-              <button class="btn sm" :class="netflow.config && netflow.config.enabled ? 'ghost' : ''"
-                      :disabled="nfBusy" @click="netflow.config.enabled = !netflow.config.enabled">
-                {{ netflow.config && netflow.config.enabled ? '采集中（点击关闭）' : '已关闭（点击开启）' }}
-              </button>
-            </div>
-          </label>
+          <div class="nf-toggle-row">
+            <label class="nf-switch" :class="{ on: nfOn, disabled: nfBusy }">
+              <input type="checkbox" :checked="nfOn" :disabled="nfBusy"
+                     @change="toggleNetflow($event.target.checked)" />
+              <span class="nf-track"><span class="nf-knob"></span></span>
+              <span class="nf-state" :class="{ ok: nfOn }">{{ nfOn ? '采集中' : '已关闭' }}</span>
+            </label>
+            <span class="tiny">点击立即生效，无需保存</span>
+          </div>
           <p class="tiny hint">
             {{ netflow.effective_note }}
             <template v-if="netflow.config.updated_at">
               · 最后修改：{{ netflow.config.updated_by || '—' }} · {{ fmtTs(netflow.config.updated_at) }}
             </template>
           </p>
-          <div class="row-end">
-            <button class="btn sm" :disabled="nfBusy" @click="saveNetflow">保存</button>
-          </div>
         </div>
       </div>
     </template>
@@ -412,6 +413,17 @@ useEsc(() => !!pbEdit.value, () => { pbEdit.value = null; });
 
 <style scoped>
 /* 卡片内容区统一 18px 内边距；表头/单元格与正文左对齐 */
+.nf-toggle-row { display:flex; align-items:center; gap:14px; margin:6px 0 10px; }
+.nf-switch { display:inline-flex; align-items:center; gap:10px; cursor:pointer; user-select:none; }
+.nf-switch input { position:absolute; opacity:0; width:0; height:0; }
+.nf-track { width:44px; height:24px; border-radius:var(--r-pill); background:var(--border-2); position:relative; transition:background var(--t-fast) var(--ease); flex:none; }
+.nf-knob { position:absolute; top:2px; left:2px; width:20px; height:20px; border-radius:50%; background:var(--surface); box-shadow:var(--sh-sm); transition:left var(--t-fast) var(--ease); }
+.nf-switch.on .nf-track { background:var(--ok); }
+.nf-switch.on .nf-knob { left:22px; }
+.nf-switch input:focus-visible + .nf-track { outline:2px solid var(--brand); outline-offset:2px; }
+.nf-switch.disabled { opacity:.55; cursor:not-allowed; }
+.nf-state { font-weight:600; color:var(--text-2); }
+.nf-state.ok { color:var(--ok); }
 .card-body { padding: 14px 18px; }
 .card-body.pb-0 { padding-bottom: 0; }
 .card-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px; }
